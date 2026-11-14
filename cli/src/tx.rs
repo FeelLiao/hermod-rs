@@ -69,7 +69,19 @@ pub async fn run(
                         use std::os::unix::fs::OpenOptionsExt;
                         options.mode(0o600);
                     }
-                    let mut file = options.open(&path)?;
+                    let mut file = options.open(&path).map_err(|error| {
+                        // 不给路径与操作名时，用户只会看到一句「拒绝访问」，
+                        // 无法判断是临时目录不可写还是别的问题。
+                        std::io::Error::new(
+                            error.kind(),
+                            format!(
+                                "staging standard input at {}: {error} \
+                                 (the temporary directory must be writable; \
+                                 set TMPDIR/TEMP to a writable directory)",
+                                path.display()
+                            ),
+                        )
+                    })?;
                     let temporary = StagedInput(path);
                     // Linux 发布版只保留已打开句柄，异常退出也不会留下标准输入内容。
                     #[cfg(unix)]

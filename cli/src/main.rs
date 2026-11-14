@@ -70,6 +70,9 @@ async fn run_cli() -> std::process::ExitCode {
     tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_writer(std::io::stderr)
+        // 重定向到文件/管道时不写 ANSI 转义：否则日志里混入 ESC 序列，
+        // 既难读又破坏按行解析（GUI 与日志收集器都按纯文本处理）。
+        .with_ansi(crate::tty::stderr_is_tty())
         .with_target(false)
         .with_level(true)
         .init();
@@ -100,6 +103,8 @@ async fn run_cli() -> std::process::ExitCode {
             ) || e.to_string() == "peer cancelled the transfer";
             if peer_cancelled {
                 // 对端取消：直接显示友好提示，不加 error: 前缀。
+                // 同时进入日志，避免“界面只显示一句提示、日志里什么都没有”。
+                tracing::warn!("peer cancelled the transfer");
                 eprintln!("peer cancelled the transfer");
             } else {
                 verbosity::error(e.to_string());

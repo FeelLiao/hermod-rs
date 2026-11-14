@@ -263,6 +263,30 @@ fn device_commands_persist_identity_and_manage_local_remarks() {
 }
 
 #[test]
+fn failures_are_logged_as_structured_errors_without_ansi() {
+    let sandbox = Sandbox::new();
+    sandbox.config("trust_version: 1\nserver_url: 'ws://127.0.0.1:1'\ntrusted_servers: {}\n");
+
+    // 默认级别：一眼可读的一行，且不写 ANSI 转义（stderr 在测试里是管道）。
+    let plain = sandbox.run(&["tx", "text"]);
+    assert_eq!(plain.status.code(), Some(1));
+    let text = String::from_utf8(plain.stderr).unwrap();
+    assert!(text.contains("error:") && text.contains("trust"), "{text}");
+    assert!(!text.contains('\u{1b}'), "ANSI escapes leaked: {text:?}");
+
+    // --verbose error：失败必须作为结构化 ERROR 记录进入日志系统。
+    let logged = sandbox.run(&["--verbose", "error", "tx", "text"]);
+    assert_eq!(logged.status.code(), Some(1));
+    let text = String::from_utf8(logged.stderr).unwrap();
+    assert!(text.contains("ERROR"), "{text}");
+    assert!(text.contains("command failed"), "{text}");
+    assert!(text.contains("trust"), "{text}");
+    // 结构化与纯文本二选一，不能把同一条错误打印两遍。
+    assert_eq!(text.matches("未被信任").count(), 1, "{text}");
+    assert!(!text.contains('\u{1b}'), "ANSI escapes leaked: {text:?}");
+}
+
+#[test]
 fn config_does_not_supply_tuning_or_defaults() {
     let sandbox = Sandbox::new();
     sandbox.config("trust_version: 1\nserver_url: 'ws://127.0.0.1:1'\ntrusted_servers: {}\ntransfer_tuning:\n  streams: 999\n  chunk: 0\n  keepalive_secs: 300\n  idle_timeout_secs: 0\n");

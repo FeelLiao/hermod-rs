@@ -196,6 +196,12 @@ impl Job {
         device: Option<DeviceContext>,
         publish: Box<dyn Fn(Snapshot) + Send + Sync>,
     ) -> Self {
+        use tracing::instrument::WithSubscriber;
+        let operation = match &action {
+            Action::Send(_) => "send",
+            Action::Receive { .. } => "receive_code",
+            Action::ReceiveDevice { .. } => "receive_device",
+        };
         let initial = Snapshot::default();
         publish(initial.clone());
         let state = Arc::new(PublishedState {
@@ -212,6 +218,7 @@ impl Job {
             abort: abort.clone(),
         };
         job.task = Some(tokio::spawn(async move {
+            tracing::info!(operation, "Transfer started");
             // Catch panics at the worker boundary so every accepted job reaches a terminal snapshot.
             use futures_util::FutureExt;
             let work = async {
@@ -239,12 +246,21 @@ impl Job {
                     handle.abort();
                 }
                 let mut s = state.lock().unwrap();
+                // Emit before publishing Failed: the GUI refresh triggered by that
+                // snapshot must already be able to read the diagnostic event.
+                tracing::error!(operation, phase = ?s.phase, error = %error, "Transfer failed");
                 s.phase = TransferPhase::Failed;
                 s.error = Some(error);
             }
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(on_finish));
-            state.lock().unwrap().completed = Some(Instant::now());
-        }));
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(on_finish)).is_err() {
+                tracing::error!(operation, "Transfer completion callback panicked");
+            }
+            {
+                let mut s = state.lock().unwrap();
+                tracing::info!(operation, phase = ?s.phase, bytes = s.bytes, "Transfer finished");
+                s.completed = Some(Instant::now());
+            }
+        }.with_current_subscriber()));
         job
     }
 
@@ -348,6 +364,7 @@ async fn run(
 ) -> Result<(), String> {
     match action {
         Action::Send(source) => {
+            state.lock().unwrap().phase = TransferPhase::PreparingSource;
             let mut temporary = Temporary(None);
             let size;
             let payload_source: orchestrate::PayloadSource;
@@ -408,6 +425,12 @@ async fn run(
             } else {
                 None
             };
+            state.lock().unwrap().phase = TransferPhase::ConnectingSignaling;
+            tracing::debug!(
+                operation = "send",
+                stage = "session_connect",
+                "Opening transfer session"
+            );
             let mut tx = tokio::time::timeout(Duration::from_secs(660), async {
                 let ready = || {
                     let mut s = state.lock().unwrap();
@@ -624,6 +647,66 @@ mod tests {
             cache: path.with_extension("staging"),
             path: None,
         }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn worker_failure_logs_include_error_at_debug_level() {
+        use tracing::instrument::WithSubscriber;
+        #[derive(Clone, Default)]
+        struct Capture(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Capture {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let capture = Capture::default();
+        let output = capture.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .with_writer(move || output.clone())
+            .finish();
+        async {
+            let mut job = Job::start(
+                Config::default(),
+                SessionOptions::default(),
+                Action::Send(Source {
+                    reader: Box::new(std::io::empty()),
+                    kind: hermod_core::transfer::Kind::File,
+                    name: "private-name-must-not-be-logged.bin".into(),
+                    size: None,
+                    cache: PathBuf::new(),
+                    path: Some(PathBuf::new()),
+                }),
+                3,
+                Box::new(|| {}),
+            );
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while job.snapshot().completed.is_none() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(job.snapshot().phase, TransferPhase::Failed);
+            job.shutdown(Duration::from_secs(1)).await.unwrap();
+        }
+        .with_subscriber(subscriber)
+        .await;
+        let text = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
+        assert!(
+            text.contains("ERROR") && text.contains("Transfer failed"),
+            "{text}"
+        );
+        assert!(
+            text.contains("operation=\"send\"") && text.contains("error="),
+            "{text}"
+        );
+        assert!(!text.contains("private-name-must-not-be-logged"));
     }
 
     #[tokio::test]

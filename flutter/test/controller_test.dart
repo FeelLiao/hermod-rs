@@ -102,9 +102,43 @@ void main() {
     expect(controller.canStart, isFalse);
   });
 
-  test('terminal snapshot refreshes inbox once', () async {
+  for (final phase in [
+    TransferPhase.completed,
+    TransferPhase.failed,
+    TransferPhase.cancelled,
+  ]) {
+    test('terminal $phase event refreshes diagnostics once per task', () async {
+      fake.logItems = ['Ready'];
+      await controller.initialize();
+      expect(controller.logs, ['Ready']);
+      await controller.receive('first');
+      final before = fake.logCalls;
+      final terminal = transferSnapshot(
+        phase: phase,
+        done: true,
+        cancelled: phase == TransferPhase.cancelled,
+      );
+      fake.logItems = ['First task finished'];
+      fake.statusEvents.add(terminal);
+      fake.statusEvents.add(terminal);
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.logs, ['First task finished']);
+      expect(fake.logCalls, before + 1);
+
+      await controller.receive('second');
+      fake.logItems = ['Second task finished'];
+      fake.statusEvents.add(terminal);
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.logs, ['Second task finished']);
+      expect(fake.logCalls, before + 2);
+    });
+  }
+
+  test('terminal snapshot refreshes inbox and diagnostics once', () async {
     await controller.initialize();
     final before = fake.inboxCalls;
+    final logsBefore = fake.logCalls;
+    fake.logItems = ['Task completed'];
     fake.snapshot = transferSnapshot(
       phase: TransferPhase.completed,
       done: true,
@@ -112,6 +146,8 @@ void main() {
     await controller.refreshStatus();
     await controller.refreshStatus();
     expect(fake.inboxCalls, before + 1);
+    expect(controller.logs, ['Task completed']);
+    expect(fake.logCalls, logsBefore + 1);
   });
 
   test(
@@ -127,6 +163,45 @@ void main() {
       expect(controller.error?.code, 'peerUnavailable');
       expect(controller.error?.retryable, isTrue);
       expect(controller.error?.message, 'Details');
+    },
+  );
+
+  test(
+    'rejected operation refreshes diagnostics without a terminal event',
+    () async {
+      await controller.initialize();
+      fake.failure = const CoreException('peerUnavailable', 'Peer is offline');
+      fake.logItems = ['Receive rejected: peer is offline'];
+
+      expect(await controller.receive('code'), isFalse);
+      expect(controller.logs, ['Receive rejected: peer is offline']);
+      expect(controller.error?.code, 'peerUnavailable');
+      expect(controller.operating, isFalse);
+    },
+  );
+
+  test(
+    'diagnostic read failure preserves the rejected operation error',
+    () async {
+      fake.logItems = ['Previous diagnostic'];
+      await controller.initialize();
+      const primary = CoreException(
+        'peerUnavailable',
+        'Peer is offline',
+        retryable: true,
+      );
+      fake.failure = primary;
+      fake.logFailure = const CoreException(
+        'storage',
+        'Cannot read diagnostics',
+      );
+      final before = fake.logCalls;
+
+      expect(await controller.receive('code'), isFalse);
+      expect(fake.logCalls, before + 1);
+      expect(controller.error, same(primary));
+      expect(controller.logs, ['Previous diagnostic']);
+      expect(controller.operating, isFalse);
     },
   );
 
@@ -249,11 +324,15 @@ void main() {
       fake.startGate = Completer<void>();
       final starting = controller.receive('code');
       final before = fake.inboxCalls;
+      final logsBefore = fake.logCalls;
+      fake.logItems = ['Task finished during start'];
       fake.statusEvents.add(transferSnapshot(done: true));
       fake.startGate!.complete();
       await starting;
       expect(controller.status?.done, isTrue);
       expect(fake.inboxCalls, before + 1);
+      expect(controller.logs, ['Task finished during start']);
+      expect(fake.logCalls, logsBefore + 1);
     },
   );
 }

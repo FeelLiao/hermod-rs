@@ -918,7 +918,7 @@ where
         .unwrap_or("file")
         .to_string();
     crate::log_info!(path = %path.display().to_string(), size, "sending file");
-    serve_file(
+    let result = serve_file(
         conn,
         ServeOptions {
             kind: crate::transfer::Kind::File,
@@ -928,7 +928,13 @@ where
             progress,
         },
     )
-    .await
+    .await;
+    // 传输失败要留下可检索的错误记录；调用方只把错误放进返回值时，
+    // GUI 的诊断日志里就只剩“任务失败”。
+    if let Err(error) = &result {
+        crate::log_error!(error = %error, size, "Sending failed");
+    }
+    result
 }
 
 /// tx：把一段文本经传输发给 rx（`Kind::Text`，顺序流源 → 单流模式）。
@@ -1027,6 +1033,11 @@ where
         crate::log_warn!(
             "size mismatch vs announced offer, removing temp file {}",
             temp.display()
+        );
+        crate::log_error!(
+            expected = offer.size,
+            name = %offer.name,
+            "Received payload failed verification"
         );
         let _ = std::fs::remove_file(&temp);
         return Err(OrchestrateError::DigestMismatch);

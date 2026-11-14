@@ -123,7 +123,9 @@ class HermodController extends ChangeNotifier {
       selection = null;
     }
     _notify();
-    if (refresh) await Future.wait([refreshInbox(), refreshDevices()]);
+    if (refresh) {
+      await Future.wait([refreshInbox(), refreshDevices(), refreshLogs()]);
+    }
   }
 
   Future<void> refreshAll() async {
@@ -143,16 +145,26 @@ class HermodController extends ChangeNotifier {
     final value = await _core.devices();
     if (!_disposed) devices = value;
   });
-  Future<void> refreshLogs() => _refresh(() async {
+  Future<void> refreshLogs() => _refreshLogs();
+  Future<void> _refreshLogs({bool preserveError = false}) => _refresh(() async {
     final value = await _core.logs();
     if (!_disposed) logs = value;
-  });
-  Future<void> _refresh(Future<void> Function() action) async {
+  }, preserveError: preserveError);
+  Future<void> _refresh(
+    Future<void> Function() action, {
+    bool preserveError = false,
+  }) async {
     if (!_initialized || _disposed || _shuttingDown) return;
     try {
       await action();
     } catch (exception) {
-      if (!_disposed) error = CoreException.from(exception);
+      if (preserveError) {
+        debugPrint(
+          'Diagnostics refresh failed: ${CoreException.from(exception).code}',
+        );
+      } else if (!_disposed) {
+        error = CoreException.from(exception);
+      }
     }
     _notify();
   }
@@ -277,6 +289,9 @@ class HermodController extends ChangeNotifier {
       return !_disposed;
     } catch (exception) {
       if (!_disposed) error = CoreException.from(exception);
+      // Rejections can produce diagnostics without emitting a terminal status.
+      // A failed diagnostic read must not replace the operation's primary error.
+      await _refreshLogs(preserveError: true);
       return false;
     } finally {
       operating = false;

@@ -8,6 +8,9 @@ use crate::{
 use std::time::Duration;
 
 fn device_error(error: impl std::fmt::Display) -> SessionError {
+    // 设备直连失败必须进日志：只把错误放进返回值时，GUI 侧只能看到
+    // “接收失败”，无从判断是控制连接、呼叫还是认证出的问题。
+    crate::log_error!(error = %error, "Paired-device rendezvous failed");
     SessionError::Authentication(format!("device rendezvous failed: {error}"))
 }
 
@@ -171,9 +174,17 @@ pub async fn receiver_device_session(
 ) -> Result<RxSession, SessionError> {
     opts.validate_for(opts.transport.unwrap_or(TransportKind::Quic))
         .map_err(SessionError::Options)?;
+    crate::log_debug!(
+        stage = "device_control_connect",
+        "Starting paired-device receive"
+    );
     let mut control = DeviceControl::connect(config, opts.family, identity, false)
         .await
         .map_err(device_error)?;
+    crate::log_debug!(
+        stage = "device_control_ready",
+        "Device control authenticated"
+    );
     let mut selected = None;
     // 频道号是共享的 u16 空间；分配冲突采用有界随机重试。
     for _ in 0..8 {
@@ -190,6 +201,10 @@ pub async fn receiver_device_session(
     }
     let (channel, mut ws, observed, token) =
         selected.ok_or_else(|| device_error("cannot allocate candidate channel"))?;
+    crate::log_debug!(
+        stage = "device_call",
+        "Candidate channel allocated; calling paired sender"
+    );
     let call = control
         .call(peer.contact().device_id, channel, token)
         .await
@@ -206,7 +221,15 @@ pub async fn receiver_device_session(
                 _ => {}
             }
         }
+        crate::log_debug!(
+            stage = "device_call_accepted",
+            "Paired sender accepted the call"
+        );
         client::wait_ready(&mut ws).await?;
+        crate::log_debug!(
+            stage = "device_authenticate",
+            "Authenticating paired transfer candidate"
+        );
         let password = super::device::pairing_password(peer);
         let key = sender_first_handshake(&mut ws, channel, &password, Role::Receiver).await?;
         let candidate = super::device::authenticate_device_candidate(
@@ -221,7 +244,16 @@ pub async fn receiver_device_session(
             Some(peer),
         )
         .await?;
-        candidate.finish(&mut ws, channel, &key, contacts).await
+        crate::log_debug!(
+            stage = "device_confirm",
+            "Device candidate authenticated; confirming transport"
+        );
+        let session = candidate.finish(&mut ws, channel, &key, contacts).await?;
+        crate::log_debug!(
+            stage = "device_transport_ready",
+            "Paired-device transport ready"
+        );
+        Ok(session)
     };
     match tokio::time::timeout(Duration::from_secs(25), waiting).await {
         Ok(result) => result,

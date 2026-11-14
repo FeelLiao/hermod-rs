@@ -34,6 +34,9 @@ class FakeGateway implements CoreGateway {
   ApiSettings? saved;
   TransferSnapshot? snapshot;
   Object? failure;
+  Object? logFailure;
+  List<String> logItems = [];
+  int logCalls = 0;
   Completer<void>? startGate;
   Completer<Selection?>? chooseGate;
   Completer<bool>? exportGate;
@@ -120,7 +123,12 @@ class FakeGateway implements CoreGateway {
   @override
   Future<void> removeDevice(String id) async {}
   @override
-  Future<List<String>> logs() async => [];
+  Future<List<String>> logs() async {
+    logCalls++;
+    if (logFailure case final e?) throw e;
+    return logItems;
+  }
+
   @override
   Future<String> probeServer(String server) async => 'fingerprint';
   @override

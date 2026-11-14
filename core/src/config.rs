@@ -54,8 +54,11 @@ pub struct Config {
 pub const DEFAULT_SERVER_URL: &str = "wss://oracle.stariverfeel.eu.org:4376";
 
 /// 默认服务器的 SPKI 指纹（SHA-256，hex）——内置信任，免去首次 `trust`。
+///
+/// 服务器轮换密钥时必须同步更新；否则全新安装会在 TLS 校验阶段失败，
+/// 错误只出现在信令握手，用户看不出下一步该做什么。
 pub const DEFAULT_SERVER_FINGERPRINT: &str =
-    "9ed110b37cd318d8c2ade01cf0b128a72c986ae051bd72dce9c05cf7834891cd";
+    "83af7f871a84195df2c37df14824df1ec5ce4cb1a9fa1cb3c5d6b1ccff98bff1";
 
 impl Default for Config {
     /// 应用默认值：默认 server 为 [`DEFAULT_SERVER_URL`]，并内置信任其指纹。

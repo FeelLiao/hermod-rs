@@ -242,31 +242,337 @@ pub(crate) async fn connect_tcp_with_family(
     port: u16,
     family: IpFamily,
 ) -> io::Result<tokio::net::TcpStream> {
-    let host = host.trim_start_matches('[').trim_end_matches(']');
-    let addresses: Vec<_> = tokio::net::lookup_host((host, port))
-        .await?
-        .map(canonical)
-        .filter(|address| family.allows(address.ip()))
-        .collect();
-    if addresses.is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::AddrNotAvailable,
-            format!("No DNS candidates for {host}:{port} matching IP family {family:?}"),
-        ));
+    connect_tcp_with_resolver(host, port, family, |host, port| async move {
+        tokio::net::lookup_host((host, port))
+            .await
+            .map(|addresses| addresses.collect::<Vec<_>>())
+    })
+    .await
+}
+
+/// 解析结果在进程内复用：一次 `tx`/`rx` 会开两条信令连接，没必要各查一次 DNS。
+const RESOLVE_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// 解析器瞬时失败的有限重试次数（含首次）。
+const RESOLVE_ATTEMPTS: u32 = 3;
+
+struct CachedAddresses {
+    addresses: Vec<SocketAddr>,
+    resolved: std::time::Instant,
+}
+
+fn resolve_cache() -> &'static std::sync::Mutex<std::collections::HashMap<String, CachedAddresses>>
+{
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, CachedAddresses>>,
+    > = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn cache_key(host: &str, port: u16, family: IpFamily) -> String {
+    format!("{host}:{port}:{family:?}")
+}
+
+/// `EAI_AGAIN` 之类的瞬时解析失败可以重试；`EAI_NONAME` 等永久失败重试无意义。
+fn transient_lookup_failure(error: &io::Error) -> bool {
+    use io::ErrorKind;
+    if matches!(
+        error.kind(),
+        ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted
+    ) {
+        return true;
     }
+    let text = error.to_string().to_ascii_lowercase();
+    ["try again", "temporarily", "temporary failure", "timed out"]
+        .iter()
+        .any(|needle| text.contains(needle))
+}
+
+fn retry_delay(attempt: u32) -> std::time::Duration {
+    std::time::Duration::from_millis(200 * u64::from(attempt))
+}
+
+/// 解析失败时清掉缓存，下一次连接重新解析（服务器换 IP 后不至于一直用旧地址）。
+fn forget_cached(key: &str) {
+    if let Ok(mut cache) = resolve_cache().lock() {
+        cache.remove(key);
+    }
+}
+
+fn cached_addresses(key: &str) -> Option<Vec<SocketAddr>> {
+    let cache = resolve_cache().lock().ok()?;
+    let entry = cache.get(key)?;
+    (entry.resolved.elapsed() < RESOLVE_CACHE_TTL).then(|| entry.addresses.clone())
+}
+
+/// 同一主机并发建连时只解析一次：先到者解析，后到者等它写完缓存。
+fn resolve_gate() -> &'static tokio::sync::Mutex<()> {
+    static GATE: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+    GATE.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+async fn resolve_with_retry<F, Fut>(
+    key: &str,
+    host: &str,
+    port: u16,
+    family: IpFamily,
+    lookup: F,
+) -> io::Result<Vec<SocketAddr>>
+where
+    F: Fn(String, u16) -> Fut,
+    Fut: std::future::Future<Output = io::Result<Vec<SocketAddr>>>,
+{
+    if let Some(addresses) = cached_addresses(key) {
+        crate::log_debug!(host, port, "Reusing resolved signaling address");
+        return Ok(addresses);
+    }
+    // tx/rx 会并行开两条信令连接；串行化解析，避免同时打两次 DNS。
+    let _gate = resolve_gate().lock().await;
+    if let Some(addresses) = cached_addresses(key) {
+        crate::log_debug!(host, port, "Reusing resolved signaling address");
+        return Ok(addresses);
+    }
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        match lookup(host.to_string(), port).await {
+            Ok(candidates) => {
+                let addresses: Vec<_> = candidates
+                    .into_iter()
+                    .map(canonical)
+                    .filter(|address| family.allows(address.ip()))
+                    .collect();
+                if addresses.is_empty() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::AddrNotAvailable,
+                        format!(
+                            "No DNS candidates for {host}:{port} matching IP family {family:?}"
+                        ),
+                    ));
+                }
+                if let Ok(mut cache) = resolve_cache().lock() {
+                    cache.insert(
+                        key.to_string(),
+                        CachedAddresses {
+                            addresses: addresses.clone(),
+                            resolved: std::time::Instant::now(),
+                        },
+                    );
+                }
+                return Ok(addresses);
+            }
+            Err(error) if attempt < RESOLVE_ATTEMPTS && transient_lookup_failure(&error) => {
+                crate::log_debug!(
+                    host,
+                    port,
+                    attempt,
+                    error = %error,
+                    "Transient DNS failure; retrying"
+                );
+                tokio::time::sleep(retry_delay(attempt)).await;
+            }
+            Err(error) => {
+                crate::log_error!(host, port, error = %error, "Signaling DNS lookup failed");
+                return Err(error);
+            }
+        }
+    }
+}
+
+/// 与 [`connect_tcp_with_family`] 相同，但解析器可注入，便于回归瞬时失败。
+pub(crate) async fn connect_tcp_with_resolver<F, Fut>(
+    host: &str,
+    port: u16,
+    family: IpFamily,
+    lookup: F,
+) -> io::Result<tokio::net::TcpStream>
+where
+    F: Fn(String, u16) -> Fut,
+    Fut: std::future::Future<Output = io::Result<Vec<SocketAddr>>>,
+{
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    let key = cache_key(host, port, family);
+    let addresses = resolve_with_retry(&key, host, port, family, lookup).await?;
     let mut last_error = None;
-    for address in addresses {
+    for address in &addresses {
         match tokio::net::TcpStream::connect(address).await {
             Ok(stream) => return Ok(stream),
             Err(error) => last_error = Some(error),
         }
     }
+    // 缓存里的地址全连不上：丢弃缓存，下一次重新解析。
+    forget_cached(&key);
     Err(last_error.expect("nonempty DNS candidates"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 瞬时解析失败后应重试并成功，而不是把 `EAI_AGAIN` 直接抛给用户。
+    #[tokio::test]
+    async fn transient_dns_failure_is_retried_then_succeeds() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target = listener.local_addr().unwrap();
+        let attempts = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let seen = attempts.clone();
+        let host = format!("retry-{}", std::process::id());
+        let accept = tokio::spawn(async move {
+            let _ = listener.accept().await;
+        });
+        let stream =
+            connect_tcp_with_resolver(&host, target.port(), IpFamily::Auto, move |_, _| {
+                let seen = seen.clone();
+                async move {
+                    let attempt = seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                    if attempt < 3 {
+                        return Err(io::Error::other(
+                            "failed to lookup address information: Try again",
+                        ));
+                    }
+                    Ok(vec![target])
+                }
+            })
+            .await
+            .expect("third attempt should succeed");
+        assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 3);
+        accept.await.unwrap();
+        drop(stream);
+    }
+
+    /// 永久失败（域名不存在）不应浪费重试次数。
+    #[tokio::test]
+    async fn permanent_dns_failure_is_not_retried() {
+        let attempts = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let seen = attempts.clone();
+        let host = format!("permanent-{}", std::process::id());
+        let error = connect_tcp_with_resolver(&host, 1, IpFamily::Auto, move |_, _| {
+            let seen = seen.clone();
+            async move {
+                seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Err(io::Error::other(
+                    "failed to lookup address information: Name or service not known",
+                ))
+            }
+        })
+        .await
+        .expect_err("permanent failure must surface");
+        assert!(error.to_string().contains("Name or service not known"));
+        assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    /// 连续重试仍失败时必须报错，且只尝试有限次。
+    #[tokio::test]
+    async fn exhausted_dns_retries_surface_the_last_error() {
+        let attempts = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let seen = attempts.clone();
+        let host = format!("exhaust-{}", std::process::id());
+        let error = connect_tcp_with_resolver(&host, 1, IpFamily::Auto, move |_, _| {
+            let seen = seen.clone();
+            async move {
+                seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Err(io::Error::other(
+                    "failed to lookup address information: Try again",
+                ))
+            }
+        })
+        .await
+        .expect_err("must fail after bounded retries");
+        assert!(error.to_string().contains("Try again"));
+        assert_eq!(
+            attempts.load(std::sync::atomic::Ordering::SeqCst),
+            RESOLVE_ATTEMPTS
+        );
+    }
+
+    /// 同一次运行内的第二条信令连接复用解析结果，不再查 DNS。
+    #[tokio::test]
+    async fn resolved_addresses_are_cached_within_the_process() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target = listener.local_addr().unwrap();
+        let attempts = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let seen = attempts.clone();
+        let host = format!("cache-{}", std::process::id());
+        let accept = tokio::spawn(async move {
+            let _first = listener.accept().await;
+            let _second = listener.accept().await;
+        });
+        for _ in 0..2 {
+            let seen = seen.clone();
+            let stream =
+                connect_tcp_with_resolver(&host, target.port(), IpFamily::Auto, move |_, _| {
+                    let seen = seen.clone();
+                    async move {
+                        seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        Ok(vec![target])
+                    }
+                })
+                .await
+                .unwrap();
+            drop(stream);
+        }
+        accept.await.unwrap();
+        assert_eq!(
+            attempts.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "second connection must reuse the cached resolution"
+        );
+    }
+
+    /// 并行发起的第二条信令连接必须共用同一次解析，而不是并发打两次 DNS。
+    #[tokio::test]
+    async fn concurrent_dials_share_one_resolution() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target = listener.local_addr().unwrap();
+        let lookups = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let seen = lookups.clone();
+        let host = format!("single-flight-{}", std::process::id());
+        let accept = tokio::spawn(async move {
+            let _first = listener.accept().await;
+            let _second = listener.accept().await;
+        });
+        let dial = |host: String| {
+            let seen = seen.clone();
+            async move {
+                connect_tcp_with_resolver(&host, target.port(), IpFamily::Auto, move |_, _| {
+                    let seen = seen.clone();
+                    async move {
+                        seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        // 让两个调用者真正重叠，模拟并行开两条信令连接。
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                        Ok(vec![target])
+                    }
+                })
+                .await
+            }
+        };
+        let (first, second) = tokio::join!(dial(host.clone()), dial(host));
+        drop(first.expect("first dial"));
+        drop(second.expect("second dial"));
+        accept.await.unwrap();
+        assert_eq!(
+            lookups.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "concurrent dials must share a single resolution"
+        );
+    }
+
+    #[test]
+    fn only_transient_lookup_errors_are_retryable() {
+        for text in [
+            "failed to lookup address information: Try again",
+            "Temporary failure in name resolution",
+            "lookup timed out",
+        ] {
+            assert!(transient_lookup_failure(&io::Error::other(text)), "{text}");
+        }
+        for text in [
+            "failed to lookup address information: Name or service not known",
+            "invalid host name",
+        ] {
+            assert!(!transient_lookup_failure(&io::Error::other(text)), "{text}");
+        }
+    }
 
     #[tokio::test]
     async fn automatic_socket_accepts_ipv4_and_ipv6() {

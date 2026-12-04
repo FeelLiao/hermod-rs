@@ -291,7 +291,7 @@ Windows 使用 Tauri v2 + Vue 3（Fluent Design 风格：VFluent3 + Naive UI + T
 Actions 分为两个工作流：`CI` 负责分支推送和 PR 检查；`Build and release` 复用同一套检查，
 通过后才打包。推送 `master` 只检查，推送 `v*` 标签才发布 Release；手动运行只生成 Actions 构建产物，不发布。
 
-[构建与发布](APP_BUILD.md) · [core 架构说明](core/README.md) · [更新日志](CHANGELOG.md) · [隐私政策 / Privacy policy](PRIVACY.md) · [许可证](LICENSE)
+[构建与发布](APP_BUILD.md) · [GUI 重构说明](GUI_REFACTOR.md) · [core 架构说明](core/README.md) · [更新日志](CHANGELOG.md) · [隐私政策 / Privacy policy](PRIVACY.md) · [许可证](LICENSE)
 
 项目灵感来自 [Magic Wormhole](https://github.com/magic-wormhole/magic-wormhole)。协议采用 CPace、
 经过认证的端点交换和传输加密；与旧 Go 实现共享原有信令及传输码格式，

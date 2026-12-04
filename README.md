@@ -333,7 +333,7 @@ Actions are split: `CI` checks branch pushes and pull requests. `Build and relea
 reuses those checks before packaging; only a `v*` tag push publishes a Release.
 Manual builds produce Actions artifacts without publishing.
 
-[Build and release guide](APP_BUILD.md) · [Core architecture](core/README.md) ·
+[Build and release guide](APP_BUILD.md) · [GUI refactor notes](GUI_REFACTOR.md) · [Core architecture](core/README.md) ·
 [Changelog](CHANGELOG.md) · [Privacy policy / 隐私政策](PRIVACY.md) · [License](LICENSE)
 
 Inspired by [Magic Wormhole](https://github.com/magic-wormhole/magic-wormhole).

@@ -6,6 +6,36 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Rebuilt the GUI on Tauri v2 + Vue 3 (VFluent3 + Naive UI + Tailwind CSS),
+  replacing the Flutter / flutter_rust_bridge client. The stable `gui_api`
+  facade in `hermod-gui-core` is unchanged; `src-tauri` hosts IPC commands,
+  event streaming and Windows Mica/titlebar integration, and the information
+  architecture mirrors the Flutter release. See [GUI_REFACTOR.md](GUI_REFACTOR.md)
+  for the implemented / deferred feature map.
+- Moved MSIX assets and Android Kotlin plugin sources to `packaging/` and the
+  build/store scripts to `scripts/`; CI workflows now drive the pnpm/Tauri
+  pipeline. Dropped unused frontend dependencies (pinia,
+  @tauri-apps/plugin-dialog).
+
+### Added
+
+- A default export directory setting (`choose_destination` /
+  `clear_destination`) that prefills the export save dialog; receiving still
+  lands in the private inbox and exporting stays a manual confirmation.
+- Smoothed instantaneous transfer rate on `TransferSnapshot.rate_bps`.
+- Diagnostics panel entries for app version, platform and local addresses,
+  a direct fingerprint-verification jump for `untrusted_server` errors, and
+  native titlebar/document-language sync with the chosen theme and locale.
+
+### Fixed
+
+- Cache the packaged support-directory probe. In a WebView2 host process,
+  activating WinRT ApplicationData statics after webview creation
+  access-violates on every thread; the probe now runs once before webview
+  creation and is reused for the process lifetime.
+
 ## [0.5.0] - 2026-11-13
 
 ### Device pairing

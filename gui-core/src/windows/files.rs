@@ -162,7 +162,7 @@ pub fn export_from_private(
     validate_basename(&name)?;
     admitted(move |cancel| {
         let hwnd = owner(window_handle)?;
-        let root = support_directory_sta()?
+        let root = support_directory()?
             .canonicalize()
             .map_err(|e| format!("resolve private root: {e}"))?;
         let source = source
@@ -256,8 +256,16 @@ pub fn export_from_private(
 
 /// Return the system ApplicationData LocalFolder if running as a packaged app
 /// (e.g. MSIX), or `Ok(None)` when running as a standard unpackaged desktop app.
+///
+/// In a WebView2 host, activating WinRT application-data statics access-violates
+/// once the webview exists — on every thread, main or worker. The value never
+/// changes within a process, so it is computed on the first call (the Tauri
+/// setup invokes this before any webview is created) and cached for reuse.
 pub fn packaged_support_directory() -> Result<Option<PathBuf>, String> {
-    on_sta(packaged_support_directory_sta)
+    static CACHE: std::sync::OnceLock<Result<Option<PathBuf>, String>> = std::sync::OnceLock::new();
+    CACHE
+        .get_or_init(|| on_sta(packaged_support_directory_sta))
+        .clone()
 }
 
 fn packaged_support_directory_sta() -> Result<Option<PathBuf>, String> {
@@ -282,21 +290,18 @@ fn packaged_support_directory_sta() -> Result<Option<PathBuf>, String> {
 /// An unpackaged developer process receives an explicit error, never an executable
 /// directory or an arbitrary environment-variable path masquerading as private.
 pub fn support_directory() -> Result<PathBuf, String> {
-    on_sta(support_directory_sta)
-}
-
-fn support_directory_sta() -> Result<PathBuf, String> {
-    let folder = ApplicationData::Current().and_then(|app| app.LocalFolder())
-        .map_err(|e| format!("system ApplicationData LocalFolder unavailable (an installed packaged app is required): {e}"))?;
-    let path = PathBuf::from(at("ApplicationData.LocalFolder.Path", folder.Path())?.to_string());
-    if !path.is_absolute() {
-        return Err("system LocalFolder path is not absolute".into());
+    match packaged_support_directory() {
+        Ok(Some(dir)) => Ok(dir),
+        Ok(None) => Err(
+            "system ApplicationData LocalFolder unavailable (an installed packaged app is required)"
+                .into(),
+        ),
+        Err(error) => Err(error),
     }
-    Ok(path)
 }
 
 fn private_directory(cache: &Path) -> Result<PathBuf, String> {
-    let root = support_directory_sta()?
+    let root = support_directory()?
         .canonicalize()
         .map_err(|e| format!("resolve private root: {e}"))?;
     let cache = cache
@@ -598,6 +603,16 @@ fn selected<T: RuntimeType + Interface + 'static>(
 mod tests {
     use super::{DISK_RESERVE, budget_allows, cancelled, request_cancel, validate_basename};
     use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn packaged_support_directory_does_not_crash() {
+        // 在纯进程（无 WebView2/tauri 主机）里验证 WinRT STA 调用不产生访问冲突。
+        let result = super::packaged_support_directory();
+        assert!(
+            result.is_ok(),
+            "packaged_support_directory failed: {result:?}"
+        );
+    }
 
     #[test]
     fn disk_budget_preserves_reserve_and_rejects_overflow() {

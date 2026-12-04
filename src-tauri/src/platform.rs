@@ -4,6 +4,8 @@ use tauri::{AppHandle, Manager, Runtime};
 
 #[cfg(windows)]
 pub fn resolve_support_dir<R: Runtime>(app: &AppHandle<R>) -> Result<(PathBuf, bool), GuiError> {
+    // packaged_support_directory 在进程内只做一次 WinRT 激活并缓存；Tauri setup
+    // 在 webview 创建前已预热缓存，此后任何线程的调用都不再触碰 WinRT。
     match hermod_gui_core::windows::files::packaged_support_directory() {
         Ok(Some(dir)) => Ok((dir, true)),
         Ok(None) => {

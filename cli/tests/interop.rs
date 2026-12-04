@@ -3,7 +3,7 @@ use futures_util::{SinkExt, StreamExt};
 use hermod_core::{
     config::Config, crypto::wordlist::EFF_SHORT_WORDLIST, signal::protocol::Message, transfer,
 };
-use hermod_flutter_bridge::app::{Engine, storage};
+use hermod_gui_core::app::{Engine, storage};
 use std::{path::Path, process::Stdio, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},

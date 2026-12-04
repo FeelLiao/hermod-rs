@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["core", "cli", "flutter-bridge"]
-default-members = ["core", "cli"]
+members = ["core", "cli", "gui-core", "src-tauri"]
+default-members = ["core", "cli", "gui-core"]
 
 [workspace.package]
 version = "0.5.0"

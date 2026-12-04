@@ -1,0 +1,176 @@
+@import "@creatorsn/vfluent3/style.css";
+@import "tailwindcss/theme.css";
+@import "tailwindcss/utilities.css";
+
+:root,
+:root[data-theme="light"] {
+  --hermod-accent: #276A56;
+  --hermod-accent-hover: #1F5747;
+  --hermod-accent-pressed: #174437;
+  --hermod-accent-fg: #FFFFFF;
+  --hermod-accent-tint: rgba(39, 106, 86, 0.09);
+  --hermod-accent-tint-border: rgba(39, 106, 86, 0.24);
+  --hermod-accent-tint-fg: #18493A;
+  --hermod-bg: rgba(243, 246, 244, 0.72);
+  --hermod-bg-solid: #F3F6F4;
+  --hermod-nav-bg: rgba(246, 249, 247, 0.55);
+  --hermod-card: rgba(255, 255, 255, 0.76);
+  --hermod-card-alt: rgba(249, 251, 250, 0.85);
+  --hermod-card-hover: rgba(255, 255, 255, 0.92);
+  --hermod-border: rgba(0, 0, 0, 0.075);
+  --hermod-border-strong: rgba(0, 0, 0, 0.14);
+  --hermod-text: #18201D;
+  --hermod-text-secondary: #4E5B56;
+  --hermod-text-muted: #6C7A75;
+  --hermod-danger: #C42B1C;
+  --hermod-danger-bg: rgba(196, 43, 28, 0.08);
+  --hermod-shadow: 0 2px 8px rgba(0, 0, 0, 0.04), 0 1px 2px rgba(0, 0, 0, 0.03);
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  --hermod-accent: #4DB896;
+  --hermod-accent-hover: #63C6A6;
+  --hermod-accent-pressed: #399E7F;
+  --hermod-accent-fg: #081F17;
+  --hermod-accent-tint: rgba(77, 184, 150, 0.13);
+  --hermod-accent-tint-border: rgba(77, 184, 150, 0.28);
+  --hermod-accent-tint-fg: #A8EBD5;
+  --hermod-bg: rgba(24, 28, 26, 0.68);
+  --hermod-bg-solid: #181C1A;
+  --hermod-nav-bg: rgba(30, 35, 33, 0.52);
+  --hermod-card: rgba(44, 50, 47, 0.64);
+  --hermod-card-alt: rgba(37, 42, 40, 0.72);
+  --hermod-card-hover: rgba(54, 61, 58, 0.78);
+  --hermod-border: rgba(255, 255, 255, 0.08);
+  --hermod-border-strong: rgba(255, 255, 255, 0.14);
+  --hermod-text: #F2F5F3;
+  --hermod-text-secondary: #C3CDCA;
+  --hermod-text-muted: #8E9C97;
+  --hermod-danger: #FF8B82;
+  --hermod-danger-bg: rgba(255, 139, 130, 0.12);
+  --hermod-shadow: 0 4px 12px rgba(0, 0, 0, 0.24), 0 1px 2px rgba(0, 0, 0, 0.16);
+  color-scheme: dark;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  font-family:
+    "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", "Noto Sans SC",
+    system-ui, -apple-system, sans-serif;
+  color: var(--hermod-text);
+  background: transparent;
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Fallback surface when running on non-Mica systems or mobile */
+.hermod-shell {
+  background: var(--hermod-bg);
+  color: var(--hermod-text);
+}
+
+.hermod-shell--android {
+  background: var(--hermod-bg-solid);
+}
+
+@media (max-width: 767px) {
+  .hermod-shell {
+    background: var(--hermod-bg-solid);
+  }
+}
+
+.fluent-card {
+  background: var(--hermod-card);
+  border: 1px solid var(--hermod-border);
+  border-radius: 10px;
+  box-shadow: var(--hermod-shadow);
+  backdrop-filter: blur(20px);
+}
+
+.fluent-card-subtle {
+  background: var(--hermod-card-alt);
+  border: 1px solid var(--hermod-border);
+  border-radius: 8px;
+}
+
+.fluent-card-accent {
+  background: var(--hermod-accent-tint);
+  border: 1px solid var(--hermod-accent-tint-border);
+  border-radius: 10px;
+}
+
+.fluent-mono {
+  font-family: "Cascadia Mono", "Consolas", "SFMono-Regular", ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Touch / mobile optimizations */
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* Align VFluent3 controls to Hermod's deep jade green accent & Fluent spacing */
+.fv-NavigationView .slider .s p,
+.fv-NavigationView .fv-nav-default-item .fv-nav-item-slider,
+.fv-ListView .fv-list-view-slider {
+  background: var(--hermod-accent) !important;
+}
+
+.fv-ToggleSwitch .fv-toggle-border.toggle-on {
+  background: var(--hermod-accent) !important;
+  border-color: var(--hermod-accent) !important;
+}
+
+.fv-Expander {
+  border-color: var(--hermod-border) !important;
+  interpolate-size: allow-keywords;
+}
+
+.fv-Expander.fluent-expander-auto {
+  height: auto !important;
+}
+
+.fv-Button {
+  display: inline-flex;
+  vertical-align: middle;
+}
+
+/* Keep Fluent buttons touch-friendly on small screens */
+@media (max-width: 767px) {
+  .fv-Button {
+    min-height: 40px;
+  }
+  .fv-reveal-container {
+    opacity: 0 !important;
+  }
+}
+
+/* Custom subtle scrollbars matching WinUI 3 */
+.fluent-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.fluent-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.fluent-scroll::-webkit-scrollbar-thumb {
+  background: var(--hermod-border-strong);
+  border-radius: 999px;
+}

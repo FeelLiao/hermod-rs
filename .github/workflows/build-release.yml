@@ -37,7 +37,7 @@ jobs:
           targets: ${{ matrix.triple }}-unknown-linux-musl
       - uses: Swatinem/rust-cache@v2
         with:
-          key: linux-${{ matrix.arch }}-v040
+          key: linux-${{ matrix.arch }}-v050
       - run: |
           sudo apt-get update
           sudo apt-get install -y build-essential pkg-config cmake perl clang musl-tools
@@ -71,51 +71,29 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
-        if: matrix.arch == 'x64'
+      - uses: actions/setup-node@v4
         with:
-          flutter-version: '3.47.9'
-          channel: stable
-          architecture: x64
-          cache: true
-      - name: Bootstrap pinned Flutter with native ARM64 Dart
-        if: matrix.arch == 'arm64'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          if ($env:PROCESSOR_ARCHITECTURE -ne 'ARM64') { throw 'ARM64 runner required' }
-          $sdk = Join-Path $env:RUNNER_TEMP 'flutter-3.47.9-arm64'
-          git clone --depth 1 --branch 3.47.9 https://github.com/flutter/flutter.git $sdk
-          if ($LASTEXITCODE -ne 0) { throw 'Pinned Flutter checkout failed' }
-          # Flutter bootstraps dart-sdk-windows-arm64.zip on native ARM64 hosts.
-          & "$sdk/bin/flutter.bat" --version
-          if ($LASTEXITCODE -ne 0) { throw 'Native Flutter bootstrap failed' }
-          $abi = & "$sdk/bin/dart.bat" flutter/scripts/tool_arch.dart
-          if ($LASTEXITCODE -ne 0 -or ($abi -join "`n").Trim() -ne 'windows_arm64') {
-            throw "Flutter bootstrap did not provide native ARM64 Dart: $($abi -join ' ')"
-          }
-          "$sdk/bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-          "FLUTTER_ROOT=$sdk" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          node-version: '22'
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
-          key: windows-${{ matrix.arch }}-v040
+          key: windows-${{ matrix.arch }}-tauri-v050
       - name: Windows packaging regression tests
         shell: pwsh
-        run: python -m unittest discover -s flutter/scripts -p 'test_*.py'
-      - name: Flutter analysis and tests
-        working-directory: flutter
-        run: |
-          flutter pub get
-          flutter analyze
-          flutter test
-      - name: Build Flutter and package unsigned Microsoft Store MSIX
+        run: python -m unittest discover -s scripts -p 'test_*.py'
+      - name: Install frontend dependencies
         shell: pwsh
-        run: ./flutter/scripts/package-msix.ps1 -Architecture ${{ matrix.arch }} -OutputDirectory dist
+        run: pnpm install --frozen-lockfile
+      - name: Build Tauri and package unsigned Microsoft Store MSIX
+        shell: pwsh
+        run: ./scripts/package-msix.ps1 -Architecture ${{ matrix.arch }} -OutputDirectory dist
       - name: Validate Store package
-        run: python flutter/scripts/verify-msix.py dist/hermod-windows-${{ matrix.arch }}.msix ${{ matrix.arch }}
+        run: python scripts/verify-msix.py dist/hermod-windows-${{ matrix.arch }}.msix ${{ matrix.arch }}
       - uses: actions/upload-artifact@v4
         with:
           name: windows-msix-${{ matrix.arch }}
@@ -135,9 +113,9 @@ jobs:
           merge-multiple: true
       - name: Bundle validated architectures for Microsoft Store
         shell: pwsh
-        run: ./flutter/scripts/bundle-msix.ps1 -PackageDirectory packages -OutputDirectory dist
+        run: ./scripts/bundle-msix.ps1 -PackageDirectory packages -OutputDirectory dist
       - name: Validate complete Store bundle before release
-        run: python flutter/scripts/verify-msix.py dist/hermod-windows.msixbundle --bundle
+        run: python scripts/verify-msix.py dist/hermod-windows.msixbundle --bundle
       - uses: actions/upload-artifact@v4
         with:
           name: store-windows
@@ -165,7 +143,7 @@ jobs:
           path: artifacts
           merge-multiple: true
       - run: |
-          python3 flutter/scripts/check-release-files.py artifacts
+          python3 scripts/check-release-files.py artifacts
       - uses: softprops/action-gh-release@v2
         with:
           files: artifacts/*
@@ -176,7 +154,7 @@ jobs:
             Windows: install HermodTransfer from Microsoft Store (publisher FeelLiao, Store ID 9PMPWN3HMR3M). Windows updates are submitted automatically after this release succeeds.
             Linux: x64 / ARM64 static musl CLI.
             Android: signed APK for ARM64 and x86_64, Android 14 or newer (API 34). Export private inbox files before uninstalling.
-            Windows: Flutter desktop GUI for x64 and ARM64, delivered as one Microsoft Store MSIXBundle.
+            Windows: Tauri v2 + Vue 3 Fluent desktop GUI for x64 and ARM64, delivered as one Microsoft Store MSIXBundle.
 
   store:
     name: Submit Windows update to Microsoft Store
@@ -204,4 +182,4 @@ jobs:
           AZURE_AD_APPLICATION_SECRET: ${{ secrets.AZURE_AD_APPLICATION_SECRET }}
           SELLER_ID: ${{ secrets.SELLER_ID }}
           MS_STORE_APP_ID: ${{ secrets.MS_STORE_APP_ID }}
-        run: python3 flutter/scripts/submit-store.py store-package/hermod-windows.msixbundle
+        run: python3 scripts/submit-store.py store-package/hermod-windows.msixbundle

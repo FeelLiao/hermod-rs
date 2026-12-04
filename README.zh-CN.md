@@ -6,8 +6,8 @@
 Hermod 是使用 Rust 编写的加密 P2P **IPv4 局域网 / IPv6** 文件传输工具。文件在设备之间直传，
 信令服务器只帮助双方建立连接，不中转文件。
 
-- **Windows GUI**：Flutter Material 3 + Rust Core 子进程，通过 Microsoft Store 的 x64/ARM64 MSIXBundle 发布。
-- **Android**：Android 14+ 签名 Flutter APK，通过 GitHub Actions 构建，包含 ARM64 / x86_64 原生库。
+- **Windows GUI**：Tauri v2 + Vue 3（Fluent Design / VFluent3）直连内嵌 Rust Core，支持标准 Windows 桌面应用及 Microsoft Store 的 x64/ARM64 MSIXBundle。
+- **Android**：Android 14+ 签名 Tauri v2 APK，通过 GitHub Actions 构建，包含 ARM64 / x86_64 原生库。
 - **Linux 命令行**：musl 静态可执行文件，适合终端和脚本。
 - 唯一数据面协议为 **QUIC**（TLS 1.3，默认 BBR）；GUI 与 CLI 一致，接收端自动跟随。
 - 支持文件、文本、取消、进度、服务器指纹信任与 SHA-256 校验。
@@ -45,7 +45,7 @@ WSL NAT 通常没有可用 IPv6。支持镜像网络的 Windows 11 / WSL 可在 
 2. 私下分享完整传输码；接收端在 **接收** 输入它并连接。
 3. 等待 **SHA-256 校验通过**，在 **收件箱 → 另存副本** 导出，也可提前选择默认导出目录。
 
-收件箱只展示校验完成的文件。导出失败或目录不可写时，已验证副本仍保留。文本会保存为文本文件。取消和进程结束不会保留可续传任务；本版不提供断点续传。传输状态由 Rust Core 持有，Flutter 仅负责界面。
+收件箱只展示校验完成的文件。导出失败或目录不可写时，已验证副本仍保留。文本会保存为文本文件。取消和进程结束不会保留可续传任务；本版不提供断点续传。传输状态由 Rust Core 持有，Vue 3 前端仅负责展示与交互。
 
 **语言**：Windows 界面支持简体中文和英文，默认跟随系统。可在 **设置 → 语言** 选择
 **简体中文 / English / 跟随系统**，点击 **保存设置** 后下次打开仍使用此选择。界面语言立即切换，
@@ -277,7 +277,7 @@ keepalive/idle-timeout 用于 QUIC，idle-timeout 也用于 CLI 载荷无进展�
 
 `serve` 现为实际的信令/NAT 辅助服务，默认双栈监听，可用全局 -4/-6 限制地址族；它不提供文件中转。
 
-Windows 使用 Flutter Material 3。GUI 经 flutter_rust_bridge 以 FFI 加载 `hermod_flutter_bridge.dll`，其 `gui_api` 门面持有设置、任务和私有收件箱，传输能力全部依赖 `hermod-core`；私有收件箱路径不会进入 Flutter 层。
+Windows 使用 Tauri v2 + Vue 3（Fluent Design 风格：VFluent3 + Naive UI + Tailwind CSS）。GUI 后端直接内嵌 `hermod-gui-core`，其 `gui_api` 门面持有设置、任务和私有收件箱，传输能力全部依赖 `hermod-core`；私有收件箱路径不会进入前端 WebView 层。
 
 ## 常见问题
 

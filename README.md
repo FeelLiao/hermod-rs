@@ -6,8 +6,8 @@
 Hermod is an encrypted, peer-to-peer **IPv4 LAN / IPv6** transfer tool written in Rust. Files
 travel between your devices; the signaling server only helps them connect.
 
-- **Windows GUI:** Flutter Material 3 with a Rust Core process, distributed through Microsoft Store as x64/ARM64 MSIXBundle.
-- **Android:** signed Flutter APK for Android 14+, built in GitHub Actions with ARM64/x86_64 native libraries.
+- **Windows GUI:** Tauri v2 + Vue 3 (Fluent Design / VFluent3) with embedded Rust Core, supporting standard desktop installers and x64/ARM64 Microsoft Store MSIXBundle.
+- **Android:** signed Tauri v2 APK for Android 14+, built in GitHub Actions with ARM64/x86_64 native libraries.
 - **Linux CLI:** static musl binaries for terminals and automation.
 - **One data-plane protocol:** QUIC (TLS 1.3, BBR by default) for both GUI and CLI; receivers follow automatically.
 - Files, text, cancellation, progress, server fingerprint pinning and SHA-256 verification.
@@ -47,7 +47,7 @@ an arbitrary IPv6 address does not provide Internet routing.
 2. Share the complete code privately. On the receiver, enter it under **Receive** and connect.
 3. Wait for **SHA-256 verified**. Open **Inbox → Save a copy**, or choose a default export folder in Settings.
 
-Verified files remain in a private inbox until deleted. Failed exports do not delete that copy. Text arrives as a text file. Cancellation or process termination discards unfinished transfers; there is no resume. Rust Core owns transfer state while Flutter remains presentation-only.
+Verified files remain in a private inbox until deleted. Failed exports do not delete that copy. Text arrives as a text file. Cancellation or process termination discards unfinished transfers; there is no resume. Rust Core owns transfer state while the Vue 3 UI remains presentation-only.
 
 **Language:** the Windows GUI supports English and Simplified Chinese.
 The default follows your system language. Choose **Settings → Language → English /
@@ -315,7 +315,7 @@ GUI config and verified inbox are in the platform's application data directory.
 `serve` now runs the signaling/NAT helper service, with dual-stack listening by default;
 use global -4 or -6 to restrict its family. This is not a file relay.
 
-Windows uses Flutter Material 3. The GUI loads `hermod_flutter_bridge.dll` over flutter_rust_bridge (FFI), whose `gui_api` facade owns settings, jobs and the private inbox while relying on `hermod-core` for all transport work; private inbox paths never cross into Flutter.
+Windows uses Tauri v2 + Vue 3 with Fluent Design (VFluent3 + Naive UI + Tailwind CSS). The GUI embeds `hermod-gui-core` directly in the Rust backend, whose `gui_api` facade owns settings, jobs and the private inbox while relying on `hermod-core` for all transport work; private inbox paths never cross into the webview frontend.
 
 ## Troubleshooting and development
 

@@ -23,13 +23,13 @@
 
 **/__pycache__/
 
-# FVM / Flutter 生成文件
-.fvm/
-/flutter/.dart_tool/
-/flutter/build/
-/flutter/.flutter-plugins
-/flutter/.flutter-plugins-dependencies
-/flutter/android/.gradle/
-/flutter/android/local.properties
-/flutter/windows/flutter/ephemeral/
-/flutter/windows/hermod_flutter_bridge.dll
+# Tauri / Vite 生成文件
+/src-tauri/target/
+/src-tauri/gen/schemas/
+/src-tauri/gen/android/.gradle/
+/src-tauri/gen/android/build/
+/src-tauri/gen/android/app/build/
+/src-tauri/gen/android/local.properties
+/src-tauri/gen/android/app/src/main/jniLibs/
+*.aab
+*.apk

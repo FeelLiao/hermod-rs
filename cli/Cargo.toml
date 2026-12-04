@@ -41,8 +41,8 @@ name = "hermod"
 path = "src/main.rs"
 
 [dev-dependencies]
-# GUI 互通测试直接使用 Flutter 桥接 crate 的应用层 Engine。
-hermod-flutter-bridge = { path = "../flutter-bridge" }
+# GUI 互通测试直接使用 gui-core 的应用层 Engine。
+hermod-gui-core = { path = "../gui-core" }
 tokio = { version = "1", features = ["process", "io-util"] }
 tokio-tungstenite = "0.30"
 futures-util = "0.3"

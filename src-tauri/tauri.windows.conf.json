@@ -1,0 +1,18 @@
+{
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Hermod",
+        "width": 1080,
+        "height": 740,
+        "minWidth": 380,
+        "minHeight": 560,
+        "decorations": false,
+        "transparent": true,
+        "center": true,
+        "create": false
+      }
+    ]
+  }
+}

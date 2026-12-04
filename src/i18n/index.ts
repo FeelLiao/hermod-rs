@@ -95,6 +95,16 @@ export interface Messages {
   licensesText: string;
   copy: string;
   copied: string;
+  exportDirectory: string;
+  exportDirectoryHint: string;
+  chooseDirectory: string;
+  clear: string;
+  notSet: string;
+  gotoTrustServer: string;
+  appInfo: string;
+  versionLabel: string;
+  platformLabel: string;
+  localAddresses: string;
   errorDetails: (code: string, message: string) => string;
 }
 
@@ -194,6 +204,16 @@ const zhCN: Messages = {
     'Hermod 基于 MIT 许可证开源。\n底层采用 Rust (hermod-core / quinn / rustls)、Tauri、Vue 3、VFluent3、Naive UI 与 Tailwind CSS。',
   copy: '复制',
   copied: '已复制',
+  exportDirectory: '默认导出目录',
+  exportDirectoryHint: '导出时另存对话框将默认打开此目录。接收仍先保存在私有收件箱，导出需手动确认。',
+  chooseDirectory: '选择目录',
+  clear: '清除',
+  notSet: '未设置',
+  gotoTrustServer: '去验证服务器指纹',
+  appInfo: '关于与网络',
+  versionLabel: '版本',
+  platformLabel: '平台',
+  localAddresses: '本机地址',
   errorDetails: (code, message) => `${code}：${message}`,
 };
 
@@ -296,6 +316,17 @@ const enUS: Messages = {
     'Hermod is licensed under the MIT License.\nPowered by Rust (hermod-core / quinn / rustls), Tauri, Vue 3, VFluent3, Naive UI and Tailwind CSS.',
   copy: 'Copy',
   copied: 'Copied',
+  exportDirectory: 'Default export directory',
+  exportDirectoryHint:
+    'The export save dialog opens at this directory. Received files still land in the private inbox first; exporting always asks for confirmation.',
+  chooseDirectory: 'Choose directory',
+  clear: 'Clear',
+  notSet: 'Not set',
+  gotoTrustServer: 'Verify the server fingerprint',
+  appInfo: 'About & network',
+  versionLabel: 'Version',
+  platformLabel: 'Platform',
+  localAddresses: 'Local addresses',
   errorDetails: (code, message) => `${code}: ${message}`,
 };
 

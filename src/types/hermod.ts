@@ -20,6 +20,7 @@ export interface TransferSnapshot {
   error: string | null;
   digest: string | null;
   rtt_ms: number | null;
+  rate_bps: number | null;
   transport: string | null;
   received_id: string | null;
 }

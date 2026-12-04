@@ -67,6 +67,11 @@ const licensesModalOpen = ref(false);
 const advancedExpanded = ref(false);
 const diagnosticsExpanded = ref(false);
 
+// Android 走 SAF 导出、MSIX 打包态走 WinRT FolderPicker，均无目录预填语义。
+const showDestinationCard = computed(
+  () => !store.state.isAndroid && store.state.bootstrap?.is_packaged !== true,
+);
+
 function hydrateFromSettings(s: ApiSettings) {
   form.server = s.server;
   form.mtu = s.connection.mtu;
@@ -323,6 +328,54 @@ watch(diagnosticsExpanded, (open) => {
             :disabled="store.state.operating"
           />
         </label>
+      </div>
+    </section>
+
+    <!-- Default Export Directory Card -->
+    <section
+      v-if="showDestinationCard"
+      class="fluent-card p-5 flex flex-col gap-3.5"
+    >
+      <div class="flex items-center gap-2.5">
+        <i class="ms-Icon ms-Icon--Save text-base" style="color: var(--hermod-accent);" />
+        <h3 class="text-[15px] font-semibold m-0" style="color: var(--hermod-text);">
+          {{ l.exportDirectory }}
+        </h3>
+      </div>
+
+      <p class="text-[13.5px] leading-relaxed m-0" style="color: var(--hermod-text-secondary);">
+        {{ l.exportDirectoryHint }}
+      </p>
+
+      <div
+        class="fluent-card-subtle fluent-mono text-xs px-3 py-2.5 break-all"
+        style="color: var(--hermod-text-secondary);"
+      >
+        {{ store.state.settings?.destination || l.notSet }}
+      </div>
+
+      <div class="flex flex-wrap gap-2.5">
+        <fv-button
+          :theme="themeMode"
+          :background="accent"
+          :foreground="accentFg"
+          icon="Folder"
+          :disabled="store.state.operating"
+          :border-radius="6"
+          @click="store.chooseDestination()"
+        >
+          {{ l.chooseDirectory }}
+        </fv-button>
+        <fv-button
+          v-if="store.state.settings?.destination"
+          :theme="themeMode"
+          icon="Cancel"
+          :disabled="store.state.operating"
+          :border-radius="6"
+          @click="store.clearDestination()"
+        >
+          {{ l.clear }}
+        </fv-button>
       </div>
     </section>
 
@@ -646,6 +699,33 @@ watch(diagnosticsExpanded, (open) => {
       :expand-background="isDark ? 'rgba(37,42,40,0.68)' : 'rgba(255,255,255,0.72)'"
     >
       <div class="p-4 sm:p-5 flex flex-col gap-3">
+        <!-- Bootstrap 元数据：版本 / 平台 / 本机地址，便于排查网络与版本问题 -->
+        <div
+          v-if="store.state.bootstrap"
+          class="grid grid-cols-1 sm:grid-cols-[auto_1fr] gap-x-6 gap-y-1.5 text-[13px]"
+        >
+          <span class="font-medium" style="color: var(--hermod-text-secondary);">
+            {{ l.versionLabel }}
+          </span>
+          <span class="fluent-mono break-all" style="color: var(--hermod-text);">
+            {{ store.state.bootstrap.version }}
+          </span>
+          <span class="font-medium" style="color: var(--hermod-text-secondary);">
+            {{ l.platformLabel }}
+          </span>
+          <span class="fluent-mono break-all" style="color: var(--hermod-text);">
+            {{ store.state.bootstrap.platform }}
+          </span>
+          <template v-if="store.state.bootstrap.ipv4.length > 0">
+            <span class="font-medium" style="color: var(--hermod-text-secondary);">
+              {{ l.localAddresses }}
+            </span>
+            <span class="fluent-mono break-all" style="color: var(--hermod-text);">
+              {{ [...store.state.bootstrap.ipv4, ...store.state.bootstrap.ipv6].join('  ·  ') }}
+            </span>
+          </template>
+        </div>
+
         <div class="flex items-center justify-between gap-2">
           <fv-button
             :theme="themeMode"

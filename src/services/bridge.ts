@@ -59,6 +59,8 @@ export const bridge = {
     call<void>('rename_device', { deviceId, name }),
   removeDevice: (deviceId: string) => call<void>('remove_device', { deviceId }),
   inbox: () => call<ReceivedItem[]>('list_inbox'),
+  chooseDestination: () => call<string | null>('choose_destination'),
+  clearDestination: () => call<void>('clear_destination'),
   exportReceived: (id: string) => call<boolean>('export_received', { id }),
   removeReceived: (id: string) => call<void>('remove_received', { id }),
   probeServer: (server: string) => call<string>('probe_server', { server }),

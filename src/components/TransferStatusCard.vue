@@ -80,9 +80,12 @@ const phaseIcon = computed(() => {
   }
 });
 
-const rate = computed(() =>
-  props.status.elapsed > 0 ? props.status.bytes / props.status.elapsed : 0,
-);
+const rate = computed(() => {
+  // 后端 10Hz 采样的平滑瞬时速率优先；不可用时退回全程平均速率。
+  const smooth = props.status.rate_bps;
+  if (smooth !== null && smooth > 0) return smooth;
+  return props.status.elapsed > 0 ? props.status.bytes / props.status.elapsed : 0;
+});
 
 async function copyText(value: string, which: 'code' | 'digest') {
   try {

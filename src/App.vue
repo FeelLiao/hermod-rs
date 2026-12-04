@@ -7,6 +7,7 @@ import DevicesView from './views/DevicesView.vue';
 import InboxView from './views/InboxView.vue';
 import SettingsView from './views/SettingsView.vue';
 import { useHermodStore, type NavTab } from './stores/hermod';
+import { bridge } from './services/bridge';
 import { getNaiveTheme, getNaiveThemeOverrides, HERMOD_ACCENT } from './theme/fluent';
 
 const store = useHermodStore();
@@ -30,7 +31,18 @@ function applyThemeBindings(mode: 'light' | 'dark') {
   }
 }
 
-watch(themeMode, (mode) => applyThemeBindings(mode), { immediate: true });
+watch(themeMode, (mode) => {
+  applyThemeBindings(mode);
+  // 同步原生窗口标题栏深浅色（bootstrap 之外的设置变更走这里）。
+  void bridge.syncWindowTheme(mode).catch(() => {
+    // 非窗口环境或早期调用失败可忽略
+  });
+}, { immediate: true });
+
+// 同步 document lang，浏览器/辅助技术按此选择语言。
+watch(store.locale, (value) => {
+  document.documentElement.lang = value;
+}, { immediate: true });
 
 let mediaQuery: MediaQueryList | null = null;
 function onSystemThemeChange(e: MediaQueryListEvent) {
@@ -107,6 +119,12 @@ function retryError() {
   } else {
     void store.refreshAll();
   }
+}
+
+// 服务器未信任时直接引导到设置页完成指纹验证。
+function gotoTrustServer() {
+  store.state.error = null;
+  store.state.activeTab = 'settings';
 }
 </script>
 
@@ -220,16 +238,28 @@ function retryError() {
                     </div>
                   </div>
                 </div>
-                <fv-button
-                  :theme="themeMode"
-                  icon="Refresh"
-                  :disabled="store.state.operating"
-                  :border-radius="6"
-                  class="shrink-0 self-start sm:self-center"
-                  @click="retryError"
-                >
-                  {{ l.retry }}
-                </fv-button>
+                <div class="flex flex-col sm:flex-row gap-2.5 shrink-0 self-start sm:self-center">
+                  <fv-button
+                    v-if="store.state.error.code === 'untrusted_server'"
+                    :theme="themeMode"
+                    :background="accent"
+                    :foreground="accentFg"
+                    icon="Shield"
+                    :border-radius="6"
+                    @click="gotoTrustServer"
+                  >
+                    {{ l.gotoTrustServer }}
+                  </fv-button>
+                  <fv-button
+                    :theme="themeMode"
+                    icon="Refresh"
+                    :disabled="store.state.operating"
+                    :border-radius="6"
+                    @click="retryError"
+                  >
+                    {{ l.retry }}
+                  </fv-button>
+                </div>
               </section>
 
               <!-- Initial Busy Spinner -->

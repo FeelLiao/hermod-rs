@@ -297,6 +297,25 @@ function cancelTransfer() {
   });
 }
 
+function chooseDestination(): Promise<string | null> {
+  let result: string | null = null;
+  return runGuarded(async () => {
+    result = await bridge.chooseDestination();
+    if (result !== null && state.settings) {
+      state.settings = { ...state.settings, destination: result };
+    }
+  }).then((ok) => (ok ? result : null));
+}
+
+function clearDestination() {
+  return runGuarded(async () => {
+    await bridge.clearDestination();
+    if (state.settings) {
+      state.settings = { ...state.settings, destination: null };
+    }
+  });
+}
+
 function exportItem(item: ReceivedItem) {
   return runFileOperation(async () => {
     await bridge.exportReceived(item.id);
@@ -386,6 +405,8 @@ export function useHermodStore() {
     receiveFromDevice,
     cancelTransfer,
     exportItem,
+    chooseDestination,
+    clearDestination,
     removeItem,
     renameDevice,
     removeDevice,

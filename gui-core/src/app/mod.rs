@@ -131,6 +131,7 @@ pub struct Status {
     pub error: Option<String>,
     pub digest: Option<String>,
     pub rtt_ms: Option<f64>,
+    pub rate_bps: Option<f64>,
     pub transport: Option<String>,
     pub received_id: Option<String>,
 }
@@ -598,6 +599,8 @@ impl Engine {
     }
     pub(crate) fn snapshot_status(s: worker::Snapshot) -> (worker::TransferPhase, Status) {
         let phase = s.phase;
+        // 速率采样要在字段移出 s 之前完成。
+        let rate_bps = s.sample_rate();
         let status = Status {
             export_error: None,
             elapsed: s
@@ -613,7 +616,11 @@ impl Engine {
             cancelled: s.cancelled,
             error: s.error,
             digest: s.digest,
-            rtt_ms: s.network.map(|n| n.snapshot().rtt.as_secs_f64() * 1000.0),
+            rtt_ms: s
+                .network
+                .as_ref()
+                .map(|n| n.snapshot().rtt.as_secs_f64() * 1000.0),
+            rate_bps,
             transport: s.transport,
             received_id: s.path.and_then(|p| {
                 p.parent()?

@@ -22,6 +22,8 @@ pub struct TransferSnapshot {
     pub error: Option<String>,
     pub digest: Option<String>,
     pub rtt_ms: Option<f64>,
+    /// 平滑瞬时速率（字节/秒）；仅发送/接收阶段有值。
+    pub rate_bps: Option<f64>,
     pub transport: Option<String>,
     pub received_id: Option<String>,
 }
@@ -40,6 +42,7 @@ impl TransferSnapshot {
             error: status.error,
             digest: status.digest,
             rtt_ms: status.rtt_ms,
+            rate_bps: status.rate_bps,
             transport: status.transport,
             received_id: status.received_id,
         }

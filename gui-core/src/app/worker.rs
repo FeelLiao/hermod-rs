@@ -71,6 +71,51 @@ impl TransferPhase {
     }
 }
 
+/// 平滑瞬时速率估计器（字节/秒）。快照克隆共享同一个状态，读取快照即采样。
+#[derive(Clone, Default)]
+pub struct RateHandle(Arc<Mutex<RateState>>);
+
+#[derive(Default)]
+struct RateState {
+    last_bytes: u64,
+    last: Option<Instant>,
+    ema: f64,
+}
+
+/// 采样窗口：小于该间隔直接返回缓存均值，避免 10 Hz 进度更新抖动。
+const RATE_WINDOW: Duration = Duration::from_millis(250);
+
+impl RateState {
+    fn sample(&mut self, bytes: u64) -> Option<f64> {
+        let now = Instant::now();
+        let Some(previous) = self.last else {
+            self.last = Some(now);
+            self.last_bytes = bytes;
+            return None;
+        };
+        if bytes < self.last_bytes {
+            // 新任务或计数回退：重置估计器。
+            self.last = Some(now);
+            self.last_bytes = bytes;
+            self.ema = 0.0;
+            return None;
+        }
+        let elapsed = now.duration_since(previous);
+        if elapsed < RATE_WINDOW {
+            return (self.ema > 0.0).then_some(self.ema);
+        }
+        let instant = bytes.saturating_sub(self.last_bytes) as f64 / elapsed.as_secs_f64();
+        self.ema = if self.ema > 0.0 {
+            0.35 * instant + 0.65 * self.ema
+        } else {
+            instant
+        };
+        self.last = Some(now);
+        self.last_bytes = bytes;
+        Some(self.ema)
+    }
+}
+
 #[derive(Clone)]
 pub struct Snapshot {
     pub phase: TransferPhase,
@@ -85,6 +130,7 @@ pub struct Snapshot {
     pub cancelled: bool,
     pub network: Option<NetworkStatsHandle>,
     pub transport: Option<String>,
+    pub rate: RateHandle,
 }
 
 impl Default for Snapshot {
@@ -102,7 +148,25 @@ impl Default for Snapshot {
             cancelled: false,
             network: None,
             transport: None,
+            rate: RateHandle::default(),
         }
+    }
+}
+
+impl Snapshot {
+    /// 采样当前平滑速率；仅发送/接收阶段有意义，其余阶段返回 None。
+    pub fn sample_rate(&self) -> Option<f64> {
+        if !matches!(
+            self.phase,
+            TransferPhase::Sending | TransferPhase::Receiving
+        ) {
+            return None;
+        }
+        self.rate
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .sample(self.bytes)
     }
 }
 
@@ -614,6 +678,47 @@ mod tests {
     use futures_util::{SinkExt, StreamExt};
     use hermod_core::signal::protocol::Message;
     use tokio_tungstenite::tungstenite::Message as Frame;
+
+    #[test]
+    fn rate_estimator_ignores_fast_resamples_and_counts_growth() {
+        // 窗口内的重复采样返回 None（首窗）或缓存均值，不制造瞬时尖峰。
+        let mut state = RateState::default();
+        assert_eq!(state.sample(1_000), None);
+        assert_eq!(state.sample(2_000), None, "sub-window sample stays None");
+
+        // 等待超过采样窗口后，速率 = 增量 / 时长。
+        std::thread::sleep(RATE_WINDOW + Duration::from_millis(20));
+        let rate = state.sample(1_001_000).expect("rate after window");
+        assert!(rate > 0.0, "rate must be positive, got {rate}");
+
+        // 窗口内重复采样返回缓存均值。
+        let cached = state.sample(1_002_000).expect("cached rate in window");
+        assert!((cached - rate).abs() < f64::EPSILON);
+
+        // 字节回退（新任务）时重置。
+        std::thread::sleep(RATE_WINDOW + Duration::from_millis(20));
+        assert_eq!(
+            state.sample(500),
+            None,
+            "regressed bytes reset the estimator"
+        );
+    }
+
+    #[test]
+    fn sample_rate_only_applies_to_active_phases() {
+        let mut snapshot = Snapshot {
+            phase: TransferPhase::Completed,
+            bytes: 4096,
+            ..Snapshot::default()
+        };
+        assert_eq!(snapshot.sample_rate(), None);
+        snapshot.phase = TransferPhase::Sending;
+        // 首次采样建立基线，返回 None；下一窗口才有速率。
+        assert_eq!(snapshot.sample_rate(), None);
+        std::thread::sleep(RATE_WINDOW + Duration::from_millis(20));
+        snapshot.bytes = 1048576;
+        assert!(snapshot.sample_rate().is_some());
+    }
 
     fn source(path: &std::path::Path) -> Source {
         Source {

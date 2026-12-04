@@ -563,6 +563,60 @@ async fn list_inbox(state: State<'_, AppState>) -> Result<Vec<ReceivedDto>, GuiE
         .map_err(|e| internal_err(e.to_string()))?
 }
 
+/// 系统目录选择器；Android 无对应能力，恒返回 None。
+#[cfg(target_os = "android")]
+async fn pick_folder_blocking<R: Runtime>(_app: AppHandle<R>) -> Result<Option<String>, GuiError> {
+    let _ = _app;
+    Ok(None)
+}
+
+#[cfg(not(target_os = "android"))]
+async fn pick_folder_blocking<R: Runtime>(app: AppHandle<R>) -> Result<Option<String>, GuiError> {
+    let picked =
+        tauri::async_runtime::spawn_blocking(move || app.dialog().file().blocking_pick_folder())
+            .await
+            .map_err(|e| internal_err(e.to_string()))?;
+    match picked {
+        Some(dir) => {
+            let path = dir.into_path().map_err(|e| GuiError {
+                code: GuiErrorCode::Storage,
+                message: e.to_string(),
+                retryable: false,
+            })?;
+            Ok(Some(path.to_string_lossy().into_owned()))
+        }
+        None => Ok(None),
+    }
+}
+
+/// 选择默认导出目录并持久化为设置里的 destination；取消返回 None。
+#[tauri::command]
+async fn choose_destination<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, AppState>,
+) -> Result<Option<String>, GuiError> {
+    let controller = state.controller()?;
+    let Some(destination) = pick_folder_blocking(app).await? else {
+        return Ok(None);
+    };
+    let destination_clone = destination.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        controller.set_destination(Some(destination_clone))
+    })
+    .await
+    .map_err(|e| internal_err(e.to_string()))??;
+    Ok(Some(destination))
+}
+
+/// 清除默认导出目录。
+#[tauri::command]
+async fn clear_destination(state: State<'_, AppState>) -> Result<(), GuiError> {
+    let controller = state.controller()?;
+    tauri::async_runtime::spawn_blocking(move || controller.set_destination(None))
+        .await
+        .map_err(|e| internal_err(e.to_string()))?
+}
+
 #[tauri::command]
 async fn export_received<R: Runtime>(
     app: AppHandle<R>,
@@ -650,12 +704,18 @@ async fn export_received<R: Runtime>(
     {
         let app_clone = app.clone();
         let file_name = item.name.clone();
+        // 预填设置里保存的默认导出目录（如有）。
+        let ctrl_dir = controller.clone();
+        let default_dir =
+            tauri::async_runtime::spawn_blocking(move || ctrl_dir.transfer_destination())
+                .await
+                .map_err(|e| internal_err(e.to_string()))?;
         let dest = tauri::async_runtime::spawn_blocking(move || {
-            app_clone
-                .dialog()
-                .file()
-                .set_file_name(&file_name)
-                .blocking_save_file()
+            let mut dialog = app_clone.dialog().file().set_file_name(&file_name);
+            if let Some(dir) = default_dir {
+                dialog = dialog.set_directory(dir);
+            }
+            dialog.blocking_save_file()
         })
         .await
         .map_err(|e| internal_err(e.to_string()))?;
@@ -818,6 +878,8 @@ pub fn run() {
             rename_device,
             remove_device,
             list_inbox,
+            choose_destination,
+            clear_destination,
             export_received,
             remove_received,
             probe_server,

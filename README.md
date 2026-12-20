@@ -6,10 +6,8 @@
 Hermod is an encrypted, peer-to-peer **IPv4 LAN / IPv6** transfer tool written in Rust. Files
 travel between your devices; the signaling server only helps them connect.
 
-- **Windows GUI:** Flutter Material 3 with a Rust Core process, distributed through Microsoft Store as x64/ARM64 MSIXBundle.
-- **Android:** signed Flutter APK for Android 14+, built in GitHub Actions with ARM64/x86_64 native libraries.
-- **Linux CLI:** static musl binaries for terminals and automation.
-- **One data-plane protocol:** QUIC (TLS 1.3, BBR by default) for both GUI and CLI; receivers follow automatically.
+- **Linux CLI:** static musl binaries for terminals and automation. The same CLI also builds from source on Windows.
+- **One data-plane protocol:** QUIC (TLS 1.3, BBR by default); receivers follow the sender automatically.
 - Files, text, cancellation, progress, server fingerprint pinning and SHA-256 verification.
 - Runs in userspace: no VPN configuration, TUN interface or administrator privileges for transfers.
 
@@ -20,11 +18,9 @@ Choose your device's CPU architecture, not the architecture of the sender.
 
 | Device | Files to download |
 | --- | --- |
-| Windows 10 2004+ / Windows 11, x64 / ARM64 | [HermodTransfer in Microsoft Store](https://apps.microsoft.com/detail/9PMPWN3HMR3M) |
 | Linux terminal x64 / ARM64 | `hermod-linux-x64-musl` / `hermod-linux-arm64-musl` |
-| Android 14+, ARM64 / x86_64 | `hermod-android-release.apk` |
 
-There are no macOS, Linux GUI or Windows CLI release builds. Release attachments contain the two Linux CLI programs and one signed Android APK. Windows packages are submitted directly to Microsoft Store. No certificates or installation scripts are published. GitHub also provides automatic source archives.
+There are no macOS or Windows CLI release builds. Release attachments contain the two Linux CLI programs. No certificates or installation scripts are published. GitHub also provides automatic source archives.
 
 ## Before connecting
 
@@ -41,42 +37,14 @@ WSL NAT commonly lacks usable IPv6. On supported Windows 11/WSL systems, enable
 `wsl --shutdown` from Windows. Your Windows network must already have IPv6. Assigning
 an arbitrary IPv6 address does not provide Internet routing.
 
-## GUI: three steps
-
-1. On the sender, choose **File** and select a document, or choose **Text** and enter a message. Start sending.
-2. Share the complete code privately. On the receiver, enter it under **Receive** and connect.
-3. Wait for **SHA-256 verified**. Open **Inbox → Save a copy**, or choose a default export folder in Settings.
-
-Verified files remain in a private inbox until deleted. Failed exports do not delete that copy. Text arrives as a text file. Cancellation or process termination discards unfinished transfers; there is no resume. Rust Core owns transfer state while Flutter remains presentation-only.
-
-**Language:** the Windows GUI supports English and Simplified Chinese.
-The default follows your system language. Choose **Settings → Language → English /
-简体中文 / System**, then **Save settings** to remember it. Language changes apply
-immediately; original technical logs and unknown diagnostic details remain available.
-
-GUI settings persist locally, and each new transfer takes a settings snapshot;
-saving changes does not reconfigure a running connection. The CLI tuning work below
-does not change GUI/bridge settings or promise compatibility with old `compatible`
-profile values. Its new tuning flags are not persisted or read from YAML.
-
 The encrypted pairing exchange announces filename, type and size before payload
 transfer. Current payload protocol v3 runs directly on QUIC streams and verifies
 SHA-256; HTTP and WireGuard payloads are no longer supported. Use upgraded clients
 on both devices; incompatible protocol versions fail explicitly.
 
-## Installation and upgrades
-
-**Windows:** install **HermodTransfer** from [Microsoft Store](https://apps.microsoft.com/detail/9PMPWN3HMR3M)
-(publisher **FeelLiao**, Store ID **9PMPWN3HMR3M**). Version-tag builds automatically submit
-the validated x64/ARM64 bundle after GitHub Release succeeds. Microsoft signs certified
-updates and delivers the matching architecture. Windows packages stay in Actions and
-Microsoft Store, outside GitHub Release attachments. Before migrating from `Hermod.Transfer.Test`,
-export important inbox files: the Store package uses a different identity.
-See [Store submission details](APP_BUILD.md#microsoft-store-identity).
+## Installation
 
 **Linux:** download the musl CLI binary matching your CPU, then make it executable as shown below. Source builds require Rust 1.99 or newer and native C/C++ build tools.
-
-For Windows upgrades, keep the Store package identity unchanged. Uninstalling can remove private application data, so export inbox files before uninstalling a package installed under another identity.
 
 ## Build the CLI and server
 
@@ -291,14 +259,12 @@ about 1–256MiB, excluding other buffers. Measure throughput, latency and memor
 your actual network; no before/after speedup has been established.
 
 **Custom server trust:** independently obtain the server's SHA-256 SPKI fingerprint,
-then use `hermod trust SERVER --fingerprint HEX` (see `hermod trust --help`). The GUI
-provides Fetch fingerprint and an explicit confirmation; fetching alone is not identity
-verification. Each client profile keeps **one trusted server**. Successful verification replaces
-the old trust and selects the new server in one operation; failed verification
-retains the previous configuration. Old trust lists migrate to the selected server.
-tx/rx use that selected server; there is no per-transfer `--server` override. CLI config is
-`$XDG_CONFIG_HOME/hermod/config.yaml`, or `~/.config/hermod/config.yaml` by default;
-GUI config and verified inbox are in the platform's application data directory.
+then use `hermod trust SERVER --fingerprint HEX` (see `hermod trust --help`). Fetching
+a fingerprint from the network alone is not identity verification. Each client profile
+keeps **one trusted server**. Successful verification replaces the old trust and selects
+the new server in one operation; failed verification retains the previous configuration.
+tx/rx use that selected server; there is no per-transfer `--server` override. CLI config
+is `$XDG_CONFIG_HOME/hermod/config.yaml`, or `~/.config/hermod/config.yaml` by default.
 
 ## Migrating from 0.3.x
 
@@ -315,8 +281,6 @@ GUI config and verified inbox are in the platform's application data directory.
 `serve` now runs the signaling/NAT helper service, with dual-stack listening by default;
 use global -4 or -6 to restrict its family. This is not a file relay.
 
-Windows uses Flutter Material 3. The GUI loads `hermod_flutter_bridge.dll` over flutter_rust_bridge (FFI), whose `gui_api` facade owns settings, jobs and the private inbox while relying on `hermod-core` for all transport work; private inbox paths never cross into Flutter.
-
 ## Troubleshooting and development
 
 - **Code cannot connect:** check both peers' IPv4 LAN/IPv6 routing, signaling reachability,
@@ -325,10 +289,6 @@ Windows uses Flutter Material 3. The GUI loads `hermod_flutter_bridge.dll` over 
   `tx` task, and matching active pairings on both ends. A device ID is not a password.
 - **Browsing slows while sending:** a saturated upload can queue browsing requests.
   Hermod has no payload rate limiter; consider router SQM/AQM or external traffic shaping.
-- **Export failed:** keep the verified inbox copy, choose a writable folder again, then retry Save a copy.
-- **Windows MSIXBundle will not install:** the GitHub bundle is an unsigned Store submission
-  packages. Install the Store-signed version after it has been approved and published.
-
 Actions are split: `CI` checks branch pushes and pull requests. `Build and release`
 reuses those checks before packaging; only a `v*` tag push publishes a Release.
 Manual builds produce Actions artifacts without publishing.

@@ -8,7 +8,7 @@ use crate::{
 use std::time::Duration;
 
 fn device_error(error: impl std::fmt::Display) -> SessionError {
-    // 设备直连失败必须进日志：只把错误放进返回值时，GUI 侧只能看到
+    // 设备直连失败必须进日志：只把错误放进返回值时，上层只能看到
     // “接收失败”，无从判断是控制连接、呼叫还是认证出的问题。
     crate::log_error!(error = %error, "Paired-device rendezvous failed");
     SessionError::Authentication(format!("device rendezvous failed: {error}"))

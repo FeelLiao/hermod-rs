@@ -1,7 +1,5 @@
 //! YAML 文件边界回归：保留 Go schema、PEM 内容及单服务器信任规则。
-use hermod_core::config::{
-    self, Config, ConfigError, DEFAULT_SERVER_FINGERPRINT, DEFAULT_SERVER_URL,
-};
+use hermod_core::config::{self, Config, ConfigError};
 use std::{collections::BTreeMap, fs, path::PathBuf};
 
 struct ConfigFile(PathBuf);
@@ -147,34 +145,6 @@ fn malformed_wrong_type_and_multiple_documents_are_errors_not_defaults() {
         );
         assert_eq!(fs::read_to_string(&file.0).unwrap(), yaml);
     }
-}
-
-#[test]
-fn legacy_selection_retains_only_matching_trust_and_new_version_ignores_selection() {
-    let file = ConfigFile::new();
-    let fingerprint = "CD".repeat(32);
-    file.write(&format!("server_url: {DEFAULT_SERVER_URL}\ntrusted_servers:\n  '{DEFAULT_SERVER_URL}': '{DEFAULT_SERVER_FINGERPRINT}'\n  'wss://[::1]:4376': '{fingerprint}'\n"));
-    let selected = config::load_selected(&file.0, Some("[::1]")).unwrap();
-    assert_eq!(selected.server_url, "wss://[::1]:4376");
-    assert_eq!(
-        selected.trusted_servers,
-        BTreeMap::from([(
-            selected.server_url.clone(),
-            fingerprint.to_ascii_lowercase()
-        )])
-    );
-    config::save_to(&selected, &file.0).unwrap();
-    assert_eq!(
-        config::load_selected(&file.0, Some("other")).unwrap(),
-        selected
-    );
-
-    // Selecting a server without a matching fingerprint must not trust a default/old server.
-    file.write("server_url: untrusted.example\n");
-    let untrusted = config::load_from(&file.0).unwrap();
-    assert!(untrusted.trusted_servers.is_empty());
-    config::save_to(&untrusted, &file.0).unwrap();
-    assert_eq!(config::load_from(&file.0).unwrap(), untrusted);
 }
 
 #[test]

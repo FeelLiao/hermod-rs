@@ -1,6 +1,6 @@
 //! 集成测试共享组件：本地最小信令中继 + 免费的测试 `Config`。
 //!
-//! 线上语义与 `cli/tests/interop.rs`、`flutter-bridge` worker 测试完全一致：
+//! 线上语义与真实 CLI 客户端的信令交互完全一致：
 //! 先 accept 两条 WS（第一连接发 allocate→ok，第二连接发 join→ok，并向 tx
 //! 回 ready），然后把两条连接之间的所有 blob 原样双向转发。
 //! 每个测试用例起一份独立中继，互不串扰。

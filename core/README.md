@@ -55,7 +55,7 @@ core/src/
 ├── orchestrate.rs    # tx/rx framing + verdict on top of a connection
 ├── transfer.rs       # payload semantics: Kind, paths, hashing, offers
 ├── config.rs         # Go-compatible YAML schema, trusted-server pins
-├── options.rs        # shared CLI/GUI connection settings → SessionOptions
+├── options.rs        # connection settings and tuning validation → SessionOptions
 └── log.rs            # tracing macros; the HOST installs the subscriber
 ```
 
@@ -169,14 +169,14 @@ carry a peer-cancellation marker, exposed as `OrchestrateError::PeerCancelled`.
   cancellation. Dropping rendezvous futures closes their owned signaling connections;
   candidate and confirmation stages have bounded deadlines.
 - **Logging**: `log_info!`/`log_warn!`/… are `tracing` macros. The crate does
-  not install a subscriber; CLI ties `--verbose` to a filter, the GUI logs into
-  a bounded in-memory ring.
+  not install a subscriber; CLI ties `--verbose` to a filter; embedding hosts
+  install their own subscriber.
 - **Errors** are typed per layer (`SessionError`, `OrchestrateError`,
   `TransportError`, `BundleError`, `CpaceError`, …). Never `unwrap()` on peer
   input: `transfer::validate_filename` + path-safety guards exist because
   hostile names/paths arrive from the other end.
-- **Safety**: core and CLI forbid handwritten unsafe Rust; the separately generated
-  FFI bridge glue has its own exception. This crate contains no unsafe code.
+- **Safety**: core and CLI forbid handwritten unsafe Rust. This crate contains
+  no unsafe code.
 
 ## Configuration and trust
 
@@ -186,10 +186,9 @@ fields, so old files still load). `normalize_server_url` pins the default port
 and `expected_spki` refuses to run against a server that is not pinned — a
 transfer never starts without verified signaling-server identity.
 
-`options.rs` provides shared connection settings and runtime tuning validation.
-The CLI builds `SessionOptions` directly and validates them before networking;
-other callers can use `ConnectionSettings::session_options(receiving)`. These
-are not identical parsing paths. Runtime tuning is not read from or saved to YAML.
+`options.rs` provides shared connection options and runtime tuning validation.
+The CLI builds `SessionOptions` and validates them before networking. Runtime
+tuning is not read from or saved to YAML.
 The current configuration retains only the selected signaling server pin. Device
 contacts are a separate trust domain and may contain multiple paired devices.
 
@@ -207,9 +206,8 @@ contacts are a separate trust domain and may contain multiple paired devices.
   concurrency. [Full-chain tests](tests/e2e_full_chain.rs) add session negotiation
   and cancellation over an in-process relay; [server tests](tests/server_e2e.rs)
   exercise the real TLS signaling service.
-- **Process integration**: [CLI interoperability](../cli/tests/interop.rs) runs
-  the actual binary against the GUI engine; [CLI arguments](../cli/tests/arguments.rs)
-  checks standard streams, usage errors and exit codes.
+- **Process integration**: [CLI arguments](../cli/tests/arguments.rs) checks
+  standard streams, usage errors and exit codes.
 - **Performance**: correctness gates (fmt/test/clippy/doc/deny) do not establish
   throughput improvement. Manual probes include the ignored `quic_throughput`
   test and the `ipv6_load_probe` example. These are not release gates.
@@ -248,8 +246,7 @@ for tests and for any future app that already shares a secret out-of-band.
 The CLI now opts into long-term pairing on both sides with `--pair`. Ordinary
 code transfers keep their existing protocol and do not save contacts. New public
 session entry points are `sender_device_session`, `receiver_pairing_session`,
-`sender_dual_session` and `receiver_device_session`; GUI callers of existing entry
-points are unchanged. See the [English CLI guide](../README.md#cli-device-pairing-and-remarks)
+`sender_dual_session` and `receiver_device_session`. See the [English CLI guide](../README.md#cli-device-pairing-and-remarks)
 or [Chinese CLI guide](../README.zh-CN.md#cli-设备配对与备注) for commands, file locations,
 platform permission requirements and recovery rules.
 
@@ -282,7 +279,7 @@ linker in addition to Rust.
 
 The implemented contract uses explicit bilateral pairing, a 33-byte canonical
 P-256 compressed public key and the Rust server control endpoint. It does not
-require a Go server extension or introduce a GUI device-management interface.
+require a Go server extension or introduce a separate device-management interface.
 
 ## See also
 

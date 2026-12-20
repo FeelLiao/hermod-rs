@@ -6,10 +6,8 @@
 Hermod 是使用 Rust 编写的加密 P2P **IPv4 局域网 / IPv6** 文件传输工具。文件在设备之间直传，
 信令服务器只帮助双方建立连接，不中转文件。
 
-- **Windows GUI**：Flutter Material 3 + Rust Core 子进程，通过 Microsoft Store 的 x64/ARM64 MSIXBundle 发布。
-- **Android**：Android 14+ 签名 Flutter APK，通过 GitHub Actions 构建，包含 ARM64 / x86_64 原生库。
-- **Linux 命令行**：musl 静态可执行文件，适合终端和脚本。
-- 唯一数据面协议为 **QUIC**（TLS 1.3，默认 BBR）；GUI 与 CLI 一致，接收端自动跟随。
+- **Linux 命令行**：musl 静态可执行文件，适合终端和脚本；同一 CLI 也可在 Windows 从源码构建。
+- 唯一数据面协议为 **QUIC**（TLS 1.3，默认 BBR）；接收端自动跟随。
 - 支持文件、文本、取消、进度、服务器指纹信任与 SHA-256 校验。
 - 传输在用户态完成，不需要配置 VPN、创建 TUN 网卡或使用管理员权限。
 
@@ -19,12 +17,9 @@ Hermod 是使用 Rust 编写的加密 P2P **IPv4 局域网 / IPv6** 文件传输
 
 | 设备 | 下载文件 |
 | --- | --- |
-| Windows 10 2004+ / Windows 11，x64 / ARM64 | [Microsoft Store 中的 HermodTransfer](https://apps.microsoft.com/detail/9PMPWN3HMR3M) |
 | Linux 命令行 x64 / ARM64 | `hermod-linux-x64-musl` / `hermod-linux-arm64-musl` |
-| Android 14+，ARM64 / x86_64 | `hermod-android-release.apk` |
 
-不再构建 macOS、Linux GUI 或 Windows CLI 发布包。Release 上传两个 Linux CLI 程序和一个正式签名 Android APK，不上传证书、安装脚本、ZIP、deb、checksum、私钥、日志或调试符号。
-Windows MSIX/MSIXBundle 仅用于商店提交，不放入 GitHub Release。用户通过微软商店安装 **HermodTransfer**，商店会选择对应架构。
+不再构建 macOS 或 Windows CLI 发布包。Release 上传两个 Linux CLI 程序，不上传证书、安装脚本、ZIP、deb、checksum、私钥、日志或调试符号。
 GitHub 自动提供的源码下载链接属于平台功能。
 
 ## 连接前先确认网络
@@ -39,34 +34,12 @@ WSL NAT 通常没有可用 IPv6。支持镜像网络的 Windows 11 / WSL 可在 
 `.wslconfig` 中设置 `networkingMode=mirrored`，然后从 Windows 执行 `wsl --shutdown`。
 前提是 Windows 所在网络已经支持 IPv6；随意添加一个 IPv6 地址不能获得公网路由。
 
-## 图形界面：三步传输
-
-1. 发送端在 **文件** 选择文件，或在 **文本** 输入内容，开始发送。
-2. 私下分享完整传输码；接收端在 **接收** 输入它并连接。
-3. 等待 **SHA-256 校验通过**，在 **收件箱 → 另存副本** 导出，也可提前选择默认导出目录。
-
-收件箱只展示校验完成的文件。导出失败或目录不可写时，已验证副本仍保留。文本会保存为文本文件。取消和进程结束不会保留可续传任务；本版不提供断点续传。传输状态由 Rust Core 持有，Flutter 仅负责界面。
-
-**语言**：Windows 界面支持简体中文和英文，默认跟随系统。可在 **设置 → 语言** 选择
-**简体中文 / English / 跟随系统**，点击 **保存设置** 后下次打开仍使用此选择。界面语言立即切换，
-技术日志和未识别的底层错误详情保留原文以便排查。
-
-GUI 设置会本地持久化，每次开始传输时取得快照，修改只影响后续传输。
-下述 CLI 调优工作不修改 GUI/bridge 设置，也不保证旧 `compatible` 档位值兼容；
-新增 CLI 调优参数不持久化，也不从 YAML 读取。
-
 发送前的加密协商会预告文件名、类型和大小。当前 payload v3 直接使用 QUIC 流并校验 SHA-256，
 不再支持 HTTP 或 WireGuard 载荷。请双方使用升级后的客户端；协议版本不兼容时明确报错。
 
-## 安装和升级
+## 安装
 
-**Windows**：从 [Microsoft Store](https://apps.microsoft.com/detail/9PMPWN3HMR3M) 安装已上架的 **HermodTransfer**，发布者为 **FeelLiao**，
-Store ID 为 **9PMPWN3HMR3M**。以后推送版本标签，全部检查和打包、GitHub Release 成功后，Actions 会自动提交
-包含 x64 和 ARM64 的商店包；微软完成审核后按现有发布设置分发更新。Windows 程序包仅保留为 Actions 内部产物并提交商店，不附加到 GitHub Release。
-旧 `Hermod.Transfer.Test` 版本迁移前，请先导出收件箱文件；
-商店版使用不同包身份。详见[商店提交说明](APP_BUILD.md#microsoft-store-identity)。
-
-Windows 更新必须保留相同的商店包身份。旧包身份或签名不同时，先导出收件箱中的重要文件再卸载；卸载可能删除应用私有数据。
+**Linux**：下载与 CPU 架构匹配的 musl CLI 可执行文件，然后按下方说明赋予执行权限和使用。源码构建需要 Rust 1.99 或更新版本以及本地 C/C++ 构建工具。
 
 ## 编译 CLI 和服务器
 
@@ -258,10 +231,10 @@ keepalive/idle-timeout 用于 QUIC，idle-timeout 也用于 CLI 载荷无进展�
 1–256MiB，此外还有其他缓冲。应在实际链路上测量吞吐、延迟和内存，目前没有前后提速对照结论。
 
 **自建服务器信任**：从可信渠道取得服务器 SPKI SHA-256 指纹后，运行
-`hermod trust SERVER --fingerprint HEX`。GUI 可以获取指纹并显式确认；仅从网络获取指纹本身不能证明服务器身份。
+`hermod trust SERVER --fingerprint HEX`。仅从网络获取指纹本身不能证明服务器身份。
 每个客户端配置只保留**一个信任的服务器**。验证成功后同时替换旧信任并切换服务器，失败则保留原配置。
-旧信任列表按当前选中的服务器迁移；tx/rx 使用该服务器，不再支持本次传输的 `--server` 覆盖。CLI 配置位于 `$XDG_CONFIG_HOME/hermod/config.yaml`，默认是
-`~/.config/hermod/config.yaml`；GUI 配置和收件箱位于各平台应用数据目录。
+tx/rx 使用该服务器，不再支持本次传输的 `--server` 覆盖。CLI 配置位于 `$XDG_CONFIG_HOME/hermod/config.yaml`，默认是
+`~/.config/hermod/config.yaml`。
 
 ## 从 0.3.x 迁移
 
@@ -277,15 +250,11 @@ keepalive/idle-timeout 用于 QUIC，idle-timeout 也用于 CLI 载荷无进展�
 
 `serve` 现为实际的信令/NAT 辅助服务，默认双栈监听，可用全局 -4/-6 限制地址族；它不提供文件中转。
 
-Windows 使用 Flutter Material 3。GUI 经 flutter_rust_bridge 以 FFI 加载 `hermod_flutter_bridge.dll`，其 `gui_api` 门面持有设置、任务和私有收件箱，传输能力全部依赖 `hermod-core`；私有收件箱路径不会进入 Flutter 层。
-
 ## 常见问题
 
 - **传输码连不上**：检查双方 IPv4 局域网 / IPv6 路由、信令服务器、UDP 防火墙、完整传输码、客户端版本及 -4/-6 限制。
 - **设备 ID 连不上**：确认双方选择同一个已升级 Rust server、发送端正在运行 `tx`、双方保留匹配的 active 配对。设备 ID 不是密码。
 - **发送时网页很卡**：上行跑满会挤占其他请求；当前没有载荷限速器，可考虑路由器 SQM/AQM 或外部流量整形。
-- **导出失败**：收件箱副本仍在，重新选择可写目录后导出。
-- **Windows MSIXBundle 无法安装**：GitHub 文件仅供商店提交，尚未签名；请在审核上线后安装商店签名的版本。
 
 
 Actions 分为两个工作流：`CI` 负责分支推送和 PR 检查；`Build and release` 复用同一套检查，

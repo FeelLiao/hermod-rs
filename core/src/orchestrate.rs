@@ -930,7 +930,7 @@ where
     )
     .await;
     // 传输失败要留下可检索的错误记录；调用方只把错误放进返回值时，
-    // GUI 的诊断日志里就只剩“任务失败”。
+    // 调用方的诊断日志里就只剩“任务失败”。
     if let Err(error) = &result {
         crate::log_error!(error = %error, size, "Sending failed");
     }

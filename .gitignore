@@ -22,14 +22,3 @@
 **/*.pem
 
 **/__pycache__/
-
-# FVM / Flutter 生成文件
-.fvm/
-/flutter/.dart_tool/
-/flutter/build/
-/flutter/.flutter-plugins
-/flutter/.flutter-plugins-dependencies
-/flutter/android/.gradle/
-/flutter/android/local.properties
-/flutter/windows/flutter/ephemeral/
-/flutter/windows/hermod_flutter_bridge.dll

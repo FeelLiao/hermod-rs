@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["core", "cli", "flutter-bridge"]
+members = ["core", "cli"]
 default-members = ["core", "cli"]
 
 [workspace.package]

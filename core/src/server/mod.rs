@@ -208,7 +208,7 @@ impl Server {
         match (head.method.as_str(), head.path.as_str()) {
             ("GET", "/ws" | "/device") => {
                 // 浏览器来源的跨域 WS 一律拒绝（对应 Go CheckOrigin）；
-                // CLI/GUI 客户端不带 Origin，不受影响。
+                // CLI 客户端不带 Origin，不受影响。
                 if head.has_origin {
                     crate::log_warn!(remote = %remote, "rejected WebSocket with Origin header");
                     let _ = write_http_response(

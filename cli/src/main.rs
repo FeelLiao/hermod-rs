@@ -71,7 +71,7 @@ async fn run_cli() -> std::process::ExitCode {
         .with_env_filter(filter)
         .with_writer(std::io::stderr)
         // 重定向到文件/管道时不写 ANSI 转义：否则日志里混入 ESC 序列，
-        // 既难读又破坏按行解析（GUI 与日志收集器都按纯文本处理）。
+        // 既难读又破坏按行解析（日志收集器按纯文本处理）。
         .with_ansi(crate::tty::stderr_is_tty())
         .with_target(false)
         .with_level(true)

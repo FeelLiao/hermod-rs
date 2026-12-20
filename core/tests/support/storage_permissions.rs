@@ -1,5 +1,5 @@
 //! Explicit safe test double, NOT a native ACL adapter or ACL acceptance test.
-//! Windows native descriptor/tamper coverage lives in the CLI and GUI adapters.
+//! Windows native descriptor/tamper coverage lives in the CLI adapter.
 #[cfg(windows)]
 mod windows {
     use hermod_core::identity::{StoragePermissions, install_storage_permissions};

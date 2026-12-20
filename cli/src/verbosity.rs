@@ -65,8 +65,8 @@ pub fn status(msg: impl AsRef<str>) {
 
 /// 错误（**永不被抑制**）。
 ///
-/// 失败必须同时进入日志系统：GUI 与日志收集器只读 tracing，不再解析 stderr
-/// 文本。开启 `--verbose error` 及以上时由 tracing 打印结构化行，否则退化为
+/// 失败必须同时进入日志系统：日志收集器只读 tracing，不再解析 stderr 文本。
+/// 开启 `--verbose error` 及以上时由 tracing 打印结构化行，否则退化为
 /// 纯文本行——两种情况都恰好输出一次，不会重复。
 pub fn error(msg: impl AsRef<str>) {
     let msg = msg.as_ref();

@@ -183,11 +183,6 @@ pub fn save(cfg: &Config) -> Result<(), ConfigError> {
 
 /// 从指定路径读（测试用）；文件不存在 → 默认值。
 pub fn load_from(p: &Path) -> Result<Config, ConfigError> {
-    load_selected(p, None)
-}
-
-/// GUI 的旧地址在 settings.json 中；必须先选择地址，再收敛旧信任列表。
-pub fn load_selected(p: &Path, selected: Option<&str>) -> Result<Config, ConfigError> {
     if !p.exists() {
         return Ok(Config::default());
     }
@@ -197,11 +192,6 @@ pub fn load_selected(p: &Path, selected: Option<&str>) -> Result<Config, ConfigE
     let mut config = serde_saphyr::from_str::<Option<Config>>(&data)
         .map_err(ConfigError::Parse)?
         .unwrap_or_default();
-    if config.trust_version == 0
-        && let Some(server) = selected
-    {
-        config.server_url = server.into();
-    }
     config.retain_active_trust()?;
     Ok(config)
 }
@@ -324,29 +314,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn migration_and_replacement_keep_only_the_selected_trust() {
-        let path = temp_path("single-trust");
-        let mut config = Config {
-            trust_version: 0,
-            ..Config::default()
-        };
+    fn replacement_keeps_only_the_active_trust() {
+        let path = temp_path("replace-trust");
+        let mut config = Config::default();
+        let previous = config.clone();
+        assert!(config.replace_trust("replacement", "invalid").is_err());
+        assert_eq!(config, previous);
         config
-            .trusted_servers
-            .insert("wss://custom:4376".into(), "ab".repeat(32));
-        std::fs::write(&path, serde_saphyr::to_string(&config).unwrap()).unwrap();
-        let mut migrated = load_selected(&path, Some("custom")).unwrap();
-        assert_eq!(migrated.server_url, "wss://custom:4376");
-        assert_eq!(migrated.trusted_servers.len(), 1);
-        let previous = migrated.clone();
-        assert!(migrated.replace_trust("replacement", "invalid").is_err());
-        assert_eq!(migrated, previous);
-        migrated
             .replace_trust("replacement", &"CD".repeat(32))
             .unwrap();
-        save_to(&migrated, &path).unwrap();
-        // 新配置以原子保存的服务器为准，不再被旧 settings.json 的地址覆盖。
-        let loaded = load_selected(&path, Some("custom")).unwrap();
-        assert_eq!(loaded, migrated);
+        save_to(&config, &path).unwrap();
+        let loaded = load_from(&path).unwrap();
+        assert_eq!(loaded, config);
         assert_eq!(loaded.trusted_servers.len(), 1);
         std::fs::remove_file(path).unwrap();
     }

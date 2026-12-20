@@ -228,7 +228,7 @@ pub async fn sender_session_with(
     sender_session_with_ready(config, code, opts, || {}).await
 }
 
-/// 信令频道创建成功后才公布传输码，GUI 可显示准确的等待状态。
+/// 信令频道创建成功后才公布传输码，调用方可显示准确的等待状态。
 pub async fn sender_session_with_ready(
     config: &Config,
     code: &str,

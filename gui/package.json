@@ -1,0 +1,38 @@
+{
+  "name": "hermod-gui",
+  "private": true,
+  "version": "0.5.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "pnpm build:windows",
+    "build:windows": "cross-env VITE_PLATFORM=windows vite build",
+    "build:android": "cross-env VITE_PLATFORM=android vite build",
+    "typecheck": "vue-tsc --noEmit",
+    "test": "vitest run",
+    "tauri": "tauri"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": ["swiper", "vue-demi"]
+  },
+  "dependencies": {
+    "@creatorsn/vfluent3": "^0.3.110",
+    "@m3ui-vue/m3ui-vue": "^2.3.3",
+    "@tauri-apps/api": "^2.13.0",
+    "vue": "^3.5.48",
+    "vue-i18n": "^11.5.3",
+    "vue-router": "^5.7.6"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@tauri-apps/cli": "^2.13.1",
+    "@types/node": "^26.6.12",
+    "@vitejs/plugin-vue": "^6.1.2",
+    "cross-env": "^10.1.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^5.9.3",
+    "vite": "^8.4.5",
+    "vitest": "^5.1.2",
+    "vue-tsc": "^3.4.4"
+  }
+}

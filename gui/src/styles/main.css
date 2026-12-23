@@ -1,0 +1,3 @@
+/* Tailwind 入口 + 语义 tokens。 */
+@import "tailwindcss";
+@import "./tokens.css";

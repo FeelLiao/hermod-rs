@@ -1,0 +1,593 @@
+//! 传输管理器：同一时刻只允许一个发送或接收任务；取消立即丢弃临时数据。
+//!
+//! 决策（GUI_IMPLEMENTATION_PLAN.md §2.3 / §4.2）：
+//! - 发送：生成 3 词传输码（与 CLI 对齐）→ `sender_device_session`（普通发送
+//!   内部即 dual 降级）→ `orchestrate::serve_file`；
+//! - 接收：`receiver_session_with` / `receiver_pairing_session` /
+//!   `receiver_device_session` → `orchestrate::receive` 写入 inbox；
+//! - 取消：保存 core `AbortHandle`，取消后等待任务收尾并清理临时文件
+//!   （orchestrate 的 TempGuard 负责）；不做断点续传；
+//! - 进度按约 100ms 节流推送，结束时强制发送最终状态。
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use tauri::{AppHandle, Manager};
+use tauri_plugin_dialog::DialogExt;
+
+use hermod_core::orchestrate::{PayloadSource, ReceiveOptions, ServeOptions, receive, serve_file};
+use hermod_core::session::SessionOptions;
+use hermod_core::transfer::TransferOffer;
+use hermod_core::{AbortHandle, TransportConnection};
+
+use super::events::{ReceiptPayload, TransferStatePayload};
+
+const THROTTLE_MS: u64 = 100;
+
+/// 共享的最后状态快照（get_transfer_status 用）。
+pub type StateSlot = Arc<Mutex<Option<TransferStatePayload>>>;
+
+/// 单任务槽：acquire 成功后交给任务闭包保管。
+pub struct TaskSlot {
+    pub generation: u64,
+    pub state: StateSlot,
+    pub cancelled: Arc<AtomicBool>,
+}
+
+#[derive(Default)]
+pub struct TransferManager {
+    inner: Mutex<Option<RunningTask>>,
+    next_generation: AtomicU64,
+}
+
+struct RunningTask {
+    generation: u64,
+    abort: AbortHandle,
+    cancelled: Arc<AtomicBool>,
+    state: StateSlot,
+}
+
+impl TransferManager {
+    /// 占用任务槽；已有任务时返回 None（单任务锁）。
+    pub fn acquire(&self) -> Option<TaskSlot> {
+        let mut inner = self.inner.lock().ok()?;
+        if inner.is_some() {
+            return None;
+        }
+        let generation = self.next_generation.fetch_add(1, Ordering::Relaxed);
+        let slot = TaskSlot {
+            generation,
+            state: Arc::new(Mutex::new(None)),
+            cancelled: Arc::new(AtomicBool::new(false)),
+        };
+        *inner = Some(RunningTask {
+            generation,
+            abort: AbortHandle::new(|| {}),
+            cancelled: slot.cancelled.clone(),
+            state: slot.state.clone(),
+        });
+        Some(slot)
+    }
+
+    /// 会话建立后登记真实的连接中断句柄。
+    pub fn set_abort(&self, generation: u64, abort: AbortHandle) {
+        if let Ok(mut inner) = self.inner.lock()
+            && let Some(task) = inner.as_mut()
+            && task.generation == generation
+        {
+            task.abort = abort;
+        }
+    }
+
+    /// 仅当 generation 仍是当前任务时释放；新任务不受影响。
+    pub fn release(&self, generation: u64) {
+        if let Ok(mut inner) = self.inner.lock()
+            && inner
+                .as_ref()
+                .is_some_and(|task| task.generation == generation)
+        {
+            inner.take();
+        }
+    }
+
+    pub fn has_active(&self) -> bool {
+        self.inner
+            .lock()
+            .map(|inner| inner.is_some())
+            .unwrap_or(false)
+    }
+
+    /// 取消当前任务：标记 + 中断连接；收尾由任务闭包完成。
+    pub fn cancel_active(&self) -> bool {
+        if let Ok(inner) = self.inner.lock()
+            && let Some(task) = inner.as_ref()
+        {
+            task.cancelled.store(true, Ordering::Relaxed);
+            task.abort.abort();
+            return true;
+        }
+        false
+    }
+
+    /// 最近一次状态快照；无任务时为 idle。
+    pub fn snapshot(&self) -> TransferStatePayload {
+        let last = self.inner.lock().ok().and_then(|inner| {
+            inner
+                .as_ref()
+                .and_then(|task| task.state.lock().ok().and_then(|s| s.clone()))
+        });
+        last.unwrap_or(TransferStatePayload {
+            phase: "idle".into(),
+            code: None,
+            file: None,
+            bytes: 0,
+            total: None,
+            speed: None,
+            error: None,
+            receipt: None,
+        })
+    }
+}
+
+/// 进度/状态上报：节流 + 快照 + 事件。
+#[derive(Clone)]
+pub struct Reporter {
+    app: AppHandle,
+    slot: StateSlot,
+    throttle: Arc<AtomicU64>,
+    started: Instant,
+}
+
+impl Reporter {
+    pub fn new(app: AppHandle, slot: StateSlot) -> Self {
+        Self {
+            app,
+            slot,
+            throttle: Arc::new(AtomicU64::new(0)),
+            started: Instant::now(),
+        }
+    }
+
+    fn report(&self, mut payload: TransferStatePayload, force: bool) {
+        if payload.bytes > 0 {
+            let elapsed = self.started.elapsed().as_secs_f64().max(0.001);
+            payload.speed = Some((payload.bytes as f64 / elapsed) as u64);
+        }
+        if let Ok(mut slot) = self.slot.lock() {
+            *slot = Some(payload.clone());
+        }
+        let now = self.started.elapsed().as_millis() as u64;
+        let last = self.throttle.load(Ordering::Relaxed);
+        if force || now.saturating_sub(last) >= THROTTLE_MS {
+            self.throttle.store(now, Ordering::Relaxed);
+            let _ = super::events::emit_transfer_state(&self.app, &payload);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn custom(
+        &self,
+        phase: &str,
+        code: Option<String>,
+        file: Option<String>,
+        bytes: u64,
+        total: Option<u64>,
+        error: Option<String>,
+        receipt: Option<ReceiptPayload>,
+    ) -> TransferStatePayload {
+        TransferStatePayload {
+            phase: phase.into(),
+            code,
+            file,
+            bytes,
+            total,
+            speed: None,
+            error,
+            receipt,
+        }
+    }
+
+    fn finish_ok(&self, file_name: &str, size: u64, sha256: String) {
+        self.report(
+            self.custom(
+                "completed",
+                None,
+                Some(file_name.to_string()),
+                size,
+                Some(size),
+                None,
+                Some(ReceiptPayload {
+                    file_name: file_name.to_string(),
+                    size,
+                    sha256,
+                }),
+            ),
+            true,
+        );
+    }
+
+    fn finish_err(&self, file_name: Option<String>, cancelled: bool, error: String) {
+        let phase = if cancelled { "cancelled" } else { "failed" };
+        self.report(
+            self.custom(
+                phase,
+                None,
+                file_name,
+                0,
+                None,
+                Some(if cancelled {
+                    "transfer cancelled".into()
+                } else {
+                    error
+                }),
+                None,
+            ),
+            true,
+        );
+    }
+}
+
+/// 发送任务上下文；由命令层组装后 spawn。
+pub struct SendTask {
+    pub app: AppHandle,
+    pub manager: Arc<TransferManager>,
+    pub slot: TaskSlot,
+    pub config: hermod_core::config::Config,
+    pub options: SessionOptions,
+    pub identity: Arc<hermod_core::identity::Identity>,
+    pub contacts: hermod_core::contacts::Contacts,
+    pub path: std::path::PathBuf,
+    pub pair: bool,
+}
+
+impl SendTask {
+    /// 校验文件、生成传输码并启动任务。
+    pub fn start(self) -> Result<(), String> {
+        let meta = std::fs::metadata(&self.path).map_err(|e| format!("stat file: {e}"))?;
+        if !meta.is_file() {
+            return Err("not a regular file".into());
+        }
+        let file_name = self
+            .path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| "invalid file path".to_string())?
+            .to_string();
+        hermod_core::transfer::validate_filename(&file_name)
+            .map_err(|e| format!("invalid filename: {e}"))?;
+        let size = meta.len();
+        let offer = TransferOffer {
+            kind: hermod_core::transfer::Kind::File,
+            name: file_name.clone(),
+            size,
+        };
+
+        let mut options = self.options.clone();
+        options.offer = Some(offer);
+
+        let mut rng = rand_core::UnwrapErr(getrandom::SysRng);
+        let (_channel, code) = hermod_core::crypto::wordlist::generate_transfer_code(&mut rng, 3);
+
+        let reporter = Reporter::new(self.app.clone(), self.slot.state.clone());
+        reporter.report(
+            reporter.custom(
+                "preparing",
+                None,
+                Some(file_name.clone()),
+                0,
+                Some(size),
+                None,
+                None,
+            ),
+            true,
+        );
+
+        let code_for_ready = code.clone();
+        let file_for_ready = file_name.clone();
+        let reporter_ready = reporter.clone();
+        let on_ready = move || {
+            reporter_ready.report(
+                reporter_ready.custom(
+                    "waiting",
+                    Some(code_for_ready.clone()),
+                    Some(file_for_ready.clone()),
+                    0,
+                    Some(size),
+                    None,
+                    None,
+                ),
+                true,
+            );
+        };
+
+        let manager = self.manager.clone();
+        let generation = self.slot.generation;
+        let cancelled = self.slot.cancelled.clone();
+        tauri::async_runtime::spawn(async move {
+            let reporter = reporter;
+            let session = hermod_core::session::device::sender_device_session(
+                &self.config,
+                &code,
+                &options,
+                &self.identity,
+                &self.contacts,
+                self.pair,
+                on_ready,
+            )
+            .await;
+            match session {
+                Ok(mut session) => {
+                    manager.set_abort(generation, session.conn.abort_handle());
+                    let reporter_progress = reporter.clone();
+                    let file_for_progress = file_name.clone();
+                    let result = serve_file(
+                        &mut session.conn,
+                        ServeOptions {
+                            kind: hermod_core::transfer::Kind::File,
+                            name: file_name.clone(),
+                            size,
+                            source: PayloadSource::File(self.path.clone()),
+                            progress: Some(Box::new(move |bytes: u64| {
+                                reporter_progress.report(
+                                    reporter_progress.custom(
+                                        "transferring",
+                                        None,
+                                        Some(file_for_progress.clone()),
+                                        bytes,
+                                        Some(size),
+                                        None,
+                                        None,
+                                    ),
+                                    false,
+                                );
+                            })),
+                        },
+                    )
+                    .await;
+                    match result {
+                        Ok(outcome) => {
+                            reporter.finish_ok(&file_name, size, outcome.sha256);
+                        }
+                        Err(error) => {
+                            reporter.finish_err(
+                                Some(file_name.clone()),
+                                cancelled.load(Ordering::Relaxed),
+                                error.to_string(),
+                            );
+                        }
+                    }
+                }
+                Err(error) => {
+                    reporter.finish_err(
+                        Some(file_name.clone()),
+                        cancelled.load(Ordering::Relaxed),
+                        error.to_string(),
+                    );
+                }
+            }
+            manager.release(generation);
+        });
+        Ok(())
+    }
+}
+
+/// 接收任务上下文；由命令层组装后 spawn。
+pub struct ReceiveTask {
+    pub app: AppHandle,
+    pub manager: Arc<TransferManager>,
+    pub slot: TaskSlot,
+    pub config: hermod_core::config::Config,
+    pub options: SessionOptions,
+    pub identity: Arc<hermod_core::identity::Identity>,
+    pub contacts: hermod_core::contacts::Contacts,
+    pub inbox: super::inbox::Inbox,
+    /// pair=true 时传输码接收走显式配对（receiver_pairing_session）。
+    pub pair: bool,
+    /// 传输码接收。
+    pub code: Option<String>,
+    /// 设备 ID 接收（与 code 互斥）。
+    pub device_id: Option<String>,
+}
+
+impl ReceiveTask {
+    pub fn start(self) -> Result<(), String> {
+        let reporter = Reporter::new(self.app.clone(), self.slot.state.clone());
+        reporter.report(
+            reporter.custom("preparing", None, None, 0, None, None, None),
+            true,
+        );
+
+        let manager = self.manager.clone();
+        let generation = self.slot.generation;
+        let cancelled = self.slot.cancelled.clone();
+        tauri::async_runtime::spawn(async move {
+            let reporter = reporter;
+            let options = self.options.clone();
+            let session = if let Some(code) = self.code.clone() {
+                if self.pair {
+                    hermod_core::session::device::receiver_pairing_session(
+                        &self.config,
+                        &code,
+                        &options,
+                        &self.identity,
+                        &self.contacts,
+                    )
+                    .await
+                } else {
+                    hermod_core::session::receiver_session_with(&self.config, &code, &options).await
+                }
+            } else if let Some(device_id) = self.device_id.clone() {
+                let device: hermod_core::identity::DeviceId = match device_id.parse() {
+                    Ok(id) => id,
+                    Err(_) => {
+                        reporter.finish_err(None, false, "invalid device id".into());
+                        manager.release(generation);
+                        return;
+                    }
+                };
+                let pairing = match self.contacts.lookup(device) {
+                    Ok(pairing) => pairing,
+                    Err(error) => {
+                        reporter.finish_err(
+                            None,
+                            cancelled.load(Ordering::Relaxed),
+                            error.to_string(),
+                        );
+                        manager.release(generation);
+                        return;
+                    }
+                };
+                hermod_core::session::receiver_device_session(
+                    &self.config,
+                    &pairing,
+                    &options,
+                    &self.identity,
+                    &self.contacts,
+                )
+                .await
+            } else {
+                reporter.finish_err(None, false, "no receive target".into());
+                manager.release(generation);
+                return;
+            };
+
+            match session {
+                Ok(mut session) => {
+                    manager.set_abort(generation, session.conn.abort_handle());
+                    let Some(offer) = session.offer.clone() else {
+                        reporter.finish_err(
+                            None,
+                            cancelled.load(Ordering::Relaxed),
+                            "sender did not announce a transfer offer".into(),
+                        );
+                        manager.release(generation);
+                        return;
+                    };
+                    reporter.report(
+                        reporter.custom(
+                            "transferring",
+                            None,
+                            Some(offer.name.clone()),
+                            0,
+                            Some(offer.size),
+                            None,
+                            None,
+                        ),
+                        true,
+                    );
+                    let reporter_progress = reporter.clone();
+                    let name_for_progress = offer.name.clone();
+                    let mut progress = move |bytes: u64| {
+                        reporter_progress.report(
+                            reporter_progress.custom(
+                                "transferring",
+                                None,
+                                Some(name_for_progress.clone()),
+                                bytes,
+                                Some(offer.size),
+                                None,
+                                None,
+                            ),
+                            false,
+                        );
+                    };
+                    let result = receive(
+                        &mut session.conn,
+                        self.inbox.dir(),
+                        ReceiveOptions {
+                            offer: Some(&offer),
+                            progress: Some(&mut progress),
+                            profile: options.profile,
+                            peer_multi_stream: session.peer_multi_stream,
+                        },
+                    )
+                    .await;
+                    match result {
+                        Ok(receipt) => {
+                            let name = receipt
+                                .path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or(&offer.name)
+                                .to_string();
+                            match self.inbox.register(&receipt) {
+                                Ok(_) => {
+                                    let _ = super::events::emit_inbox_changed(&self.app);
+                                    reporter.finish_ok(&name, receipt.size, receipt.sha256);
+                                }
+                                Err(error) => {
+                                    reporter.finish_err(Some(name), false, error);
+                                }
+                            }
+                        }
+                        Err(error) => {
+                            reporter.finish_err(
+                                Some(offer.name.clone()),
+                                cancelled.load(Ordering::Relaxed),
+                                error.to_string(),
+                            );
+                        }
+                    }
+                }
+                Err(error) => {
+                    reporter.finish_err(None, cancelled.load(Ordering::Relaxed), error.to_string());
+                }
+            }
+            manager.release(generation);
+        });
+        Ok(())
+    }
+}
+
+/// 关闭确认：有进行中任务时先确认并取消，再退出（GUI_IMPLEMENTATION_PLAN.md §2.2）。
+/// 调用方在 `CloseRequested` 里先 `api.prevent_close()`，由本函数决定最终 destroy。
+pub fn confirm_close(window: &tauri::Window) {
+    let app = window.app_handle().clone();
+    let state = app.state::<super::state::AppState>();
+    let has_active = state.transfer.has_active();
+    if !has_active {
+        let _ = window.destroy();
+        return;
+    }
+    // 语言跟随设置（跟随系统时用英文，避免误判）。
+    let chinese = state
+        .settings
+        .lock()
+        .ok()
+        .and_then(|settings| settings.locale.clone())
+        .map(|locale| locale == "zh-CN");
+    let (title, body, yes, no) = match chinese {
+        Some(true) => (
+            "Hermod",
+            "有传输任务正在进行，退出将取消任务并丢弃临时数据。确认退出？",
+            "退出",
+            "取消",
+        ),
+        _ => (
+            "Hermod",
+            "A transfer is in progress. Exiting will cancel it and discard temporary data. Exit anyway?",
+            "Exit",
+            "Cancel",
+        ),
+    };
+    let window = window.clone();
+    window
+        .dialog()
+        .message(body)
+        .title(title)
+        .kind(tauri_plugin_dialog::MessageDialogKind::Warning)
+        .buttons(tauri_plugin_dialog::MessageDialogButtons::OkCancelCustom(
+            yes.to_string(),
+            no.to_string(),
+        ))
+        .show(move |confirmed| {
+            if confirmed {
+                {
+                    let state = window.app_handle().state::<super::state::AppState>();
+                    let _ = state.transfer.cancel_active();
+                }
+                let _ = window.destroy();
+            }
+        });
+}

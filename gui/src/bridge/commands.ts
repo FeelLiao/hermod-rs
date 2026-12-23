@@ -1,0 +1,54 @@
+/** 类型化 invoke 封装；feature 层不得直接使用 Tauri 原始字符串。 */
+import { invoke } from "@tauri-apps/api/core";
+
+import type {
+  Bootstrap,
+  DeviceInfo,
+  InboxEntry,
+  SendFileInfo,
+  Settings,
+  TransferState,
+} from "./types";
+
+export const commands = {
+  bootstrap: (): Promise<Bootstrap> => invoke("bootstrap"),
+
+  getSettings: (): Promise<Settings> => invoke("get_settings"),
+  saveSettings: (settings: Settings): Promise<void> =>
+    invoke("save_settings", { settings }),
+  resetSettings: (): Promise<Settings> => invoke("reset_settings"),
+
+  fetchServerFingerprint: (server: string): Promise<string> =>
+    invoke("fetch_server_fingerprint", { server }),
+  saveTrust: (server: string, fingerprint: string): Promise<void> =>
+    invoke("save_trust", { server, fingerprint }),
+
+  listDevices: (): Promise<DeviceInfo[]> => invoke("list_devices"),
+  renameDevice: (id: string, name: string): Promise<void> =>
+    invoke("rename_device", { id, name }),
+  removeDevice: (id: string): Promise<boolean> => invoke("remove_device", { id }),
+
+  pickSendFile: (): Promise<string | null> => invoke("pick_send_file"),
+  validateSendFile: (path: string): Promise<SendFileInfo> =>
+    invoke("validate_send_file", { path }),
+
+  startSend: (path: string, pair: boolean): Promise<void> =>
+    invoke("start_send", { path, pair }),
+  startReceiveCode: (code: string, pair: boolean): Promise<void> =>
+    invoke("start_receive_code", { code, pair }),
+  startReceiveDevice: (id: string): Promise<void> =>
+    invoke("start_receive_device", { id }),
+  cancelTransfer: (): Promise<boolean> => invoke("cancel_transfer"),
+  getTransferStatus: (): Promise<TransferState> => invoke("get_transfer_status"),
+
+  listInbox: (): Promise<InboxEntry[]> => invoke("list_inbox"),
+  exportInboxItem: (id: string): Promise<string | null> =>
+    invoke("export_inbox_item", { id }),
+  deleteInboxItem: (id: string): Promise<boolean> =>
+    invoke("delete_inbox_item", { id }),
+
+  getLogs: (): Promise<string[]> => invoke("get_logs"),
+  clearLogs: (): Promise<void> => invoke("clear_logs"),
+
+  refreshSystemColors: (): Promise<void> => invoke("refresh_system_colors"),
+};

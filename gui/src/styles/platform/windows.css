@@ -1,0 +1,11 @@
+/* Windows 平台适配：把统一语义 token 映射到 VFluent3 所需的变量。
+ * 阶段 2 起由 Rust 侧 WinRT UISettings 推送的系统颜色覆盖（--h-* 变量）。 */
+:root {
+  /* VFluent3 主题钩子占位：组件默认走库内主题，阶段 2 接系统强调色。 */
+  --fv-accent-default: var(--h-accent);
+}
+
+body {
+  /* Windows 桌面默认浅色系背景；明暗由阶段 2 ThemeChanged 事件驱动。 */
+  background: var(--h-background);
+}

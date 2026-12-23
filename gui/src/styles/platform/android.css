@@ -1,0 +1,9 @@
+/* Android 平台适配：把统一语义 token 映射到 m3ui 的 Material 3 变量。
+ * 阶段 2 起由 Kotlin 侧 dynamic color roles 推送覆盖（--h-* 变量）。 */
+:root {
+  /* m3ui 走 [data-palette] / CSS 变量体系；此处仅对齐语义 token。 */
+  --color-primary: var(--h-accent);
+  --color-on-primary: var(--h-on-accent);
+  --color-surface: var(--h-surface);
+  --color-on-surface: var(--h-foreground);
+}

@@ -1,0 +1,35 @@
+/*
+ * 统一语义 token（阶段 1 占位值）。
+ * 阶段 2 起，Rust 侧 WinRT UISettings / Android dynamic color 推送
+ * `system-colors-changed` 事件后由 platform 适配层覆盖为系统真实值。
+ * 不硬编码品牌色；此处只是无系统值时的回退。
+ */
+:root {
+  --h-accent: light-dark(#4478d4, #6ca4e8);
+  --h-accent-light: light-dark(#6c9ce8, #8fb9f2);
+  --h-accent-dark: light-dark(#2e5cb8, #4478d4);
+  --h-background: light-dark(#f3f3f3, #202020);
+  --h-foreground: light-dark(#1a1a1a, #f3f3f3);
+  --h-surface: light-dark(#ffffff, #2b2b2b);
+  --h-surface-alt: light-dark(#f9f9f9, #272727);
+  --h-outline: light-dark(#d1d1d1, #3d3d3d);
+  --h-hover: light-dark(rgba(0, 0, 0, 0.045), rgba(255, 255, 255, 0.06));
+  --h-pressed: light-dark(rgba(0, 0, 0, 0.08), rgba(255, 255, 255, 0.1));
+  --h-disabled: light-dark(rgba(0, 0, 0, 0.36), rgba(255, 255, 255, 0.36));
+  --h-on-accent: light-dark(#ffffff, #0a0a0a);
+  --h-error: light-dark(#c42b1c, #ff9964);
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--h-background);
+  color: var(--h-foreground);
+  font-family:
+    "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", Roboto, "Noto Sans SC", sans-serif;
+}

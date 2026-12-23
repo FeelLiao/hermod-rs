@@ -1,0 +1,112 @@
+/** Tauri 命令/事件负载的统一类型（与 Rust 侧 serde camelCase 严格对应）。 */
+
+export interface TrustSettings {
+  server: string | null;
+  fingerprint: string | null;
+}
+
+export interface NetworkSettings {
+  ipFamily: "auto" | "v4" | "v6";
+  mtu: string;
+  congestion: string;
+  profile: string;
+  streams: string;
+  chunk: number;
+  window: number;
+  udpBuffer: number;
+  sliceSize: number;
+  prefetch: number;
+  keepaliveSecs: number;
+  idleTimeoutSecs: number;
+}
+
+export interface Settings {
+  version: number;
+  trust: TrustSettings;
+  /** null = 跟随系统；"zh-CN" | "en" = 手动覆盖。 */
+  locale: string | null;
+  network: NetworkSettings;
+}
+
+export interface DeviceInfo {
+  id: string;
+  name: string;
+  createdAt: number;
+  updatedAt: number;
+  /** pending | active */
+  state: string;
+}
+
+export interface InboxEntry {
+  id: string;
+  fileName: string;
+  storedName: string;
+  size: number;
+  sha256: string;
+  receivedAt: number;
+}
+
+export type TransferPhase =
+  | "idle"
+  | "preparing"
+  | "waiting"
+  | "transferring"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export interface ReceiptPayload {
+  fileName: string;
+  size: number;
+  sha256: string;
+}
+
+export interface TransferState {
+  phase: TransferPhase;
+  code: string | null;
+  file: string | null;
+  bytes: number;
+  total: number | null;
+  speed: number | null;
+  error: string | null;
+  receipt: ReceiptPayload | null;
+}
+
+export interface SendFileInfo {
+  name: string;
+  size: number;
+}
+
+export interface ColorTokens {
+  accent: string;
+  accentLight: string;
+  accentDark: string;
+  background: string;
+  foreground: string;
+  surface: string;
+  surfaceAlt: string;
+  onAccent: string;
+  outline: string;
+  hover: string;
+  pressed: string;
+  disabled: string;
+}
+
+export interface SystemColors {
+  mode: "light" | "dark";
+  tokens: ColorTokens;
+}
+
+export interface Bootstrap {
+  version: string;
+  platform: string;
+  settings: Settings;
+  deviceId: string;
+  contacts: DeviceInfo[];
+  inbox: InboxEntry[];
+  logs: string[];
+  transfer: TransferState;
+}
+
+/** Tauri invoke 错误统一为字符串。 */
+export type CommandError = string;

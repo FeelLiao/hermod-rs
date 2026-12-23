@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "主窗口默认能力：核心权限 + 对话框；业务命令无需额外权限。",
+  "windows": ["main"],
+  "permissions": ["core:default", "dialog:default"]
+}

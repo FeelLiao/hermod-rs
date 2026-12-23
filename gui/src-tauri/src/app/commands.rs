@@ -1,0 +1,373 @@
+//! Tauri 命令：前端 → Rust 的全部入口（GUI_IMPLEMENTATION_PLAN.md §5.1）。
+//! 所有负载键名与 `src/bridge/types.ts` 一致（camelCase）。
+
+use std::path::PathBuf;
+
+use serde::Serialize;
+use tauri::{AppHandle, State, WebviewWindow};
+use tauri_plugin_dialog::{DialogExt, FilePath};
+
+use hermod_core::contacts::{Contact, Contacts};
+
+use super::devices::{self, DeviceInfo};
+use super::events::TransferStatePayload;
+use super::inbox::InboxEntry;
+use super::logs;
+use super::settings::Settings;
+use super::state::AppState;
+use super::transfer::{ReceiveTask, SendTask};
+use super::{events, trust};
+
+/// bootstrap：窗口启动快照。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Bootstrap {
+    pub version: String,
+    pub platform: String,
+    pub settings: Settings,
+    pub device_id: String,
+    pub contacts: Vec<DeviceInfo>,
+    pub inbox: Vec<InboxEntry>,
+    pub logs: Vec<String>,
+    pub transfer: TransferStatePayload,
+}
+
+fn contacts_snapshot(contacts: &Contacts) -> Vec<DeviceInfo> {
+    contacts
+        .list()
+        .map_err(|error| {
+            hermod_core::log_warn!(error = %error, "contact list failed");
+            Vec::<Contact>::new()
+        })
+        .unwrap_or_default()
+        .iter()
+        .map(super::devices::DeviceInfo::from)
+        .collect()
+}
+
+#[tauri::command]
+pub fn bootstrap(app: AppHandle, state: State<'_, AppState>) -> Result<Bootstrap, String> {
+    let version = app.package_info().version.to_string();
+    Ok(Bootstrap {
+        version,
+        platform: "windows".into(),
+        settings: state
+            .settings
+            .lock()
+            .map_err(|_| "settings lock poisoned".to_string())?
+            .clone(),
+        device_id: state.identity.device_id().to_string(),
+        contacts: contacts_snapshot(&state.contacts),
+        inbox: state.inbox.list(),
+        logs: logs::snapshot(),
+        transfer: state.transfer.snapshot(),
+    })
+}
+
+// ---------- 设置 ----------
+
+#[tauri::command]
+pub fn get_settings(state: State<'_, AppState>) -> Result<Settings, String> {
+    state
+        .settings
+        .lock()
+        .map(|settings| settings.clone())
+        .map_err(|_| "settings lock poisoned".into())
+}
+
+#[tauri::command]
+pub fn save_settings(state: State<'_, AppState>, settings: Settings) -> Result<(), String> {
+    if settings.version != super::settings::SETTINGS_VERSION {
+        return Err(format!(
+            "unsupported settings version {} (expected {})",
+            settings.version,
+            super::settings::SETTINGS_VERSION
+        ));
+    }
+    settings.network.validate()?;
+    // 先落盘成功再更新内存，失败保留原内存状态。
+    settings.save(&state.data_dir.join("settings.json"))?;
+    if let Ok(mut current) = state.settings.lock() {
+        *current = settings;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn reset_settings(state: State<'_, AppState>) -> Result<Settings, String> {
+    // 恢复默认只重置偏好（信任/语言/网络），不删除设备身份、联系人和收件箱。
+    let default = Settings::default();
+    default.save(&settings_path(&state))?;
+    if let Ok(mut current) = state.settings.lock() {
+        *current = default.clone();
+    }
+    Ok(default)
+}
+
+fn settings_path(state: &State<'_, AppState>) -> PathBuf {
+    state.data_dir.join("settings.json")
+}
+
+// ---------- 信任 ----------
+
+#[tauri::command]
+pub async fn fetch_server_fingerprint(server: String) -> Result<String, String> {
+    trust::fetch_fingerprint(&server).await
+}
+
+#[tauri::command]
+pub async fn save_trust(
+    state: State<'_, AppState>,
+    server: String,
+    fingerprint: String,
+) -> Result<(), String> {
+    let mut settings = get_settings(state.clone())?;
+    trust::save(&mut settings, &server, &fingerprint)?;
+    settings.save(&state.data_dir.join("settings.json"))?;
+    if let Ok(mut current) = state.settings.lock() {
+        *current = settings;
+    }
+    Ok(())
+}
+
+// ---------- 设备 ----------
+
+#[tauri::command]
+pub fn list_devices(state: State<'_, AppState>) -> Result<Vec<DeviceInfo>, String> {
+    devices::list(&state.contacts)
+}
+
+#[tauri::command]
+pub async fn rename_device(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    name: String,
+) -> Result<(), String> {
+    devices::rename(&state.contacts, &id, &name)?;
+    let _ = events::emit_devices_changed(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn remove_device(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<bool, String> {
+    let removed = devices::remove(&state.contacts, &id)?;
+    let _ = events::emit_devices_changed(&app);
+    Ok(removed)
+}
+
+// ---------- 文件 ----------
+
+/// 打开系统文件选择对话框；取消返回 None。
+#[tauri::command]
+pub async fn pick_send_file(window: WebviewWindow) -> Result<Option<String>, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    window.dialog().file().pick_file(move |file_path| {
+        let _ = tx.send(file_path);
+    });
+    rx.await
+        .map_err(|_| "dialog dropped".to_string())?
+        .map(|path| match path {
+            FilePath::Url(url) => Ok(url.to_string()),
+            FilePath::Path(p) => Ok(p.to_string_lossy().into_owned()),
+        })
+        .transpose()
+}
+
+// ---------- 传输 ----------
+
+/// 校验拖拽/选择路径（与选择流程共用）；返回 (name, size)。
+#[tauri::command]
+pub fn validate_send_file(path: String) -> Result<SendFileInfo, String> {
+    let meta = std::fs::metadata(&path).map_err(|e| format!("stat file: {e}"))?;
+    if !meta.is_file() {
+        return Err("not a regular file".into());
+    }
+    let name = path
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or("file")
+        .to_string();
+    hermod_core::transfer::validate_filename(&name)
+        .map_err(|e| format!("invalid filename: {e}"))?;
+    Ok(SendFileInfo {
+        name,
+        size: meta.len(),
+    })
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendFileInfo {
+    pub name: String,
+    pub size: u64,
+}
+
+#[tauri::command]
+pub async fn start_send(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    path: String,
+    pair: bool,
+) -> Result<(), String> {
+    if state.transfer.has_active() {
+        return Err("another transfer is already active".into());
+    }
+    let config = state.core_config()?;
+    let options = state.session_options(None, true, true)?;
+    let slot = state
+        .transfer
+        .acquire()
+        .ok_or_else(|| "another transfer is already active".to_string())?;
+    let task = SendTask {
+        app,
+        manager: state.transfer.clone(),
+        slot,
+        config,
+        options,
+        identity: state.identity.clone(),
+        contacts: state.contacts.clone(),
+        path: PathBuf::from(path),
+        pair,
+    };
+    task.start()
+}
+
+#[tauri::command]
+pub async fn start_receive_code(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    code: String,
+    pair: bool,
+) -> Result<(), String> {
+    if state.transfer.has_active() {
+        return Err("another transfer is already active".into());
+    }
+    let config = state.core_config()?;
+    let options = state.session_options(None, false, false)?;
+    let slot = state
+        .transfer
+        .acquire()
+        .ok_or_else(|| "another transfer is already active".to_string())?;
+    let task = ReceiveTask {
+        app,
+        manager: state.transfer.clone(),
+        slot,
+        config,
+        options,
+        identity: state.identity.clone(),
+        contacts: state.contacts.clone(),
+        inbox: state.inbox.clone(),
+        pair,
+        code: Some(code),
+        device_id: None,
+    };
+    task.start()
+}
+
+#[tauri::command]
+pub async fn start_receive_device(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<(), String> {
+    if state.transfer.has_active() {
+        return Err("another transfer is already active".into());
+    }
+    let config = state.core_config()?;
+    let options = state.session_options(None, false, false)?;
+    let slot = state
+        .transfer
+        .acquire()
+        .ok_or_else(|| "another transfer is already active".to_string())?;
+    let task = ReceiveTask {
+        app,
+        manager: state.transfer.clone(),
+        slot,
+        config,
+        options,
+        identity: state.identity.clone(),
+        contacts: state.contacts.clone(),
+        inbox: state.inbox.clone(),
+        pair: false,
+        code: None,
+        device_id: Some(id),
+    };
+    task.start()
+}
+
+#[tauri::command]
+pub fn cancel_transfer(state: State<'_, AppState>) -> Result<bool, String> {
+    Ok(state.transfer.cancel_active())
+}
+
+#[tauri::command]
+pub fn get_transfer_status(state: State<'_, AppState>) -> Result<TransferStatePayload, String> {
+    Ok(state.transfer.snapshot())
+}
+
+// ---------- 收件箱 ----------
+
+#[tauri::command]
+pub fn list_inbox(state: State<'_, AppState>) -> Result<Vec<InboxEntry>, String> {
+    Ok(state.inbox.list())
+}
+
+#[tauri::command]
+pub async fn export_inbox_item(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Option<String>, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    window.dialog().file().pick_folder(move |folder| {
+        let _ = tx.send(folder);
+    });
+    let Some(folder) = rx.await.map_err(|_| "dialog dropped".to_string())? else {
+        return Ok(None); // 用户取消：不报错
+    };
+    let dest = match folder {
+        FilePath::Path(p) => p,
+        FilePath::Url(url) => PathBuf::from(url.path()),
+    };
+    state
+        .inbox
+        .export(&id, &dest)
+        .map(|path| Some(path.to_string_lossy().to_string()))
+}
+
+#[tauri::command]
+pub async fn delete_inbox_item(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<bool, String> {
+    let removed = state.inbox.remove(&id)?;
+    if removed {
+        let _ = events::emit_inbox_changed(&app);
+    }
+    Ok(removed)
+}
+
+// ---------- 日志 ----------
+
+#[tauri::command]
+pub fn get_logs() -> Vec<String> {
+    logs::snapshot()
+}
+
+#[tauri::command]
+pub fn clear_logs(app: AppHandle) {
+    logs::clear(&app);
+}
+
+// ---------- 系统颜色 ----------
+
+#[tauri::command]
+pub fn refresh_system_colors(app: AppHandle) -> Result<(), String> {
+    crate::platform::refresh_and_emit(&app)
+}

@@ -1,0 +1,44 @@
+# GUI 独立 Cargo workspace：不加入根 hermod-rs workspace，不影响根锁文件。
+[workspace]
+
+[package]
+name = "hermod-gui"
+description = "Hermod desktop GUI (Tauri 2 + Vue 3)"
+# 版本跟随根 Cargo.toml 的 workspace version（当前 0.5.0）；根版本变更时同步更新。
+version = "0.5.0"
+edition = "2024"
+rust-version = "1.99.0"
+license = "MIT"
+
+[lib]
+name = "hermod_gui_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+hermod-core = { path = "../../core" }
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri-plugin-dialog = "2.9.0"
+tauri-plugin-single-instance = "2.5.5"
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["registry"] }
+thiserror = "2"
+rand_core = "0.10"
+getrandom = { version = "0.4", features = ["sys_rng"] }
+tokio = { version = "1.55.0", features = ["sync"] }
+windows = { version = "0.101", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Threading", "UI_ViewManagement", "Foundation"] }
+
+# 与根 workspace 策略一致；WinRT/Win32 unsafe 仅允许出现在 platform/windows*.rs，
+# 用 #[allow(unsafe_code)] 局部放开并注明安全理由。
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+all = "deny"
+
+[lints]
+workspace = true

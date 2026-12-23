@@ -1,6 +1,6 @@
 # Hermod GUI 实施计划
 
-> 状态：基于已确认设计决策的实施计划，尚未开始编写 `gui/` 代码。
+> 状态：已实施（阶段 0–5 本地完成）。Windows x64 exe 与 GUI↔CLI 双向传输闭环已在真实信令服务器验证；Android APK 由 GitHub Actions 构建（`.github/workflows/android.yml`），实机验收在后续迭代。
 > 目标：在独立 `gui/` 目录内实现 Tauri + Vue 3 桌面（Windows Fluent Design）与 Android（Material 3 Expressive）客户端；不修改、不污染 `core` 和 `cli`。
 
 ## 1. 目标与非目标

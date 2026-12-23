@@ -1,5 +1,7 @@
 # GUI 独立 Cargo workspace：不加入根 hermod-rs workspace，不影响根锁文件。
 [workspace]
+# Android 插件 crate 仅在 Android 目标构建（CI）；从桌面命令行排除。
+exclude = ["plugins/android"]
 
 [package]
 name = "hermod-gui"
@@ -23,7 +25,6 @@ tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri-plugin-dialog = "2.9.0"
-tauri-plugin-single-instance = "2.5.5"
 tracing = "0.1.45"
 tracing-subscriber = { version = "0.3.24", features = ["registry"] }
 thiserror = "2"
@@ -31,6 +32,14 @@ rand_core = "0.10"
 getrandom = { version = "0.4", features = ["sys_rng"] }
 tokio = { version = "1.55.0", features = ["sync"] }
 windows = { version = "0.101", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Threading", "UI_ViewManagement", "Foundation"] }
+
+# single-instance 是桌面端特性；Android/iOS 不构建。
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri-plugin-single-instance = "2.5.5"
+
+# Android 平台插件（Kotlin 桥接），仅在 Android 目标链接。
+[target.'cfg(target_os = "android")'.dependencies]
+hermod-android-plugin = { path = "plugins/android" }
 
 # 与根 workspace 策略一致；WinRT/Win32 unsafe 仅允许出现在 platform/windows*.rs，
 # 用 #[allow(unsafe_code)] 局部放开并注明安全理由。

@@ -67,6 +67,25 @@ Both client commands and `serve` use this same executable. Verify the binary you
 ./target/release/hermod --version
 ```
 
+## GUI (Windows desktop)
+
+A Windows desktop GUI (`gui/`, Tauri 2 + Vue 3, Fluent Design) shares the same `core`:
+single-file send/receive by transfer code or paired device, inbox with export,
+device management, server trust, network/tuning settings, in-memory diagnostics log,
+and system accent/light-dark colors. It is a plain `hermod-gui.exe` (no installer,
+no auto-update); the WebView2 Runtime must already be present on the target machine.
+GUI data lives in `%LOCALAPPDATA%\com.feelliao.hermod\`, separate from the CLI's
+configuration and identity. Build and verify:
+
+```powershell
+cd gui
+pnpm install
+pnpm tauri build --no-bundle   # produces src-tauri/target/release/hermod-gui.exe
+```
+
+See `APP_BUILD.md` for the full quality gates and the Android APK CI build.
+
+
 This source version reports `hermod 0.5.0`. Windows CLI source builds are supported
 for local use even though no Windows CLI release asset is published. Linux requires
 a native linker such as `cc`; Rust alone is not sufficient. See [build details](APP_BUILD.md).

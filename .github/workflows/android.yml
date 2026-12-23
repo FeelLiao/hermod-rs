@@ -1,0 +1,114 @@
+name: android
+
+# Android APK 只在 CI 构建（arm64-v8a，minSdk 35 / targetSdk 36）；
+# 本地不要求安装 Android SDK/NDK。
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "gui/**"
+      - ".github/workflows/android.yml"
+  push:
+    branches: [master]
+    paths:
+      - "gui/**"
+      - ".github/workflows/android.yml"
+
+permissions:
+  contents: read
+
+env:
+  APP_IDENTIFIER: com.feelliao.hermod
+
+jobs:
+  build-apk:
+    name: Build arm64-v8a APK
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: gui/pnpm-lock.yaml
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install NDK
+        run: sdkmanager "ndk;27.0.12077973" >/dev/null
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            gui/src-tauri/target
+          key: android-${{ runner.os }}-${{ hashFiles('gui/src-tauri/Cargo.lock', 'core/Cargo.lock') }}
+
+      - name: Install Tauri CLI
+        run: cargo install tauri-cli --locked --version '^2'
+
+      - name: Frontend dependencies
+        working-directory: gui
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck and unit tests
+        working-directory: gui
+        run: |
+          pnpm typecheck
+          pnpm test
+
+      - name: Initialize Android project
+        working-directory: gui
+        env:
+          NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.0.12077973
+        run: pnpm tauri android init
+
+      - name: Frontend build (android)
+        working-directory: gui
+        run: pnpm build:android
+
+      - name: Build APK (arm64-v8a)
+        working-directory: gui
+        env:
+          NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.0.12077973
+          TAURI_ANDROID_KEYSTORE_FILE: ${{ secrets.TAURI_ANDROID_KEYSTORE_FILE }}
+          TAURI_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.TAURI_ANDROID_KEYSTORE_PASSWORD }}
+          TAURI_ANDROID_KEY_ALIAS: ${{ secrets.TAURI_ANDROID_KEY_ALIAS }}
+          TAURI_ANDROID_KEY_PASSWORD: ${{ secrets.TAURI_ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$TAURI_ANDROID_KEYSTORE_FILE" ]; then
+            echo "$TAURI_ANDROID_KEYSTORE_FILE" | base64 -d > /tmp/hermod.keystore
+            pnpm tauri android build --target aarch64 --apk \
+              --config '{"bundle":{"android":{"keystorePath":"/tmp/hermod.keystore","keystorePassword":"'"$TAURI_ANDROID_KEYSTORE_PASSWORD"'","keyAlias":"'"$TAURI_ANDROID_KEY_ALIAS"'","keyPassword":"'"$TAURI_ANDROID_KEY_PASSWORD"'"}}}'
+          else
+            pnpm tauri android build --target aarch64 --apk
+          fi
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: hermod-arm64-v8a-apk
+          path: |
+            gui/src-tauri/gen/android/app/build/outputs/apk/universal/release/*.apk
+            gui/src-tauri/gen/android/app/build/outputs/apk/aarch64/release/*.apk
+          if-no-files-found: error

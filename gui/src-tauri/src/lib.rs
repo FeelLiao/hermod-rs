@@ -13,15 +13,23 @@ use crate::app::state::AppState;
 ///
 /// 状态边界（GUI_IMPLEMENTATION_PLAN.md §2.5）：Rust 侧是唯一状态拥有者；
 /// 前端只通过命令/事件交互，绝不接触文件系统、设备私钥或 core。
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    // single-instance 必须最先注册：第二次启动聚焦已有窗口后立即退出。
-    tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.unminimize();
-                let _ = window.set_focus();
-            }
-        }))
+    let builder = tauri::Builder::default();
+
+    #[cfg(mobile)]
+    // Android 平台插件：动态颜色、SAF、前台服务（阶段 4）。
+    let builder = builder.plugin(hermod_android_plugin::init());
+
+    #[cfg(all(desktop, windows))]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.unminimize();
+            let _ = window.set_focus();
+        }
+    }));
+
+    builder
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let app = app.handle().clone();
@@ -41,6 +49,9 @@ pub fn run() {
             app.manage(AppState::new(data_dir, settings, identity, contacts, inbox));
 
             app::logs::install_subscriber(&app);
+            // Android 的系统颜色由 Kotlin 插件（DynamicColors）推送；
+            // Windows 由 WinRT UISettings 读取。
+            #[cfg(desktop)]
             platform::refresh_and_emit(&app)?;
 
             if let Some(window) = app.get_webview_window("main") {

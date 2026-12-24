@@ -12,7 +12,19 @@ export { default as AppProgress } from "./AppProgress.vue";
 export { default as AppCard } from "./AppCard.vue";
 export { default as AppEmptyState } from "./AppEmptyState.vue";
 
-/** 安装 Android UI 适配层（m3ui 插件；明暗/动态色阶段 2 由 Kotlin 桥接）。 */
+// 与 Windows 适配层同构的共享组件（功能页只从 @ui 导入）。
+export { default as AppIcon } from "../shared/Icon.vue";
+export { default as AppBadge } from "../shared/Badge.vue";
+export { default as AppDialog } from "../shared/Dialog.vue";
+export { default as AppSegmented } from "../shared/Segmented.vue";
+export { default as AppSelect } from "../shared/Select.vue";
+export { default as AppExpander } from "../shared/Expander.vue";
+export { default as AppToastHost } from "../shared/ToastHost.vue";
+export { toast } from "../shared/toast";
+export type { ToastTone } from "../shared/toast";
+export type { IconName } from "../shared/icons";
+
+/** 安装 Android UI 适配层（m3ui 插件；明暗/动态色经 Kotlin 桥接）。 */
 export function installUI(app: App): void {
   app.use(createM3UI({ persistPalette: false }));
 }

@@ -2,26 +2,26 @@
 import type { SystemColors } from "@/bridge/types";
 import { modeStore } from "@/ui/shared/mode";
 
-const TOKEN_VARS: Record<keyof SystemColors["tokens"], string> = {
-  accent: "--h-accent",
-  accentLight: "--h-accent-light",
-  accentDark: "--h-accent-dark",
-  background: "--h-background",
-  foreground: "--h-foreground",
-  surface: "--h-surface",
-  surfaceAlt: "--h-surface-alt",
-  onAccent: "--h-on-accent",
-  outline: "--h-outline",
-  hover: "--h-hover",
-  pressed: "--h-pressed",
-  disabled: "--h-disabled",
-};
+import { appPaletteVars, derivePalette, parseHex, rgbTriplet } from "./derive";
 
 export function applySystemColors(payload: SystemColors): void {
   const root = document.documentElement;
+  const palette = derivePalette(payload);
+
   root.dataset.mode = payload.mode;
+  root.style.colorScheme = payload.mode;
   modeStore.mode = payload.mode;
-  for (const [key, variable] of Object.entries(TOKEN_VARS) as [keyof SystemColors["tokens"], string][]) {
-    root.style.setProperty(variable, payload.tokens[key]);
+
+  for (const [name, value] of Object.entries(appPaletteVars(palette))) {
+    root.style.setProperty(name, value);
+  }
+
+  // VFluent3 以 `rgb(var(--fv-primary-bgcolor))` 消费三元组。
+  // 旧代码写入的 `--fv-accent-default` 在库中并不存在，已移除。
+  const accent = parseHex(palette.accent);
+  if (accent) {
+    const triplet = rgbTriplet(accent);
+    root.style.setProperty("--fv-primary-bgcolor", triplet);
+    root.style.setProperty("--fv-primary-color", triplet);
   }
 }

@@ -2,7 +2,7 @@
 import { MButton } from "@m3ui-vue/m3ui-vue";
 
 defineProps<{
-  variant?: "primary" | "secondary" | "outline" | "text";
+  variant?: "primary" | "secondary" | "outline" | "text" | "danger";
   disabled?: boolean;
 }>();
 
@@ -13,6 +13,7 @@ const variantMap = {
   secondary: "tonal",
   outline: "outlined",
   text: "text",
+  danger: "filled",
 } as const;
 </script>
 

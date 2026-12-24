@@ -1,3 +1,4 @@
-/* Tailwind 入口 + 语义 tokens。 */
+/* Tailwind 入口 + 语义 tokens + 排版阶梯。 */
 @import "tailwindcss";
 @import "./tokens.css";
+@import "./typography.css";

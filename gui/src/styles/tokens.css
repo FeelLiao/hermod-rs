@@ -1,23 +1,67 @@
 /*
- * 统一语义 token（阶段 1 占位值）。
- * 阶段 2 起，Rust 侧 WinRT UISettings / Android dynamic color 推送
- * `system-colors-changed` 事件后由 platform 适配层覆盖为系统真实值。
- * 不硬编码品牌色；此处只是无系统值时的回退。
+ * 统一语义 token（无系统值时的回退）。
+ * Rust 侧通过 `system-colors-changed` 推送系统色后，由 platform/colors.ts
+ * 在运行时覆盖为系统真实值及其派生角色；这里只提供启动首帧回退。
+ * 不硬编码品牌色：回退值取自 Fluent/WinUI 公开色板，并与 GUI_UI_OPTIMIZATION.md 对齐。
  */
 :root {
-  --h-accent: light-dark(#4478d4, #6ca4e8);
-  --h-accent-light: light-dark(#6c9ce8, #8fb9f2);
-  --h-accent-dark: light-dark(#2e5cb8, #4478d4);
+  color-scheme: light dark;
+
+  /* 系统直接提供的角色（回退） */
+  --h-accent: light-dark(#0067c0, #4cc2ff);
+  --h-accent-light: light-dark(#1975c5, #6cc9ff);
+  --h-accent-dark: light-dark(#005ba4, #3db4f2);
   --h-background: light-dark(#f3f3f3, #202020);
-  --h-foreground: light-dark(#1a1a1a, #f3f3f3);
-  --h-surface: light-dark(#ffffff, #2b2b2b);
-  --h-surface-alt: light-dark(#f9f9f9, #272727);
-  --h-outline: light-dark(#d1d1d1, #3d3d3d);
-  --h-hover: light-dark(rgba(0, 0, 0, 0.045), rgba(255, 255, 255, 0.06));
-  --h-pressed: light-dark(rgba(0, 0, 0, 0.08), rgba(255, 255, 255, 0.1));
+  --h-foreground: light-dark(#1b1c22, #f1f2f6);
+  --h-surface: light-dark(#fbfbfb, #2b2b2b);
+  --h-surface-alt: light-dark(#f3f3f3, #202020);
+  --h-on-accent: light-dark(#ffffff, #00213b);
+  --h-outline: light-dark(rgba(0, 0, 0, 0.14), rgba(255, 255, 255, 0.12));
+  --h-hover: light-dark(rgba(0, 0, 0, 0.04), rgba(255, 255, 255, 0.045));
+  --h-pressed: light-dark(rgba(0, 0, 0, 0.07), rgba(255, 255, 255, 0.03));
   --h-disabled: light-dark(rgba(0, 0, 0, 0.36), rgba(255, 255, 255, 0.36));
-  --h-on-accent: light-dark(#ffffff, #0a0a0a);
-  --h-error: light-dark(#c42b1c, #ff9964);
+
+  /* 派生语义角色（回退） */
+  --h-ink2: light-dark(#5b5f6d, #a9adbb);
+  --h-ink3: light-dark(#8e92a0, #8b90a0);
+  --h-layer: light-dark(rgba(255, 255, 255, 0.5), rgba(255, 255, 255, 0.035));
+  --h-layer-strong: light-dark(rgba(255, 255, 255, 0.78), rgba(255, 255, 255, 0.06));
+  --h-control: light-dark(rgba(255, 255, 255, 0.72), rgba(255, 255, 255, 0.06));
+  --h-control-hover: light-dark(rgba(250, 250, 250, 0.55), rgba(255, 255, 255, 0.085));
+  --h-control-checked: light-dark(#ffffff, rgba(255, 255, 255, 0.12));
+  --h-flyout: light-dark(rgba(250, 250, 252, 0.92), rgba(40, 41, 48, 0.92));
+  --h-scrim: light-dark(rgba(0, 0, 0, 0.28), rgba(0, 0, 0, 0.45));
+  --h-stroke: light-dark(rgba(0, 0, 0, 0.075), rgba(255, 255, 255, 0.07));
+  --h-stroke-strong: light-dark(rgba(0, 0, 0, 0.14), rgba(255, 255, 255, 0.12));
+  --h-danger: light-dark(#c42b1c, #ff6a5c);
+  --h-on-danger: light-dark(#ffffff, #2a0400);
+  --h-danger-soft: light-dark(rgba(196, 43, 28, 0.1), rgba(255, 106, 92, 0.14));
+  --h-success: light-dark(#0f7b0f, #6ccb5f);
+  --h-success-soft: light-dark(rgba(15, 123, 15, 0.1), rgba(108, 203, 95, 0.14));
+  --h-warning: light-dark(#9d5d00, #fce100);
+  --h-warning-soft: light-dark(rgba(157, 93, 0, 0.1), rgba(252, 225, 0, 0.14));
+  --h-info: light-dark(#005fb8, #60cdff);
+  --h-info-soft: light-dark(rgba(0, 95, 184, 0.1), rgba(96, 205, 255, 0.14));
+  --h-accent-soft: light-dark(rgba(0, 103, 192, 0.12), rgba(76, 194, 255, 0.16));
+  --h-scroll-thumb: light-dark(rgba(0, 0, 0, 0.22), rgba(255, 255, 255, 0.2));
+  --h-scroll-thumb-hover: light-dark(rgba(0, 0, 0, 0.38), rgba(255, 255, 255, 0.34));
+  --h-focus: var(--h-accent);
+
+  /* 字体、圆角与动效 */
+  --h-font-sans:
+    "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", Roboto,
+    "Noto Sans SC", sans-serif;
+  --h-font-display:
+    "Segoe UI Variable Display", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI",
+    sans-serif;
+  --h-font-mono: "Cascadia Mono", "Cascadia Code", Consolas, "Courier New", monospace;
+  --h-radius-sm: 4px;
+  --h-radius-md: 8px;
+  --h-motion-fast: 83ms;
+  --h-motion-med: 167ms;
+  --h-motion-slow: 250ms;
+  --h-ease-standard: cubic-bezier(0.1, 0.9, 0.2, 1);
+  --h-ease-dialog: cubic-bezier(0, 0, 0, 1);
 }
 
 html,
@@ -27,9 +71,81 @@ body,
   margin: 0;
 }
 
+html {
+  background: var(--h-background);
+}
+
+html[data-mode="light"] {
+  color-scheme: light;
+}
+
+html[data-mode="dark"] {
+  color-scheme: dark;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
 body {
   background: var(--h-background);
   color: var(--h-foreground);
-  font-family:
-    "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", Roboto, "Noto Sans SC", sans-serif;
+  font-family: var(--h-font-sans);
+  font-size: 13px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  overflow: hidden;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--h-accent) 30%, transparent);
+}
+
+:focus-visible {
+  outline: 2px solid var(--h-focus);
+  outline-offset: 2px;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--h-scroll-thumb);
+  border-radius: 999px;
+  border: 3px solid transparent;
+  background-clip: content-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--h-scroll-thumb-hover);
+  background-clip: content-box;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
 }

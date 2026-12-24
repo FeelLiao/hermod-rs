@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { AppShell } from "@ui";
+import { AppShell, AppToastHost } from "@ui";
 </script>
 
 <template>
   <AppShell />
+  <AppToastHost />
 </template>

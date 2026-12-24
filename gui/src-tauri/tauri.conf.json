@@ -14,10 +14,10 @@
       {
         "label": "main",
         "title": "Hermod",
-        "width": 1100,
-        "height": 760,
-        "minWidth": 480,
-        "minHeight": 360,
+        "width": 1000,
+        "height": 680,
+        "minWidth": 640,
+        "minHeight": 480,
         "center": true
       }
     ],

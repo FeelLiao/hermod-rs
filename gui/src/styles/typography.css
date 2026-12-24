@@ -1,0 +1,244 @@
+/* Fluent 排版阶梯与通用布局工具类。基准字号 13px，行高 1.4。 */
+.h-display {
+  font-family: var(--h-font-display);
+  font-size: 34px;
+  line-height: 40px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.h-title {
+  font-family: var(--h-font-display);
+  font-size: 20px;
+  line-height: 26px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  margin: 0;
+}
+
+.h-title-lg {
+  font-family: var(--h-font-display);
+  font-size: 26px;
+  line-height: 32px;
+  font-weight: 600;
+  margin: 0;
+}
+
+.h-subtitle {
+  font-size: 16px;
+  line-height: 22px;
+  font-weight: 600;
+  margin: 0;
+}
+
+.h-body {
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.h-body-strong {
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 600;
+}
+
+.h-caption {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--h-ink2);
+  margin: 0;
+}
+
+.h-mono {
+  font-family: var(--h-font-mono);
+}
+
+.tnum {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 页面通用布局 */
+.h-page {
+  width: 100%;
+  max-width: 960px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.h-page-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.h-page-sub {
+  margin: 6px 0 0;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--h-ink2);
+}
+
+.h-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  align-items: start;
+}
+
+@media (max-width: 900px) {
+  .h-grid-2 {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* 卡片内标题与动作 */
+.h-card-heading {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.h-card-heading-icon {
+  color: var(--h-accent);
+  flex-shrink: 0;
+}
+
+.h-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* 紧凑图标按钮 */
+.h-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
+  border-radius: var(--h-radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--h-ink2);
+  cursor: pointer;
+  transition:
+    background-color var(--h-motion-fast) linear,
+    color var(--h-motion-fast) linear;
+}
+
+.h-icon-btn:hover:not(:disabled) {
+  background: var(--h-hover);
+  color: var(--h-foreground);
+}
+
+.h-icon-btn:active:not(:disabled) {
+  background: var(--h-pressed);
+}
+
+.h-icon-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.h-icon-btn.is-danger:hover:not(:disabled) {
+  color: var(--h-danger);
+}
+
+/* 页面内联提示条（InfoBar） */
+.h-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--h-radius-sm);
+  border: 1px solid var(--h-stroke);
+  background: var(--h-control);
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--h-foreground);
+}
+
+.h-notice-icon {
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.h-notice--danger {
+  border-color: color-mix(in srgb, var(--h-danger) 35%, var(--h-stroke));
+  background: var(--h-danger-soft);
+}
+
+.h-notice--danger .h-notice-icon {
+  color: var(--h-danger);
+}
+
+.h-notice--success {
+  border-color: color-mix(in srgb, var(--h-success) 35%, var(--h-stroke));
+  background: var(--h-success-soft);
+}
+
+.h-notice--success .h-notice-icon {
+  color: var(--h-success);
+}
+
+.h-notice--warning {
+  border-color: color-mix(in srgb, var(--h-warning) 35%, var(--h-stroke));
+  background: var(--h-warning-soft);
+}
+
+.h-notice--warning .h-notice-icon {
+  color: var(--h-warning);
+}
+
+.h-notice-action {
+  margin-left: auto;
+  flex-shrink: 0;
+  background: none;
+  border: none;
+  padding: 0 2px;
+  color: var(--h-accent);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.h-notice-action:hover {
+  text-decoration: underline;
+}
+
+/* 页面切换（只滑入，不淡入） */
+.page-enter-active {
+  transition: transform var(--h-motion-slow) var(--h-ease-standard);
+}
+
+.page-enter-from.page-from-right {
+  transform: translateX(24px);
+}
+
+.page-enter-from.page-from-left {
+  transform: translateX(-24px);
+}
+
+.page-leave-active {
+  display: none !important;
+}
+
+/* 表单字段通用文字 */
+.h-field-label {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--h-ink2);
+}
+
+.h-field-error {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--h-danger);
+}

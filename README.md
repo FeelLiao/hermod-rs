@@ -46,9 +46,24 @@ on both devices; incompatible protocol versions fail explicitly.
 
 **Linux:** download the musl CLI binary matching your CPU, then make it executable as shown below. Source builds require Rust 1.99 or newer and native C/C++ build tools.
 
-## Build the CLI and server
+## Build from source
 
-From the repository root, with the pinned Rust toolchain and native C/C++ tools installed:
+### Prerequisites
+
+- **Rust**: install via [rustup](https://rustup.rs/). The repository pins the stable toolchain in `rust-toolchain.toml` and requires Rust 1.99 or newer.
+- **Windows**: Visual Studio Build Tools with the MSVC toolchain and Windows SDK. The desktop GUI also needs the [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/), Node.js 20.19+ (or 22.12+) and pnpm.
+- **Linux**: native C/C++ build tools (`cc`, `cmake`; `musl-tools` for static musl binaries) for the CLI.
+
+Clone the repository first:
+
+```sh
+git clone https://github.com/FeelLiao/hermod-rs.git
+cd hermod-rs
+```
+
+### CLI and server
+
+From the repository root, with the Rust toolchain and native C/C++ tools installed:
 
 ```text
 cargo build -p hermod-cli --release --locked
@@ -67,28 +82,35 @@ Both client commands and `serve` use this same executable. Verify the binary you
 ./target/release/hermod --version
 ```
 
-## GUI (Windows desktop)
+This source version reports `hermod 0.5.0`. Windows CLI source builds are supported
+for local use even though no Windows CLI release asset is published. Linux requires
+a native linker such as `cc`; Rust alone is not sufficient.
 
-A Windows desktop GUI (`gui/`, Tauri 2 + Vue 3, Fluent Design) shares the same `core`:
-single-file send/receive by transfer code or paired device, inbox with export,
-device management, server trust, network/tuning settings, in-memory diagnostics log,
-and system accent/light-dark colors. It is a plain `hermod-gui.exe` (no installer,
+### Windows GUI
+
+The desktop GUI (`gui/`, Tauri 2 + Vue 3) is a separate pnpm project that depends on the
+same `core`: single-file send/receive by transfer code or paired device, inbox with
+export, device management, server trust, network/tuning settings, in-memory diagnostics
+log, and system accent/light-dark colors. It is a plain `hermod-gui.exe` (no installer,
 no auto-update); the WebView2 Runtime must already be present on the target machine.
 GUI data lives in `%LOCALAPPDATA%\com.feelliao.hermod\`, separate from the CLI's
-configuration and identity. Build and verify:
+configuration and identity.
+
+Install [Node.js](https://nodejs.org/) 20.19+ (or 22.12+) and pnpm, then build from the
+repository root:
 
 ```powershell
 cd gui
-pnpm install
+pnpm install --frozen-lockfile
 pnpm tauri build --no-bundle   # produces src-tauri/target/release/hermod-gui.exe
 ```
 
-See `APP_BUILD.md` for the full quality gates and the Android APK CI build.
+For development with hot reload, run `pnpm tauri dev` from `gui/` instead. `pnpm build:windows`
+only builds the frontend; the full desktop executable is produced by the `pnpm tauri` commands.
 
-
-This source version reports `hermod 0.5.0`. Windows CLI source builds are supported
-for local use even though no Windows CLI release asset is published. Linux requires
-a native linker such as `cc`; Rust alone is not sufficient. See [build details](APP_BUILD.md).
+The Android APK is built only in GitHub Actions (`.github/workflows/android.yml`); local
+frontend checks can use `pnpm build:android`. See [APP_BUILD.md](APP_BUILD.md) for the full
+quality gates, toolchain details and CI build.
 
 ## CLI device pairing and remarks
 

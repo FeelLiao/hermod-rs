@@ -41,9 +41,24 @@ WSL NAT 通常没有可用 IPv6。支持镜像网络的 Windows 11 / WSL 可在 
 
 **Linux**：下载与 CPU 架构匹配的 musl CLI 可执行文件，然后按下方说明赋予执行权限和使用。源码构建需要 Rust 1.99 或更新版本以及本地 C/C++ 构建工具。
 
-## 编译 CLI 和服务器
+## 从源码编译
 
-在仓库根目录执行；需要项目固定的 Rust 工具链（1.99 或更新版本）和本地 C/C++ 构建工具：
+### 前置条件
+
+- **Rust**：通过 [rustup](https://rustup.rs/) 安装。仓库在 `rust-toolchain.toml` 中固定使用 stable 工具链，要求 Rust 1.99 或更新版本。
+- **Windows**：安装带 MSVC 工具链和 Windows SDK 的 Visual Studio Build Tools。桌面 GUI 还需要 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)、Node.js 20.19+（或 22.12+）和 pnpm。
+- **Linux**：编译 CLI 需要本地 C/C++ 构建工具（`cc`、`cmake`；构建静态 musl 可执行文件还需 `musl-tools`）。
+
+先克隆仓库：
+
+```sh
+git clone https://github.com/FeelLiao/hermod-rs.git
+cd hermod-rs
+```
+
+### 编译 CLI 和服务器
+
+在仓库根目录执行：
 
 ```text
 cargo build -p hermod-cli --release --locked
@@ -63,7 +78,29 @@ Windows 生成 `target/release/hermod.exe`，Linux 生成 `target/release/hermod
 ```
 
 当前源码版本输出 `hermod 0.5.0`。虽然不发布 Windows CLI 安装包，但可以在 Windows
-本地从源码编译使用。Linux 还需要 `cc` 等本地链接器，仅安装 Rust 不够。详见[构建说明](APP_BUILD.md)。
+本地从源码编译使用。Linux 还需要 `cc` 等本地链接器，仅安装 Rust 不够。
+
+### 编译 Windows GUI
+
+桌面 GUI（`gui/`，Tauri 2 + Vue 3）是独立的 pnpm 工程，与 CLI 共用同一个 `core`：
+支持按传输码或已配对设备收发单个文件、收件箱导出、设备管理、服务器信任、网络/调优设置、
+内存诊断日志，以及跟随系统的强调色与明暗模式。产物是普通 `hermod-gui.exe`（无安装包、
+无自动更新）；目标机器需已安装 WebView2 Runtime。GUI 数据位于
+`%LOCALAPPDATA%\com.feelliao.hermod\`，与 CLI 的配置和设备身份相互独立。
+
+安装 [Node.js](https://nodejs.org/) 20.19+（或 22.12+）和 pnpm 后，在仓库根目录执行：
+
+```powershell
+cd gui
+pnpm install --frozen-lockfile
+pnpm tauri build --no-bundle   # 生成 src-tauri/target/release/hermod-gui.exe
+```
+
+开发调试时在 `gui/` 下运行 `pnpm tauri dev`。`pnpm build:windows` 只构建前端；
+完整桌面可执行文件由 `pnpm tauri` 命令生成。
+
+Android APK 仅由 GitHub Actions（`.github/workflows/android.yml`）构建；本地前端检查可使用
+`pnpm build:android`。完整质量门禁、工具链细节与 CI 构建见[构建说明](APP_BUILD.md)。
 
 ## CLI 设备配对与备注
 

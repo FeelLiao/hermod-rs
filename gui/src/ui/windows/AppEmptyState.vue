@@ -9,8 +9,8 @@ withDefaults(defineProps<{ title: string; message?: string; icon?: IconName }>()
 
 <template>
   <div class="empty">
-    <span class="empty-icon">
-      <AppIcon :name="icon" :size="26" />
+    <span class="empty-icon" aria-hidden="true">
+      <AppIcon :name="icon" :size="40" />
     </span>
     <p class="empty-title">{{ title }}</p>
     <p v-if="message" class="empty-message">{{ message }}</p>
@@ -26,8 +26,8 @@ withDefaults(defineProps<{ title: string; message?: string; icon?: IconName }>()
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  padding: 48px 16px;
+  gap: var(--spacingVerticalXS);
+  padding: var(--spacingVerticalXXXL) var(--spacingHorizontalL);
   text-align: center;
 }
 
@@ -35,32 +35,27 @@ withDefaults(defineProps<{ title: string; message?: string; icon?: IconName }>()
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 56px;
-  height: 56px;
-  margin-bottom: 6px;
-  border-radius: 50%;
-  border: 1px solid var(--h-stroke);
-  background: var(--h-layer);
-  color: var(--h-ink3);
+  margin-bottom: var(--spacingVerticalXS);
+  color: var(--colorNeutralForeground3);
 }
 
 .empty-title {
   margin: 0;
-  font-size: 14px;
-  line-height: 20px;
-  font-weight: 600;
-  color: var(--h-foreground);
+  font-size: var(--fontSizeBase400);
+  line-height: var(--lineHeightBase400);
+  font-weight: var(--fontWeightSemibold);
+  color: var(--colorNeutralForeground1);
 }
 
 .empty-message {
   margin: 0;
-  max-width: 340px;
-  font-size: 12px;
-  line-height: 17px;
-  color: var(--h-ink2);
+  max-width: 360px;
+  font-size: var(--fontSizeBase300);
+  line-height: var(--lineHeightBase300);
+  color: var(--colorNeutralForeground2);
 }
 
 .empty-actions {
-  margin-top: 10px;
+  margin-top: var(--spacingHorizontalS);
 }
 </style>

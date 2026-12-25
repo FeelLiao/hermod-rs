@@ -51,4 +51,7 @@ export const commands = {
   clearLogs: (): Promise<void> => invoke("clear_logs"),
 
   refreshSystemColors: (): Promise<void> => invoke("refresh_system_colors"),
+
+  /** 当前窗口背景：Windows 11 22H2+ 为 mica，其余 solid。 */
+  windowBackdrop: (): Promise<"mica" | "solid"> => invoke("window_backdrop"),
 };

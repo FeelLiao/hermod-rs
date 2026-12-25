@@ -33,7 +33,7 @@ function onChange(event: Event): void {
         {{ option.label }}
       </option>
     </select>
-    <AppIcon name="chevron-down" :size="14" class="select-chevron" />
+    <AppIcon name="chevron-down" :size="16" class="select-chevron" />
   </span>
 </template>
 
@@ -48,36 +48,43 @@ function onChange(event: Event): void {
 .select-input {
   width: 100%;
   height: 32px;
-  padding: 0 30px 0 10px;
-  border-radius: var(--h-radius-sm);
-  border: 1px solid var(--h-stroke-strong);
-  border-bottom-color: color-mix(in srgb, var(--h-foreground) 42%, transparent);
-  background: var(--h-control);
-  color: var(--h-foreground);
-  font-size: 13px;
-  line-height: 1;
+  padding: 0 var(--spacingHorizontalXXXL) 0 var(--spacingHorizontalM);
+  border-radius: var(--borderRadiusMedium);
+  border: 1px solid var(--colorNeutralStroke1);
+  background: var(--colorNeutralBackground1);
+  color: var(--colorNeutralForeground1);
+  font-family: var(--fontFamilyBase);
+  font-size: var(--fontSizeBase300);
+  line-height: var(--lineHeightBase300);
   appearance: none;
   cursor: pointer;
+  transition:
+    background-color var(--durationFast) var(--curveLinear),
+    border-color var(--durationFast) var(--curveLinear);
 }
 
 .select-input:hover:not(:disabled) {
-  background: var(--h-control-hover);
+  border-color: var(--colorNeutralStroke1Hover);
+  background: var(--colorNeutralBackground1Hover);
 }
 
 .select-input:focus-visible {
   outline: none;
-  box-shadow: inset 0 -2px 0 var(--h-focus);
+  border-color: var(--colorCompoundBrandStroke);
+  box-shadow: inset 0 calc(var(--strokeWidthThick) * -1) 0 var(--colorCompoundBrandStroke);
 }
 
 .select-input:disabled {
-  opacity: 0.5;
+  background: var(--colorNeutralBackgroundDisabled);
+  border-color: var(--colorNeutralStrokeDisabled);
+  color: var(--colorNeutralForegroundDisabled);
   cursor: default;
 }
 
 .select-chevron {
   position: absolute;
-  right: 8px;
+  right: var(--spacingHorizontalS);
   pointer-events: none;
-  color: var(--h-ink2);
+  color: var(--colorNeutralForeground2);
 }
 </style>

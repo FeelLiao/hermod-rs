@@ -32,21 +32,20 @@ defineProps<{ label?: string; disabled?: boolean }>();
   display: inline-flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--spacingHorizontalM);
   width: 100%;
   cursor: pointer;
   user-select: none;
 }
 
 .switch.is-disabled {
-  opacity: 0.45;
   cursor: default;
 }
 
 .switch-label {
-  font-size: 13px;
-  line-height: 18px;
-  color: var(--h-foreground);
+  font-size: var(--fontSizeBase300);
+  line-height: var(--lineHeightBase300);
+  color: var(--colorNeutralForeground1);
 }
 
 .switch-track {
@@ -54,13 +53,13 @@ defineProps<{ label?: string; disabled?: boolean }>();
   flex-shrink: 0;
   width: 40px;
   height: 20px;
-  border-radius: 10px;
-  border: 1px solid color-mix(in srgb, var(--h-foreground) 55%, transparent);
+  border-radius: var(--borderRadiusCircular);
+  border: 1px solid var(--colorNeutralStrokeAccessible);
   background: transparent;
   pointer-events: none;
   transition:
-    background-color var(--h-motion-med) var(--h-ease-standard),
-    border-color var(--h-motion-med) var(--h-ease-standard);
+    background-color var(--durationNormal) var(--curveDecelerateMax),
+    border-color var(--durationNormal) var(--curveDecelerateMax);
 }
 
 .switch-thumb {
@@ -69,26 +68,43 @@ defineProps<{ label?: string; disabled?: boolean }>();
   left: 3px;
   width: 12px;
   height: 12px;
-  border-radius: 50%;
-  background: var(--h-ink2);
+  border-radius: var(--borderRadiusCircular);
+  background: var(--colorNeutralForeground2);
   transform: translateY(-50%);
   transition:
-    transform var(--h-motion-med) var(--h-ease-standard),
-    background-color var(--h-motion-med) linear;
+    transform var(--durationNormal) var(--curveDecelerateMax),
+    background-color var(--durationNormal) var(--curveLinear);
 }
 
 .switch.is-on .switch-track {
-  background: var(--h-accent);
-  border-color: var(--h-accent);
+  background: var(--colorCompoundBrandBackground);
+  border-color: var(--colorCompoundBrandBackground);
 }
 
 .switch.is-on .switch-thumb {
-  background: var(--h-on-accent);
+  background: var(--colorNeutralForegroundOnBrand);
   transform: translate(20px, -50%);
 }
 
+.switch.is-disabled .switch-label {
+  color: var(--colorNeutralForegroundDisabled);
+}
+
+.switch.is-disabled .switch-track {
+  border-color: var(--colorNeutralStrokeDisabled);
+  background: transparent;
+}
+
+.switch.is-disabled.is-on .switch-track {
+  background: var(--colorNeutralBackgroundDisabled);
+}
+
+.switch.is-disabled .switch-thumb {
+  background: var(--colorNeutralForegroundDisabled);
+}
+
 .switch input:focus-visible + .switch-track {
-  outline: 2px solid var(--h-focus);
+  outline: var(--strokeWidthThick) solid var(--colorCompoundBrandStroke);
   outline-offset: 2px;
 }
 </style>

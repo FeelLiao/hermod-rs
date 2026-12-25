@@ -26,12 +26,12 @@ const indeterminate = computed(() => props.value == null);
 
 <style scoped>
 .progress {
-  --progress-color: var(--h-accent);
+  --progress-color: var(--colorCompoundBrandBackground);
   position: relative;
   width: 100%;
   height: 4px;
-  border-radius: 2px;
-  background: color-mix(in srgb, var(--h-foreground) 12%, transparent);
+  border-radius: var(--borderRadiusSmall);
+  background: var(--colorNeutralBackground4);
   overflow: hidden;
 }
 
@@ -45,17 +45,17 @@ const indeterminate = computed(() => props.value == null);
 
 .progress-bar {
   height: 100%;
-  border-radius: 2px;
+  border-radius: var(--borderRadiusSmall);
   background: var(--progress-color);
-  transition: width 100ms linear;
+  transition: width var(--durationFaster) var(--curveLinear);
 }
 
 .progress-indeterminate {
   width: 35%;
   height: 100%;
-  border-radius: 2px;
+  border-radius: var(--borderRadiusSmall);
   background: var(--progress-color);
-  animation: h-indeterminate 1.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  animation: h-indeterminate calc(var(--durationUltraSlow) * 3) var(--curveDecelerateMax) infinite;
 }
 
 @keyframes h-indeterminate {

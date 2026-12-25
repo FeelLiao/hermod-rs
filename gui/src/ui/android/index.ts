@@ -20,6 +20,7 @@ export { default as AppSegmented } from "../shared/Segmented.vue";
 export { default as AppSelect } from "../shared/Select.vue";
 export { default as AppExpander } from "../shared/Expander.vue";
 export { default as AppToastHost } from "../shared/ToastHost.vue";
+export { default as AppPageHeader } from "../shared/PageHeader.vue";
 export { toast } from "../shared/toast";
 export type { ToastTone } from "../shared/toast";
 export type { IconName } from "../shared/icons";

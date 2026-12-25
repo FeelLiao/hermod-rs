@@ -5,8 +5,9 @@ import { useRoute } from "vue-router";
 
 import AppIcon from "../shared/Icon.vue";
 import type { IconName } from "../shared/icons";
-import { navItems } from "../shared/nav";
+import { navItems, primaryNavItems, secondaryNavItems } from "../shared/nav";
 import { toast } from "../shared/toast";
+import TitleBar from "./TitleBar.vue";
 import { appStore } from "@/stores/app";
 import { inboxStore } from "@/stores/inbox";
 import { transferStore } from "@/stores/transfer";
@@ -14,13 +15,43 @@ import { transferStore } from "@/stores/transfer";
 const { t } = useI18n();
 const route = useRoute();
 
+const SIDEBAR_KEY = "hermod.sidebar.collapsed";
+
+/** 默认折叠为 56px 图标栏（对齐 Argus / Win11 设置）；仅当用户显式展开后记住 "0"。 */
+function readCollapsed(): boolean {
+  try {
+    return localStorage.getItem(SIDEBAR_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
+
+const collapsed = ref(readCollapsed());
+
+watch(collapsed, (value) => {
+  try {
+    localStorage.setItem(SIDEBAR_KEY, value ? "1" : "0");
+  } catch {
+    // 持久化失败时仅影响下次启动的默认状态。
+  }
+});
+
+function toggleSidebar(): void {
+  collapsed.value = !collapsed.value;
+}
+
 const iconMap: Record<string, IconName> = {
   transfer: "transfer",
-  inbox: "inbox",
+  receive: "inbox",
   devices: "devices",
   settings: "settings",
+  about: "info",
   diagnostics: "diagnostics",
 };
+
+function isActive(path: string): boolean {
+  return route.path === path;
+}
 
 const activeIndex = computed(() => {
   const index = navItems.findIndex((item) => item.route === route.path);
@@ -35,20 +66,20 @@ watch(activeIndex, (next, previous) => {
 const versionText = computed(() => (appStore.version ? `v${appStore.version}` : "—"));
 const deviceShort = computed(() => (appStore.deviceId ? appStore.deviceId.slice(0, 8) : "—"));
 
-const statusTone = computed(() => {
+const statusDotClass = computed(() => {
   switch (transferStore.phase) {
     case "preparing":
     case "waiting":
     case "transferring":
-      return "accent";
+      return "bg-brand-background";
     case "completed":
-      return "success";
+      return "bg-success";
     case "failed":
-      return "danger";
+      return "bg-danger";
     case "cancelled":
-      return "warning";
+      return "bg-warning";
     default:
-      return "neutral";
+      return "bg-neutral-foreground-3";
   }
 });
 
@@ -64,38 +95,77 @@ async function copyDeviceId(): Promise<void> {
 </script>
 
 <template>
-  <!-- Windows 导航壳：左侧 Fluent NavigationView（图标 + 指示器滑动），底部状态栏，页面滑入过渡。 -->
-  <div class="shell">
-    <aside class="sidebar">
-      <div class="brand">
-        <span class="brand-mark" aria-hidden="true">
-          <AppIcon name="transfer" :size="17" :stroke-width="1.8" />
-        </span>
-        <span class="brand-text">
-          <span class="brand-name">Hermod</span>
-          <span class="brand-sub">{{ t("app.slogan") }}</span>
-        </span>
-      </div>
+  <div class="app-window flex h-full w-full flex-col overflow-hidden bg-window-background text-neutral-foreground-1">
+    <TitleBar />
 
-      <nav class="nav" :style="{ '--nav-index': activeIndex }" :aria-label="t('shell.navigation')">
-        <span class="nav-indicator" aria-hidden="true" />
-        <router-link
-          v-for="(item, index) in navItems"
-          :key="item.name"
-          :to="item.route"
-          class="nav-item"
-          :class="{ active: index === activeIndex }"
-          :aria-current="index === activeIndex ? 'page' : undefined"
-          :title="t(`nav.${item.name}`)"
+    <div class="flex min-h-0 flex-1">
+      <aside
+        class="flex shrink-0 flex-col gap-1 overflow-hidden px-2 pb-2 pt-2 transition-[width] duration-fluent-gentle ease-fluent-decelerate-max"
+        :class="collapsed ? 'w-14' : 'w-60'"
+      >
+        <button
+          type="button"
+          class="relative flex h-10 w-full shrink-0 items-center justify-center rounded-fluent-md text-neutral-foreground-2 transition-colors duration-fluent-faster ease-fluent-linear hover:bg-subtle-background-hover hover:text-neutral-foreground-1 active:bg-subtle-background-pressed focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-compound-brand-stroke"
+          :title="collapsed ? t('nav.expandSidebar') : t('nav.collapseSidebar')"
+          :aria-label="collapsed ? t('nav.expandSidebar') : t('nav.collapseSidebar')"
+          :aria-expanded="!collapsed"
+          @click="toggleSidebar"
         >
-          <AppIcon :name="iconMap[item.name] ?? 'file'" :size="18" />
-          <span class="nav-label">{{ t(`nav.${item.name}`) }}</span>
-        </router-link>
-      </nav>
-    </aside>
+          <AppIcon name="menu" :size="20" />
+        </button>
 
-    <div class="main">
-      <main class="content">
+        <nav class="flex w-full flex-col gap-1" :aria-label="t('shell.navigation')">
+          <router-link
+            v-for="item in primaryNavItems"
+            :key="item.name"
+            :to="item.route"
+            class="relative flex h-10 w-full shrink-0 items-center gap-3 rounded-fluent-md px-3 text-body-1 font-medium text-neutral-foreground-2 no-underline transition-colors duration-fluent-faster ease-fluent-linear hover:bg-subtle-background-hover hover:text-neutral-foreground-1 active:bg-subtle-background-pressed focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-compound-brand-stroke"
+            :class="[collapsed && 'justify-center px-0', isActive(item.route) && 'bg-subtle-background-selected']"
+            :title="collapsed ? t(`nav.${item.name}`) : undefined"
+            :aria-current="isActive(item.route) ? 'page' : undefined"
+          >
+            <span
+              class="pointer-events-none absolute -left-2 top-1/2 h-4 w-[3px] -translate-y-1/2 rounded-fluent-sm bg-compound-brand-stroke transition-all duration-fluent-gentle ease-fluent-decelerate-max"
+              :class="isActive(item.route) ? 'scale-y-100 opacity-100' : 'scale-y-0 opacity-0'"
+              aria-hidden="true"
+            />
+            <AppIcon
+              :name="iconMap[item.name] ?? 'file'"
+              :size="20"
+              :class="isActive(item.route) ? 'text-brand-foreground-1' : ''"
+            />
+            <span v-if="!collapsed" class="truncate">{{ t(`nav.${item.name}`) }}</span>
+          </router-link>
+        </nav>
+
+        <nav class="mt-auto flex w-full flex-col gap-1 pt-2" :aria-label="t('shell.navigation')">
+          <router-link
+            v-for="item in secondaryNavItems"
+            :key="item.name"
+            :to="item.route"
+            class="relative flex h-10 w-full shrink-0 items-center gap-3 rounded-fluent-md px-3 text-body-1 font-medium text-neutral-foreground-2 no-underline transition-colors duration-fluent-faster ease-fluent-linear hover:bg-subtle-background-hover hover:text-neutral-foreground-1 active:bg-subtle-background-pressed focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-compound-brand-stroke"
+            :class="[collapsed && 'justify-center px-0', isActive(item.route) && 'bg-subtle-background-selected']"
+            :title="collapsed ? t(`nav.${item.name}`) : undefined"
+            :aria-current="isActive(item.route) ? 'page' : undefined"
+          >
+            <span
+              class="pointer-events-none absolute -left-2 top-1/2 h-4 w-[3px] -translate-y-1/2 rounded-fluent-sm bg-compound-brand-stroke transition-all duration-fluent-gentle ease-fluent-decelerate-max"
+              :class="isActive(item.route) ? 'scale-y-100 opacity-100' : 'scale-y-0 opacity-0'"
+              aria-hidden="true"
+            />
+            <AppIcon
+              :name="iconMap[item.name] ?? 'file'"
+              :size="20"
+              :class="isActive(item.route) ? 'text-brand-foreground-1' : ''"
+            />
+            <span v-if="!collapsed" class="truncate">{{ t(`nav.${item.name}`) }}</span>
+          </router-link>
+        </nav>
+      </aside>
+
+      <main
+        class="app-canvas m-2 ml-1 flex min-w-0 flex-1 overflow-y-auto rounded-fluent-2xl bg-neutral-background-2 px-[var(--h-page-padding-x)] py-[var(--h-page-padding-y)]"
+      >
         <router-view v-slot="{ Component }">
           <transition
             name="page"
@@ -106,307 +176,37 @@ async function copyDeviceId(): Promise<void> {
           </transition>
         </router-view>
       </main>
-
-      <footer class="statusbar">
-        <div class="status-group">
-          <span class="version-badge">{{ versionText }}</span>
-          <button
-            class="status-item status-button"
-            type="button"
-            :title="appStore.deviceId || t('shell.deviceId')"
-            :disabled="!appStore.deviceId"
-            @click="copyDeviceId"
-          >
-            <span>{{ t("shell.deviceId") }}</span>
-            <span class="h-mono">{{ deviceShort }}</span>
-          </button>
-        </div>
-        <div class="status-group">
-          <span class="status-transfer" :data-tone="statusTone">
-            <span class="status-dot" aria-hidden="true" />
-            {{ t(`transfer.status.${transferStore.phase}`) }}
-          </span>
-          <span class="status-item">{{ t("shell.inboxCount", { count: inboxStore.items.length }) }}</span>
-        </div>
-      </footer>
     </div>
+
+    <footer
+      class="flex h-8 shrink-0 items-center justify-between gap-4 border-t border-neutral-stroke-2 px-3.5 text-caption-1 text-neutral-foreground-2 select-none"
+    >
+      <div class="flex min-w-0 items-center gap-3.5">
+        <span
+          class="inline-flex h-5 shrink-0 items-center rounded-full border border-neutral-stroke-2 bg-neutral-background-3 px-2 text-caption-1 font-semibold text-neutral-foreground-2"
+        >
+          {{ versionText }}
+        </span>
+        <button
+          type="button"
+          class="inline-flex min-w-0 items-center gap-1.5 text-caption-1 text-neutral-foreground-2 transition-colors duration-fluent-faster ease-fluent-linear hover:text-neutral-foreground-1 disabled:cursor-default"
+          :title="appStore.deviceId || t('shell.deviceId')"
+          :disabled="!appStore.deviceId"
+          @click="copyDeviceId"
+        >
+          <span class="truncate">{{ t("shell.deviceId") }}</span>
+          <span class="font-mono">{{ deviceShort }}</span>
+        </button>
+      </div>
+      <div class="flex shrink-0 items-center gap-3.5">
+        <span class="inline-flex items-center gap-1.5 whitespace-nowrap">
+          <span class="h-1.5 w-1.5 shrink-0 rounded-full" :class="statusDotClass" aria-hidden="true" />
+          {{ t(`transfer.status.${transferStore.phase}`) }}
+        </span>
+        <span class="whitespace-nowrap">
+          {{ t("shell.inboxCount", { count: inboxStore.items.length }) }}
+        </span>
+      </div>
+    </footer>
   </div>
 </template>
-
-<style scoped>
-.shell {
-  display: flex;
-  width: 100%;
-  height: 100%;
-  overflow: hidden;
-  background: var(--h-background);
-}
-
-.sidebar {
-  display: flex;
-  flex-direction: column;
-  width: 236px;
-  flex-shrink: 0;
-  padding: 12px 8px 10px;
-  border-right: 1px solid var(--h-stroke);
-  background: var(--h-layer);
-  transition: width var(--h-motion-med) var(--h-ease-standard);
-}
-
-.brand {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 4px 8px 14px;
-  min-width: 0;
-}
-
-.brand-mark {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 30px;
-  height: 30px;
-  flex-shrink: 0;
-  border-radius: 7px;
-  background: linear-gradient(
-    135deg,
-    var(--h-accent-light),
-    var(--h-accent-dark)
-  );
-  color: var(--h-on-accent);
-}
-
-.brand-text {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  min-width: 0;
-}
-
-.brand-name {
-  font-size: 14px;
-  line-height: 18px;
-  font-weight: 600;
-  color: var(--h-foreground);
-}
-
-.brand-sub {
-  font-size: 11px;
-  line-height: 14px;
-  color: var(--h-ink2);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.nav {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 4px 0;
-}
-
-.nav-indicator {
-  position: absolute;
-  left: 0;
-  top: 0;
-  width: 3px;
-  height: 16px;
-  border-radius: 2px;
-  background: var(--h-accent);
-  transform: translateY(calc(var(--nav-index) * 44px + 16px));
-  transition: transform var(--h-motion-slow) var(--h-ease-standard);
-  pointer-events: none;
-}
-
-.nav-item {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  height: 40px;
-  padding: 0 12px;
-  border-radius: 6px;
-  color: var(--h-foreground);
-  font-size: 13px;
-  font-weight: 500;
-  text-decoration: none;
-  white-space: nowrap;
-  overflow: hidden;
-  transition: background-color var(--h-motion-fast) linear;
-}
-
-.nav-item:hover {
-  background: var(--h-hover);
-}
-
-.nav-item:active {
-  background: var(--h-pressed);
-}
-
-.nav-item:focus-visible {
-  outline: 2px solid var(--h-focus);
-  outline-offset: -2px;
-}
-
-.nav-item.active {
-  background: var(--h-accent-soft);
-  color: var(--h-foreground);
-}
-
-.nav-item.active :deep(.h-icon) {
-  color: var(--h-accent);
-}
-
-.nav-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.main {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-}
-
-.content {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 28px 36px 36px;
-}
-
-.statusbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  height: 32px;
-  flex-shrink: 0;
-  padding: 0 14px;
-  border-top: 1px solid var(--h-stroke);
-  background: var(--h-layer);
-  color: var(--h-ink2);
-  font-size: 12px;
-  line-height: 16px;
-  user-select: none;
-}
-
-.status-group {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  min-width: 0;
-}
-
-.version-badge {
-  display: inline-flex;
-  align-items: center;
-  height: 20px;
-  padding: 0 8px;
-  border: 1px solid var(--h-stroke);
-  border-radius: 999px;
-  background: var(--h-control);
-  color: var(--h-ink2);
-  font-size: 11px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.status-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.status-button {
-  padding: 0;
-  border: none;
-  background: transparent;
-  color: inherit;
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.status-button:hover:not(:disabled) {
-  color: var(--h-foreground);
-}
-
-.status-button:disabled {
-  cursor: default;
-}
-
-.status-transfer {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  white-space: nowrap;
-}
-
-.status-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--h-ink3);
-}
-
-.status-transfer[data-tone="accent"] .status-dot {
-  background: var(--h-accent);
-}
-
-.status-transfer[data-tone="success"] .status-dot {
-  background: var(--h-success);
-}
-
-.status-transfer[data-tone="danger"] .status-dot {
-  background: var(--h-danger);
-}
-
-.status-transfer[data-tone="warning"] .status-dot {
-  background: var(--h-warning);
-}
-
-@media (max-width: 760px) {
-  .sidebar {
-    width: 64px;
-    padding: 10px 6px;
-  }
-
-  .brand {
-    justify-content: center;
-    padding: 4px 0 12px;
-  }
-
-  .brand-text,
-  .nav-label {
-    display: none;
-  }
-
-  .nav-item {
-    justify-content: center;
-    padding: 0;
-  }
-
-  .nav-indicator {
-    transform: translateY(calc(var(--nav-index) * 44px + 16px));
-  }
-
-  .content {
-    padding: 20px 20px 28px;
-  }
-
-  .statusbar {
-    padding: 0 10px;
-  }
-
-  .status-button span:first-child {
-    display: none;
-  }
-}
-</style>

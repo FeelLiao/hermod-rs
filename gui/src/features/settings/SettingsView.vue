@@ -4,20 +4,20 @@ import { useI18n } from "vue-i18n";
 
 import {
   AppButton,
-  AppCard,
   AppDialog,
   AppExpander,
   AppIcon,
+  AppPageHeader,
   AppSegmented,
   AppSelect,
   AppTextField,
   toast,
 } from "@ui";
-import type { IconName } from "@ui";
 import { commands } from "@/bridge/commands";
 import type { NetworkSettings, Settings } from "@/bridge/types";
 import type { AppLocale } from "@/i18n";
 import { applySettingsToStores, setLocale, settingsStore } from "@/stores/settings";
+import SettingsCard from "./SettingsCard.vue";
 
 type LocaleMode = "system" | AppLocale;
 
@@ -36,14 +36,6 @@ let noticeTimer: ReturnType<typeof setTimeout> | null = null;
 
 const resetOpen = ref(false);
 const resetting = ref(false);
-const activeSection = ref("settings-basic");
-
-const sections = computed<{ id: string; label: string; icon: IconName }[]>(() => [
-  { id: "settings-basic", label: t("settings.basic"), icon: "globe" },
-  { id: "settings-trust", label: t("settings.trustTitle"), icon: "shield" },
-  { id: "settings-network", label: t("settings.advanced"), icon: "network" },
-  { id: "settings-reset", label: t("settings.reset"), icon: "reset" },
-]);
 
 function syncDraft(): void {
   const current = settings.value;
@@ -66,14 +58,6 @@ watch(
   },
   { immediate: true },
 );
-
-function gotoSection(id: string): void {
-  activeSection.value = id;
-  const target = document.getElementById(id);
-  if (!target) return;
-  const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
-  target.scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "start" });
-}
 
 async function persistSettings(next: Settings): Promise<boolean> {
   try {
@@ -258,222 +242,168 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="h-page settings-page">
-    <header class="h-page-head">
-      <div>
-        <h1 class="h-title">{{ t("settings.title") }}</h1>
-        <p class="h-page-sub">{{ t("settings.subtitle") }}</p>
+  <section class="h-page">
+    <AppPageHeader
+      :title="t('settings.title')"
+      :description="t('settings.subtitle')"
+      divider
+    />
+
+    <section class="flex flex-col gap-3">
+      <h2 class="f-subtitle-2 m-0 text-neutral-foreground-1">{{ t("settings.basic") }}</h2>
+      <div class="flex flex-col gap-2">
+        <SettingsCard icon="globe" :title="t('settings.language')" :desc="t('settings.languageDesc')">
+          <AppSegmented
+            :model-value="localeMode"
+            :options="localeOptions"
+            :aria-label="t('settings.language')"
+            @update:model-value="onLocaleChange"
+          />
+        </SettingsCard>
       </div>
-    </header>
+    </section>
 
-    <div class="settings-layout">
-      <aside class="settings-rail">
-        <nav class="rail-nav" :aria-label="t('settings.title')">
-          <button
-            v-for="section in sections"
-            :key="section.id"
-            type="button"
-            class="rail-item"
-            :class="{ active: activeSection === section.id }"
-            @click="gotoSection(section.id)"
-          >
-            <span v-if="activeSection === section.id" class="rail-indicator" aria-hidden="true" />
-            <AppIcon :name="section.icon" :size="16" />
-            <span class="rail-label">{{ section.label }}</span>
-          </button>
-        </nav>
-      </aside>
-
-      <div class="settings-content">
-        <section id="settings-basic" class="settings-section">
-          <h2 class="section-title">{{ t("settings.basic") }}</h2>
-          <AppCard :padded="false">
-            <div class="rows">
-              <div class="setting-row">
-                <span class="setting-icon">
-                  <AppIcon name="globe" :size="16" />
-                </span>
-                <div class="setting-text">
-                  <span class="setting-title">{{ t("settings.language") }}</span>
-                  <span class="setting-desc">{{ t("settings.languageDesc") }}</span>
-                </div>
-                <div class="setting-control">
-                  <AppSegmented
-                    :model-value="localeMode"
-                    :options="localeOptions"
-                    :aria-label="t('settings.language')"
-                    @update:model-value="onLocaleChange"
-                  />
-                </div>
-              </div>
-            </div>
-          </AppCard>
-        </section>
-
-        <section id="settings-trust" class="settings-section">
-          <h2 class="section-title">{{ t("settings.trustTitle") }}</h2>
-          <AppCard>
-            <p class="h-caption">{{ t("settings.trustHint") }}</p>
-
-            <div class="trust-fetch">
-              <AppTextField
-                v-model="serverUrl"
-                :label="t('settings.serverUrl')"
-                :disabled="fetching"
-                placeholder="https://signal.example.com"
-                class="trust-server"
-              />
-              <AppButton
-                variant="secondary"
-                :disabled="fetching || serverUrl.trim().length === 0"
-                @click="fetchFingerprint"
-              >
-                <AppIcon name="refresh" :size="14" />
-                {{ fetching ? t("settings.fetching") : t("settings.fetchFingerprint") }}
-              </AppButton>
-            </div>
-
-            <div v-if="fetchedFingerprint" class="fetched-block">
-              <span class="fetched-label">{{ t("settings.fetchedFingerprint") }}</span>
-              <code class="fetched-value h-mono">{{ fetchedFingerprint }}</code>
-            </div>
-
+    <section class="flex flex-col gap-3">
+      <h2 class="f-subtitle-2 m-0 text-neutral-foreground-1">{{ t("settings.trustTitle") }}</h2>
+      <div class="flex flex-col gap-2">
+        <SettingsCard icon="globe" :title="t('settings.serverUrl')" :desc="t('settings.trustHint')">
+          <div class="flex w-[460px] max-w-full min-w-[240px] items-end gap-2 max-[760px]:w-full">
             <AppTextField
-              v-model="manualFingerprint"
-              :label="t('settings.fingerprint')"
-              :disabled="savingTrust"
-              :error="fingerprintError"
-              mono
+              v-model="serverUrl"
+              class="min-w-0 flex-1"
+              :placeholder="'https://signal.example.com'"
+              :aria-label="t('settings.serverUrl')"
+              :disabled="fetching"
             />
+            <AppButton
+              variant="secondary"
+              :disabled="fetching || serverUrl.trim().length === 0"
+              @click="fetchFingerprint"
+            >
+              <AppIcon name="refresh" :size="16" />
+              {{ fetching ? t("settings.fetching") : t("settings.fetchFingerprint") }}
+            </AppButton>
+          </div>
+        </SettingsCard>
 
-            <div class="trust-foot">
-              <span v-if="saveNotice" class="inline-notice inline-notice--success" role="status">
-                <AppIcon name="success" :size="14" />
-                {{ saveNotice }}
-              </span>
-              <AppButton variant="primary" :disabled="!canSaveTrust" @click="saveTrust">
-                <AppIcon name="shield" :size="14" />
-                {{ t("settings.confirmTrust") }}
-              </AppButton>
-            </div>
-          </AppCard>
-        </section>
+        <div
+          v-if="fetchedFingerprint"
+          class="flex flex-col gap-1 rounded-fluent-xl border border-neutral-stroke-2 bg-neutral-background-1 p-4"
+        >
+          <span class="f-caption-1 text-neutral-foreground-2">
+            {{ t("settings.fetchedFingerprint") }}
+          </span>
+          <code class="h-mono break-all text-caption-1 select-all text-neutral-foreground-1">
+            {{ fetchedFingerprint }}
+          </code>
+        </div>
 
-        <section v-if="network" id="settings-network" class="settings-section">
-          <h2 class="section-title">{{ t("settings.advanced") }}</h2>
-          <AppCard :padded="false">
-            <div class="rows">
-              <div class="setting-row">
-                <span class="setting-icon">
-                  <AppIcon name="network" :size="16" />
-                </span>
-                <div class="setting-text">
-                  <span class="setting-title">{{ t("settings.fields.ipFamily") }}</span>
-                  <span class="setting-desc">{{ t("settings.ipFamilyDesc") }}</span>
-                </div>
-                <div class="setting-control">
-                  <AppSelect
-                    :model-value="network.ipFamily"
-                    :options="ipFamilyOptions"
-                    :aria-label="t('settings.fields.ipFamily')"
-                    @update:model-value="
-                      (value: string) => saveNetwork({ ipFamily: value as NetworkSettings['ipFamily'] })
-                    "
-                  />
-                </div>
-              </div>
+        <SettingsCard icon="shield" :title="t('settings.fingerprint')">
+          <AppTextField
+            v-model="manualFingerprint"
+            class="w-[460px] max-w-full min-w-[240px]"
+            :aria-label="t('settings.fingerprint')"
+            :disabled="savingTrust"
+            :error="fingerprintError"
+            mono
+          />
+        </SettingsCard>
 
-              <div class="setting-row">
-                <span class="setting-icon">
-                  <AppIcon name="transfer" :size="16" />
-                </span>
-                <div class="setting-text">
-                  <span class="setting-title">{{ t("settings.fields.congestion") }}</span>
-                  <span class="setting-desc">{{ t("settings.congestionDesc") }}</span>
-                </div>
-                <div class="setting-control">
-                  <AppSelect
-                    :model-value="network.congestion"
-                    :options="congestionOptions"
-                    :aria-label="t('settings.fields.congestion')"
-                    @update:model-value="(value: string) => saveNetwork({ congestion: value })"
-                  />
-                </div>
-              </div>
-
-              <div class="setting-row">
-                <span class="setting-icon">
-                  <AppIcon name="globe" :size="16" />
-                </span>
-                <div class="setting-text">
-                  <span class="setting-title">{{ t("settings.fields.profile") }}</span>
-                  <span class="setting-desc">{{ t("settings.profileDesc") }}</span>
-                </div>
-                <div class="setting-control">
-                  <AppSelect
-                    :model-value="network.profile"
-                    :options="profileOptions"
-                    :aria-label="t('settings.fields.profile')"
-                    @update:model-value="(value: string) => saveNetwork({ profile: value })"
-                  />
-                </div>
-              </div>
-
-              <div class="setting-row">
-                <span class="setting-icon">
-                  <AppIcon name="devices" :size="16" />
-                </span>
-                <div class="setting-text">
-                  <span class="setting-title">{{ t("settings.fields.streams") }}</span>
-                  <span class="setting-desc">{{ t("settings.streamsDesc") }}</span>
-                </div>
-                <div class="setting-control">
-                  <AppSelect
-                    :model-value="network.streams"
-                    :options="streamOptions"
-                    :aria-label="t('settings.fields.streams')"
-                    @update:model-value="(value: string) => saveNetwork({ streams: value })"
-                  />
-                </div>
-              </div>
-            </div>
-
-            <div class="tuning-wrap">
-              <AppExpander :title="t('settings.tuningTitle')" :subtitle="t('settings.tuningSubtitle')">
-                <div class="tuning-grid">
-                  <template v-for="row in tuningRows" :key="row.label">
-                    <span class="tuning-label">{{ row.label }}</span>
-                    <span class="tuning-value h-mono tnum">{{ row.value }}</span>
-                  </template>
-                </div>
-              </AppExpander>
-            </div>
-          </AppCard>
-        </section>
-
-        <section id="settings-reset" class="settings-section">
-          <h2 class="section-title">{{ t("settings.reset") }}</h2>
-          <AppCard :padded="false">
-            <div class="rows">
-              <div class="setting-row">
-                <span class="setting-icon">
-                  <AppIcon name="reset" :size="16" />
-                </span>
-                <div class="setting-text">
-                  <span class="setting-title">{{ t("settings.reset") }}</span>
-                  <span class="setting-desc">{{ t("settings.resetHint") }}</span>
-                </div>
-                <div class="setting-control">
-                  <AppButton variant="outline" @click="requestReset">
-                    {{ t("settings.reset") }}
-                  </AppButton>
-                </div>
-              </div>
-            </div>
-          </AppCard>
-        </section>
+        <div class="flex flex-wrap items-center justify-end gap-3">
+          <span
+            v-if="saveNotice"
+            class="mr-auto inline-flex items-center gap-1.5 text-caption-1 text-success"
+            role="status"
+          >
+            <AppIcon name="success" :size="16" />
+            {{ saveNotice }}
+          </span>
+          <AppButton variant="primary" :disabled="!canSaveTrust" @click="saveTrust">
+            <AppIcon name="shield" :size="16" />
+            {{ t("settings.confirmTrust") }}
+          </AppButton>
+        </div>
       </div>
-    </div>
+    </section>
+
+    <section v-if="network" class="flex flex-col gap-3">
+      <h2 class="f-subtitle-2 m-0 text-neutral-foreground-1">{{ t("settings.advanced") }}</h2>
+      <div class="flex flex-col gap-2">
+        <SettingsCard
+          icon="network"
+          :title="t('settings.fields.ipFamily')"
+          :desc="t('settings.ipFamilyDesc')"
+        >
+          <AppSelect
+            :model-value="network.ipFamily"
+            :options="ipFamilyOptions"
+            :aria-label="t('settings.fields.ipFamily')"
+            @update:model-value="
+              (value: string) => saveNetwork({ ipFamily: value as NetworkSettings['ipFamily'] })
+            "
+          />
+        </SettingsCard>
+
+        <SettingsCard
+          icon="transfer"
+          :title="t('settings.fields.congestion')"
+          :desc="t('settings.congestionDesc')"
+        >
+          <AppSelect
+            :model-value="network.congestion"
+            :options="congestionOptions"
+            :aria-label="t('settings.fields.congestion')"
+            @update:model-value="(value: string) => saveNetwork({ congestion: value })"
+          />
+        </SettingsCard>
+
+        <SettingsCard
+          icon="globe"
+          :title="t('settings.fields.profile')"
+          :desc="t('settings.profileDesc')"
+        >
+          <AppSelect
+            :model-value="network.profile"
+            :options="profileOptions"
+            :aria-label="t('settings.fields.profile')"
+            @update:model-value="(value: string) => saveNetwork({ profile: value })"
+          />
+        </SettingsCard>
+
+        <SettingsCard
+          icon="devices"
+          :title="t('settings.fields.streams')"
+          :desc="t('settings.streamsDesc')"
+        >
+          <AppSelect
+            :model-value="network.streams"
+            :options="streamOptions"
+            :aria-label="t('settings.fields.streams')"
+            @update:model-value="(value: string) => saveNetwork({ streams: value })"
+          />
+        </SettingsCard>
+
+        <div class="rounded-fluent-xl border border-neutral-stroke-2 bg-neutral-background-1 p-4">
+          <AppExpander :title="t('settings.tuningTitle')" :subtitle="t('settings.tuningSubtitle')">
+            <div class="grid grid-cols-[minmax(120px,max-content)_minmax(0,1fr)] gap-x-4 gap-y-2">
+              <template v-for="row in tuningRows" :key="row.label">
+                <span class="f-caption-1 text-neutral-foreground-2">{{ row.label }}</span>
+                <span class="h-mono text-caption-1 tabular-nums text-neutral-foreground-1">
+                  {{ row.value }}
+                </span>
+              </template>
+            </div>
+          </AppExpander>
+        </div>
+      </div>
+    </section>
+
+    <section class="flex flex-col gap-3">
+      <h2 class="f-subtitle-2 m-0 text-neutral-foreground-1">{{ t("settings.reset") }}</h2>
+      <SettingsCard icon="reset" :title="t('settings.reset')" :desc="t('settings.resetHint')">
+        <AppButton variant="outline" @click="requestReset">{{ t("settings.reset") }}</AppButton>
+      </SettingsCard>
+    </section>
 
     <AppDialog
       :open="resetOpen"
@@ -486,259 +416,7 @@ onBeforeUnmount(() => {
       @confirm="confirmReset"
       @cancel="cancelReset"
     >
-      <p class="dialog-hint">{{ t("settings.resetConfirmHint") }}</p>
+      <p class="f-body-1 m-0 text-neutral-foreground-2">{{ t("settings.resetConfirmHint") }}</p>
     </AppDialog>
   </section>
 </template>
-
-<style scoped>
-.settings-page {
-  max-width: 1000px;
-}
-
-.settings-layout {
-  display: grid;
-  grid-template-columns: 190px minmax(0, 1fr);
-  gap: 24px;
-  align-items: start;
-}
-
-.settings-rail {
-  position: sticky;
-  top: 0;
-  align-self: start;
-}
-
-.rail-nav {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.rail-item {
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  height: 36px;
-  padding: 0 10px 0 14px;
-  border: none;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--h-foreground);
-  font-size: 13px;
-  font-weight: 500;
-  text-align: left;
-  cursor: pointer;
-  transition: background-color var(--h-motion-fast) linear;
-}
-
-.rail-item:hover {
-  background: var(--h-hover);
-}
-
-.rail-item.active {
-  background: var(--h-accent-soft);
-}
-
-.rail-item.active :deep(.h-icon) {
-  color: var(--h-accent);
-}
-
-.rail-item:focus-visible {
-  outline: 2px solid var(--h-focus);
-  outline-offset: -2px;
-}
-
-.rail-indicator {
-  position: absolute;
-  left: 0;
-  top: 50%;
-  width: 3px;
-  height: 16px;
-  border-radius: 2px;
-  background: var(--h-accent);
-  transform: translateY(-50%);
-}
-
-.rail-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.settings-content {
-  display: flex;
-  flex-direction: column;
-  gap: 24px;
-  min-width: 0;
-}
-
-.settings-section {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  scroll-margin-top: 4px;
-}
-
-.section-title {
-  margin: 0;
-  font-size: 16px;
-  line-height: 22px;
-  font-weight: 600;
-  color: var(--h-foreground);
-}
-
-.rows {
-  display: flex;
-  flex-direction: column;
-}
-
-.setting-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 12px;
-  padding: 12px 16px;
-}
-
-.setting-row + .setting-row {
-  border-top: 1px solid var(--h-stroke);
-}
-
-.setting-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  flex-shrink: 0;
-  border-radius: 6px;
-  background: var(--h-control);
-  color: var(--h-ink2);
-}
-
-.setting-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  flex: 1;
-  min-width: 140px;
-}
-
-.setting-title {
-  font-size: 13px;
-  line-height: 18px;
-  font-weight: 600;
-}
-
-.setting-desc {
-  font-size: 12px;
-  line-height: 16px;
-  color: var(--h-ink2);
-}
-
-.setting-control {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-}
-
-.trust-fetch {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  gap: 10px;
-}
-
-.trust-server {
-  flex: 1;
-  min-width: 220px;
-}
-
-.fetched-block {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 10px 12px;
-  border-radius: 6px;
-  border: 1px solid var(--h-stroke);
-  background: var(--h-control);
-}
-
-.fetched-label {
-  font-size: 12px;
-  line-height: 16px;
-  color: var(--h-ink2);
-}
-
-.fetched-value {
-  font-size: 12px;
-  line-height: 17px;
-  color: var(--h-foreground);
-  word-break: break-all;
-  user-select: all;
-}
-
-.trust-foot {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 12px;
-}
-
-.inline-notice {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin-right: auto;
-  font-size: 12px;
-  line-height: 16px;
-}
-
-.inline-notice--success {
-  color: var(--h-success);
-}
-
-.tuning-wrap {
-  padding: 4px 16px 14px;
-  border-top: 1px solid var(--h-stroke);
-}
-
-.tuning-grid {
-  display: grid;
-  grid-template-columns: minmax(120px, max-content) minmax(0, 1fr);
-  gap: 6px 16px;
-}
-
-.tuning-label {
-  font-size: 12px;
-  line-height: 17px;
-  color: var(--h-ink2);
-}
-
-.tuning-value {
-  font-size: 12px;
-  line-height: 17px;
-  color: var(--h-foreground);
-}
-
-.dialog-hint {
-  margin: 0;
-  font-size: 13px;
-  line-height: 19px;
-  color: var(--h-ink2);
-}
-
-@media (max-width: 900px) {
-  .settings-layout {
-    grid-template-columns: 1fr;
-  }
-
-  .settings-rail {
-    display: none;
-  }
-}
-</style>

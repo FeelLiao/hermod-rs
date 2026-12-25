@@ -17,26 +17,26 @@ withDefaults(
 .badge {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--spacingHorizontalXS);
   height: 20px;
-  padding: 0 8px;
-  border-radius: 999px;
+  padding: 0 var(--spacingHorizontalS);
+  border-radius: var(--borderRadiusCircular);
   border: 1px solid transparent;
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1;
+  font-size: var(--fontSizeBase200);
+  line-height: var(--lineHeightBase200);
+  font-weight: var(--fontWeightSemibold);
   white-space: nowrap;
 }
 
 .badge--neutral {
-  background: var(--h-control);
-  border-color: var(--h-stroke);
-  color: var(--h-ink2);
+  background: var(--colorNeutralBackground3);
+  border-color: var(--colorNeutralStroke2);
+  color: var(--colorNeutralForeground2);
 }
 
 .badge--accent {
-  background: var(--h-accent-soft);
-  color: var(--h-accent);
+  background: var(--colorBrandBackground2);
+  color: var(--colorBrandForeground1);
 }
 
 .badge--success {

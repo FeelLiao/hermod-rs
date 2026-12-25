@@ -1,6 +1,10 @@
 /* Windows 平台适配：统一语义 token 由 styles/tokens.css 定义，
  * 系统颜色由 platform/colors.ts 运行时覆盖（含 VFluent3 的 --fv-primary-* 桥接）。
  * 这里只保留 Windows 端少量平台级基础样式。 */
+:root:root {
+  /* 自绘标题栏高度：Toast 位置与对话框遮罩让位给窗口按钮 */
+  --h-titlebar-height: 48px;
+}
 html[data-mode="light"] {
   color-scheme: light;
 }

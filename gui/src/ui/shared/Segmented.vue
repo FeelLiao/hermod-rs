@@ -53,9 +53,9 @@ const count = computed(() => Math.max(1, props.options.length));
   display: inline-grid;
   grid-template-columns: repeat(var(--seg-count), minmax(0, 1fr));
   padding: 2px;
-  border-radius: 6px;
-  border: 1px solid var(--h-stroke);
-  background: var(--h-control);
+  border-radius: var(--borderRadiusLarge);
+  border: 1px solid var(--colorNeutralStroke2);
+  background: var(--colorNeutralBackground3);
 }
 
 .segmented-pill {
@@ -64,46 +64,48 @@ const count = computed(() => Math.max(1, props.options.length));
   left: 2px;
   width: calc((100% - 4px) / var(--seg-count));
   height: calc(100% - 4px);
-  border-radius: 4px;
-  border: 1px solid var(--h-stroke);
-  background: var(--h-control-checked);
-  box-shadow: 0 1px 2px color-mix(in srgb, var(--h-foreground) 12%, transparent);
+  border-radius: var(--borderRadiusMedium);
+  border: 1px solid var(--colorNeutralStroke1);
+  background: var(--colorNeutralBackground1);
+  box-shadow: var(--shadow2);
   transform: translateX(calc(var(--seg-index) * 100%));
-  transition: transform var(--h-motion-slow) var(--h-ease-standard);
+  transition: transform var(--durationGentle) var(--curveDecelerateMax);
 }
 
 .segmented-item {
   position: relative;
   z-index: 1;
   height: 28px;
-  padding: 0 12px;
+  padding: 0 var(--spacingHorizontalM);
   border: none;
-  border-radius: 4px;
+  border-radius: var(--borderRadiusMedium);
   background: transparent;
-  color: var(--h-ink2);
-  font-size: 12px;
-  font-weight: 500;
+  color: var(--colorNeutralForeground2);
+  font-family: var(--fontFamilyBase);
+  font-size: var(--fontSizeBase300);
+  line-height: var(--lineHeightBase300);
+  font-weight: var(--fontWeightMedium);
   white-space: nowrap;
   cursor: pointer;
-  transition: color var(--h-motion-med) linear;
+  transition: color var(--durationFast) var(--curveLinear);
 }
 
 .segmented-item:hover:not(:disabled) {
-  color: var(--h-foreground);
+  color: var(--colorNeutralForeground1);
 }
 
 .segmented-item.active {
-  color: var(--h-foreground);
-  font-weight: 600;
+  color: var(--colorNeutralForeground1);
+  font-weight: var(--fontWeightSemibold);
 }
 
 .segmented-item:disabled {
-  opacity: 0.5;
+  color: var(--colorNeutralForegroundDisabled);
   cursor: default;
 }
 
 .segmented-item:focus-visible {
-  outline: 2px solid var(--h-focus);
+  outline: var(--strokeWidthThick) solid var(--colorCompoundBrandStroke);
   outline-offset: 1px;
 }
 </style>

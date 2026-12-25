@@ -371,3 +371,15 @@ pub fn clear_logs(app: AppHandle) {
 pub fn refresh_system_colors(app: AppHandle) -> Result<(), String> {
     crate::platform::refresh_and_emit(&app)
 }
+
+// ---------- 窗口外观 ----------
+
+/// 当前窗口的实际背景模式：Windows 11 22H2+ 为 "mica"，其余为 "solid"。
+#[tauri::command]
+pub fn window_backdrop() -> &'static str {
+    #[cfg(windows)]
+    if crate::platform::windows::supports_mica() {
+        return "mica";
+    }
+    "solid"
+}

@@ -5,7 +5,7 @@ import { icons, type IconName } from "./icons";
 
 const props = withDefaults(
   defineProps<{ name: IconName; size?: number; strokeWidth?: number }>(),
-  { size: 16, strokeWidth: 1.6 },
+  { size: 16, strokeWidth: 1.5 },
 );
 
 // 图标定义均为本仓库内静态字符串，不含外部输入。

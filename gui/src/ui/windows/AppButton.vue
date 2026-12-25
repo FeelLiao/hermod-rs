@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** Fluent 按钮：variant 真实映射到系统语义 token（primary/secondary/outline/text/danger）。 */
+/** Fluent 2 按钮：primary / secondary / outline / text(subtle) / danger；medium 32px。 */
 withDefaults(
   defineProps<{
     variant?: "primary" | "secondary" | "outline" | "text" | "danger";
@@ -29,87 +29,88 @@ const emit = defineEmits<{ click: [event: MouseEvent] }>();
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: var(--spacingHorizontalS);
   height: 32px;
-  padding: 0 14px;
-  border-radius: var(--h-radius-sm);
+  padding: 0 var(--spacingHorizontalM);
+  border-radius: var(--borderRadiusMedium);
   border: 1px solid transparent;
-  font-size: 13px;
-  font-weight: 500;
-  line-height: 1;
+  font-family: var(--fontFamilyBase);
+  font-size: var(--fontSizeBase300);
+  line-height: var(--lineHeightBase300);
+  font-weight: var(--fontWeightMedium);
   white-space: nowrap;
   cursor: pointer;
   user-select: none;
   transition:
-    background-color var(--h-motion-fast) linear,
-    border-color var(--h-motion-fast) linear,
-    color var(--h-motion-fast) linear;
+    background-color var(--durationFast) var(--curveLinear),
+    border-color var(--durationFast) var(--curveLinear),
+    color var(--durationFast) var(--curveLinear);
 }
 
 .btn:focus-visible {
-  outline: 2px solid var(--h-focus);
+  outline: var(--strokeWidthThick) solid var(--colorCompoundBrandStroke);
   outline-offset: 2px;
 }
 
 .btn:disabled {
-  opacity: 0.45;
   cursor: default;
   pointer-events: none;
 }
 
 .btn--primary {
-  background: var(--h-accent);
-  color: var(--h-on-accent);
+  background: var(--colorBrandBackground);
+  color: var(--colorNeutralForegroundOnBrand);
 }
 
 .btn--primary:hover:not(:disabled) {
-  background: var(--h-accent-light);
+  background: var(--colorBrandBackgroundHover);
 }
 
 .btn--primary:active:not(:disabled) {
-  background: var(--h-accent-dark);
+  background: var(--colorBrandBackgroundPressed);
 }
 
 .btn--secondary {
-  background: var(--h-control);
-  border-color: var(--h-stroke-strong);
-  color: var(--h-foreground);
+  background: var(--colorNeutralBackground1);
+  border-color: var(--colorNeutralStroke1);
+  color: var(--colorNeutralForeground1);
 }
 
 .btn--secondary:hover:not(:disabled) {
-  background: var(--h-control-hover);
+  background: var(--colorNeutralBackground1Hover);
+  border-color: var(--colorNeutralStroke1Hover);
 }
 
 .btn--secondary:active:not(:disabled) {
-  background: var(--h-pressed);
+  background: var(--colorNeutralBackground1Pressed);
 }
 
 .btn--outline {
   background: transparent;
-  border-color: var(--h-stroke-strong);
-  color: var(--h-foreground);
+  border-color: var(--colorNeutralStroke1);
+  color: var(--colorNeutralForeground1);
 }
 
 .btn--outline:hover:not(:disabled) {
-  background: var(--h-hover);
+  background: var(--colorSubtleBackgroundHover);
 }
 
 .btn--outline:active:not(:disabled) {
-  background: var(--h-pressed);
+  background: var(--colorSubtleBackgroundPressed);
 }
 
 .btn--text {
-  padding: 0 10px;
+  padding: 0 var(--spacingHorizontalS);
   background: transparent;
-  color: var(--h-foreground);
+  color: var(--colorNeutralForeground1);
 }
 
 .btn--text:hover:not(:disabled) {
-  background: var(--h-hover);
+  background: var(--colorSubtleBackgroundHover);
 }
 
 .btn--text:active:not(:disabled) {
-  background: var(--h-pressed);
+  background: var(--colorSubtleBackgroundPressed);
 }
 
 .btn--danger {
@@ -118,10 +119,26 @@ const emit = defineEmits<{ click: [event: MouseEvent] }>();
 }
 
 .btn--danger:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--h-danger) 88%, #000000);
+  background: var(--h-danger-hover);
 }
 
 .btn--danger:active:not(:disabled) {
-  background: color-mix(in srgb, var(--h-danger) 78%, #000000);
+  background: var(--h-danger-pressed);
+}
+
+/* 禁用：Fluent 中性禁用底/前景/描边，不用整体透明度 */
+.btn--primary:disabled,
+.btn--secondary:disabled,
+.btn--danger:disabled {
+  background: var(--colorNeutralBackgroundDisabled);
+  border-color: var(--colorNeutralStrokeDisabled);
+  color: var(--colorNeutralForegroundDisabled);
+}
+
+.btn--outline:disabled,
+.btn--text:disabled {
+  background: transparent;
+  border-color: var(--colorNeutralStrokeDisabled);
+  color: var(--colorNeutralForegroundDisabled);
 }
 </style>

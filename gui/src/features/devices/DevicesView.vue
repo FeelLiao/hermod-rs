@@ -8,6 +8,7 @@ import {
   AppDialog,
   AppEmptyState,
   AppIcon,
+  AppPageHeader,
   AppTextField,
   toast,
 } from "@ui";
@@ -83,35 +84,55 @@ async function confirmRemove(): Promise<void> {
 
 <template>
   <section class="h-page">
-    <header class="h-page-head">
-      <div>
-        <h1 class="h-title">{{ t("devices.title") }}</h1>
-      </div>
-      <AppBadge v-if="devicesStore.devices.length > 0" tone="neutral">
-        {{ t("devices.count", { count: devicesStore.devices.length }) }}
-      </AppBadge>
-    </header>
+    <AppPageHeader :title="t('devices.title')" divider />
 
-    <AppCard v-if="devicesStore.devices.length > 0" :padded="false" class="list-card">
-      <TransitionGroup name="list" tag="ul" class="device-list">
-        <li v-for="device in devicesStore.devices" :key="device.id" class="device-row">
-          <span class="avatar" aria-hidden="true">{{ initials(device.name) }}</span>
+    <AppCard v-if="devicesStore.devices.length > 0">
+      <template #header>
+        <span class="h-card-heading">
+          <AppIcon name="devices" :size="20" class="h-card-heading-icon" />
+          <span class="f-subtitle-2">{{ t("devices.title") }}</span>
+        </span>
+      </template>
+      <template #actions>
+        <AppBadge tone="neutral">
+          {{ t("devices.count", { count: devicesStore.devices.length }) }}
+        </AppBadge>
+      </template>
 
-          <div class="device-main">
-            <div class="device-head">
-              <span class="device-name" :title="device.name">{{ device.name }}</span>
+      <TransitionGroup name="list" tag="ul" class="-mx-4 -mb-4 flex list-none flex-col p-0">
+        <li
+          v-for="device in devicesStore.devices"
+          :key="device.id"
+          class="flex flex-wrap items-center gap-3 border-b border-neutral-stroke-2 px-4 py-3 transition-colors duration-fluent-fast ease-fluent-linear last:border-b-0 hover:bg-subtle-background-hover"
+        >
+          <span
+            class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-brand-background-2 text-caption-1 font-semibold tracking-[0.02em] text-brand-foreground-1"
+            aria-hidden="true"
+          >
+            {{ initials(device.name) }}
+          </span>
+
+          <div class="flex min-w-[140px] flex-1 flex-col gap-0.5">
+            <div class="flex min-w-0 items-center gap-2">
+              <span class="f-body-1-strong truncate" :title="device.name">
+                {{ device.name }}
+              </span>
               <AppBadge :tone="device.state === 'active' ? 'success' : 'warning'">
                 {{ device.state === "active" ? t("devices.stateActive") : t("devices.statePending") }}
               </AppBadge>
             </div>
-            <span class="device-id h-mono" :title="device.id">
+            <span class="h-mono text-caption-1 truncate text-neutral-foreground-2" :title="device.id">
               {{ t("devices.deviceId") }}: {{ device.id }}
             </span>
           </div>
 
-          <div v-if="renamingId === device.id" class="rename-form">
+          <div
+            v-if="renamingId === device.id"
+            class="flex max-w-[340px] flex-[1_1_240px] items-end gap-1"
+          >
             <AppTextField
               v-model="renameValue"
+              class="min-w-0 flex-1"
               :label="t('devices.nameLabel')"
               :disabled="renaming"
               autofocus
@@ -140,7 +161,7 @@ async function confirmRemove(): Promise<void> {
             </button>
           </div>
 
-          <div v-else class="device-actions">
+          <div v-else class="flex shrink-0 items-center gap-1">
             <button
               type="button"
               class="h-icon-btn"
@@ -177,137 +198,9 @@ async function confirmRemove(): Promise<void> {
       @confirm="confirmRemove"
       @cancel="cancelRemove"
     >
-      <p class="dialog-hint">
+      <p class="f-body-1 m-0 text-neutral-foreground-2">
         {{ t("devices.removeConfirmHint", { name: pendingRemove?.name ?? "" }) }}
       </p>
     </AppDialog>
   </section>
 </template>
-
-<style scoped>
-.list-card {
-  overflow: hidden;
-}
-
-.device-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-}
-
-.device-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 12px;
-  padding: 12px 14px;
-  border-bottom: 1px solid var(--h-stroke);
-  transition: background-color var(--h-motion-fast) linear;
-}
-
-.device-row:last-child {
-  border-bottom: none;
-}
-
-.device-row:hover {
-  background: var(--h-hover);
-}
-
-.avatar {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 36px;
-  height: 36px;
-  flex-shrink: 0;
-  border-radius: 50%;
-  background: var(--h-accent-soft);
-  color: var(--h-accent);
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-}
-
-.device-main {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  flex: 1;
-  min-width: 140px;
-}
-
-.device-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.device-name {
-  font-size: 13px;
-  font-weight: 500;
-  line-height: 18px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.device-id {
-  font-size: 11px;
-  line-height: 16px;
-  color: var(--h-ink2);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.device-actions {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
-}
-
-.rename-form {
-  display: flex;
-  align-items: flex-end;
-  gap: 4px;
-  flex: 1 1 240px;
-  max-width: 340px;
-}
-
-.rename-form > :first-child {
-  flex: 1;
-  min-width: 0;
-}
-
-.dialog-hint {
-  margin: 0;
-  font-size: 13px;
-  line-height: 19px;
-  color: var(--h-ink2);
-}
-
-.list-enter-active,
-.list-leave-active {
-  transition:
-    opacity var(--h-motion-med) linear,
-    transform var(--h-motion-med) var(--h-ease-standard);
-}
-
-.list-enter-from {
-  opacity: 0;
-  transform: translateY(-4px);
-}
-
-.list-leave-to {
-  opacity: 0;
-  transform: translateX(8px);
-}
-
-.list-move {
-  transition: transform var(--h-motion-med) var(--h-ease-standard);
-}
-</style>

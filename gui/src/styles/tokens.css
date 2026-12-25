@@ -1,53 +1,176 @@
 /*
- * 统一语义 token（无系统值时的回退）。
- * Rust 侧通过 `system-colors-changed` 推送系统色后，由 platform/colors.ts
- * 在运行时覆盖为系统真实值及其派生角色；这里只提供启动首帧回退。
- * 不硬编码品牌色：回退值取自 Fluent/WinUI 公开色板，并与 GUI_UI_OPTIMIZATION.md 对齐。
+ * Hermod GUI 设计令牌 —— 三层结构（见 GUI_UI_FLUENT2_PLAN.md §2）：
+ *   1. --h-*      系统色派生层（platform/derive.ts 运行时覆盖；此处为回退）
+ *   2. --color*   Fluent 2 语义别名层（名字取自 @fluentui/tokens）
+ *   3. 标度层      字号/行高/间距/圆角/描边/时长/曲线/阴影（Fluent 2 真值）
+ * 组件只消费第 2/3 层；只有本文件与 platform/derive.ts 允许出现色值字面量。
  */
 :root {
   color-scheme: light dark;
 
-  /* 系统直接提供的角色（回退） */
+  /* ── 1. 系统色回退（无系统值时；值对齐 Fluent 2 中性色板） ────────── */
   --h-accent: light-dark(#0067c0, #4cc2ff);
   --h-accent-light: light-dark(#1975c5, #6cc9ff);
   --h-accent-dark: light-dark(#005ba4, #3db4f2);
-  --h-background: light-dark(#f3f3f3, #202020);
-  --h-foreground: light-dark(#1b1c22, #f1f2f6);
-  --h-surface: light-dark(#fbfbfb, #2b2b2b);
-  --h-surface-alt: light-dark(#f3f3f3, #202020);
   --h-on-accent: light-dark(#ffffff, #00213b);
-  --h-outline: light-dark(rgba(0, 0, 0, 0.14), rgba(255, 255, 255, 0.12));
-  --h-hover: light-dark(rgba(0, 0, 0, 0.04), rgba(255, 255, 255, 0.045));
-  --h-pressed: light-dark(rgba(0, 0, 0, 0.07), rgba(255, 255, 255, 0.03));
-  --h-disabled: light-dark(rgba(0, 0, 0, 0.36), rgba(255, 255, 255, 0.36));
+  --h-background: light-dark(#f3f3f3, #202020);
+  --h-foreground: light-dark(#242424, #ffffff);
+  --h-surface: light-dark(#ffffff, #292929);
+  --h-surface-alt: light-dark(#fafafa, #1f1f1f);
+  --h-bg3: light-dark(#f5f5f5, #141414);
+  --h-bg4: light-dark(#f0f0f0, #0a0a0a);
 
-  /* 派生语义角色（回退） */
-  --h-ink2: light-dark(#5b5f6d, #a9adbb);
-  --h-ink3: light-dark(#8e92a0, #8b90a0);
+  /* 中性文字 */
+  --h-ink2: light-dark(#424242, #d6d6d6);
+  --h-ink3: light-dark(#616161, #adadad);
+  --h-ink4: light-dark(#707070, #999999);
+
+  /* 描边与状态表面 */
+  --h-outline: light-dark(#d1d1d1, #666666);
+  --h-stroke: light-dark(#e0e0e0, #525252);
+  --h-stroke-strong: light-dark(#d1d1d1, #666666);
+  --h-stroke-hover: light-dark(#c7c7c7, #757575);
+  --h-stroke-accessible: light-dark(#616161, #adadad);
+  --h-hover: light-dark(#f5f5f5, #3d3d3d);
+  --h-pressed: light-dark(#e0e0e0, #2e2e2e);
+  --h-selected: light-dark(#ebebeb, #333333);
+
+  /* 禁用 */
+  --h-disabled: light-dark(#bdbdbd, #5c5c5c);
+  --h-disabled-fg: light-dark(#bdbdbd, #5c5c5c);
+  --h-disabled-bg: light-dark(#f0f0f0, #141414);
+  --h-disabled-stroke: light-dark(#e0e0e0, #424242);
+
+  /* Windows 半透明表面（系统 Mica/实色底上叠加；对齐 Argus 材质层） */
   --h-layer: light-dark(rgba(255, 255, 255, 0.5), rgba(255, 255, 255, 0.035));
   --h-layer-strong: light-dark(rgba(255, 255, 255, 0.78), rgba(255, 255, 255, 0.06));
   --h-control: light-dark(rgba(255, 255, 255, 0.72), rgba(255, 255, 255, 0.06));
   --h-control-hover: light-dark(rgba(250, 250, 250, 0.55), rgba(255, 255, 255, 0.085));
   --h-control-checked: light-dark(#ffffff, rgba(255, 255, 255, 0.12));
   --h-flyout: light-dark(rgba(250, 250, 252, 0.92), rgba(40, 41, 48, 0.92));
-  --h-scrim: light-dark(rgba(0, 0, 0, 0.28), rgba(0, 0, 0, 0.45));
-  --h-stroke: light-dark(rgba(0, 0, 0, 0.075), rgba(255, 255, 255, 0.07));
-  --h-stroke-strong: light-dark(rgba(0, 0, 0, 0.14), rgba(255, 255, 255, 0.12));
-  --h-danger: light-dark(#c42b1c, #ff6a5c);
+  --h-scrim: light-dark(rgba(0, 0, 0, 0.4), rgba(0, 0, 0, 0.5));
+
+  /* 语义状态色（Fluent 全局调色板：red / green / darkOrange / blue） */
+  --h-danger: light-dark(#d13438, #ff6a5c);
+  --h-danger-hover: light-dark(#bc2f32, #ff8075);
+  --h-danger-pressed: light-dark(#9f282b, #e2564b);
   --h-on-danger: light-dark(#ffffff, #2a0400);
-  --h-danger-soft: light-dark(rgba(196, 43, 28, 0.1), rgba(255, 106, 92, 0.14));
-  --h-success: light-dark(#0f7b0f, #6ccb5f);
-  --h-success-soft: light-dark(rgba(15, 123, 15, 0.1), rgba(108, 203, 95, 0.14));
+  --h-danger-soft: light-dark(rgba(209, 52, 56, 0.1), rgba(255, 106, 92, 0.14));
+  --h-success: light-dark(#107c10, #6ccb5f);
+  --h-success-soft: light-dark(rgba(16, 124, 16, 0.1), rgba(108, 203, 95, 0.14));
   --h-warning: light-dark(#9d5d00, #fce100);
   --h-warning-soft: light-dark(rgba(157, 93, 0, 0.1), rgba(252, 225, 0, 0.14));
   --h-info: light-dark(#005fb8, #60cdff);
   --h-info-soft: light-dark(rgba(0, 95, 184, 0.1), rgba(96, 205, 255, 0.14));
   --h-accent-soft: light-dark(rgba(0, 103, 192, 0.12), rgba(76, 194, 255, 0.16));
+
   --h-scroll-thumb: light-dark(rgba(0, 0, 0, 0.22), rgba(255, 255, 255, 0.2));
   --h-scroll-thumb-hover: light-dark(rgba(0, 0, 0, 0.38), rgba(255, 255, 255, 0.34));
   --h-focus: var(--h-accent);
 
-  /* 字体、圆角与动效 */
+  /* Windows 平台标题栏常量（非 Fluent token；见方案 §5.2） */
+  --h-titlebar-height: 0px;
+  --h-titlebar-close: #c42b1c;
+
+  /* ── 2. Fluent 2 非色彩标度（@fluentui/tokens 真值） ─────────────── */
+  --fontFamilyBase: var(--h-font-sans);
+  --fontFamilyMonospace: var(--h-font-mono);
+
+  --fontSizeBase100: 10px;
+  --fontSizeBase200: 12px;
+  --fontSizeBase300: 14px;
+  --fontSizeBase400: 16px;
+  --fontSizeBase500: 20px;
+  --fontSizeBase600: 24px;
+  --fontSizeHero700: 28px;
+  --fontSizeHero800: 32px;
+  --fontSizeHero900: 40px;
+  --fontSizeHero1000: 68px;
+
+  --lineHeightBase100: 14px;
+  --lineHeightBase200: 16px;
+  --lineHeightBase300: 20px;
+  --lineHeightBase400: 22px;
+  --lineHeightBase500: 28px;
+  --lineHeightBase600: 32px;
+  --lineHeightHero700: 36px;
+  --lineHeightHero800: 40px;
+  --lineHeightHero900: 52px;
+  --lineHeightHero1000: 92px;
+
+  --fontWeightRegular: 400;
+  --fontWeightMedium: 500;
+  --fontWeightSemibold: 600;
+  --fontWeightBold: 700;
+
+  --spacingHorizontalXXS: 2px;
+  --spacingHorizontalXS: 4px;
+  --spacingHorizontalSNudge: 6px;
+  --spacingHorizontalS: 8px;
+  --spacingHorizontalMNudge: 10px;
+  --spacingHorizontalM: 12px;
+  --spacingHorizontalL: 16px;
+  --spacingHorizontalXL: 20px;
+  --spacingHorizontalXXL: 24px;
+  --spacingHorizontalXXXL: 32px;
+  --spacingVerticalXXS: 2px;
+  --spacingVerticalXS: 4px;
+  --spacingVerticalSNudge: 6px;
+  --spacingVerticalS: 8px;
+  --spacingVerticalMNudge: 10px;
+  --spacingVerticalM: 12px;
+  --spacingVerticalL: 16px;
+  --spacingVerticalXL: 20px;
+  --spacingVerticalXXL: 24px;
+  --spacingVerticalXXXL: 32px;
+
+  --borderRadiusNone: 0;
+  --borderRadiusSmall: 2px;
+  --borderRadiusMedium: 4px;
+  --borderRadiusLarge: 6px;
+  --borderRadiusXLarge: 8px;
+  --borderRadius2XLarge: 12px;
+  --borderRadius3XLarge: 16px;
+  --borderRadius4XLarge: 24px;
+  --borderRadius5XLarge: 32px;
+  --borderRadius6XLarge: 40px;
+  --borderRadiusCircular: 10000px;
+
+  --strokeWidthThin: 1px;
+  --strokeWidthThick: 2px;
+  --strokeWidthThicker: 3px;
+  --strokeWidthThickest: 4px;
+
+  --durationUltraFast: 50ms;
+  --durationFaster: 100ms;
+  --durationFast: 150ms;
+  --durationNormal: 200ms;
+  --durationGentle: 250ms;
+  --durationSlow: 300ms;
+  --durationSlower: 400ms;
+  --durationUltraSlow: 500ms;
+
+  --curveAccelerateMax: cubic-bezier(0.9, 0.1, 1, 0.2);
+  --curveAccelerateMid: cubic-bezier(1, 0, 1, 1);
+  --curveAccelerateMin: cubic-bezier(0.8, 0, 0.78, 1);
+  --curveDecelerateMax: cubic-bezier(0.1, 0.9, 0.2, 1);
+  --curveDecelerateMid: cubic-bezier(0, 0, 0, 1);
+  --curveDecelerateMin: cubic-bezier(0.33, 0, 0.1, 1);
+  --curveEasyEaseMax: cubic-bezier(0.8, 0, 0.2, 1);
+  --curveEasyEase: cubic-bezier(0.33, 0, 0.67, 1);
+  --curveLinear: cubic-bezier(0, 0, 1, 1);
+
+  /* ── 阴影：多层值在 :root 定义，颜色变量随主题切换（禁止整体塞 light-dark） ── */
+  --colorNeutralShadowAmbient: rgba(0, 0, 0, 0.12);
+  --colorNeutralShadowKey: rgba(0, 0, 0, 0.14);
+  --shadow2: 0 0 2px var(--colorNeutralShadowAmbient), 0 1px 2px var(--colorNeutralShadowKey);
+  --shadow4: 0 0 2px var(--colorNeutralShadowAmbient), 0 2px 4px var(--colorNeutralShadowKey);
+  --shadow8: 0 0 2px var(--colorNeutralShadowAmbient), 0 4px 8px var(--colorNeutralShadowKey);
+  --shadow16: 0 0 2px var(--colorNeutralShadowAmbient), 0 8px 16px var(--colorNeutralShadowKey);
+  --shadow28: 0 0 8px var(--colorNeutralShadowAmbient), 0 14px 28px var(--colorNeutralShadowKey);
+  --shadow64: 0 0 8px var(--colorNeutralShadowAmbient), 0 32px 64px var(--colorNeutralShadowKey);
+
+  /* 字体栈（Windows 11 光学尺寸优先，回退 Segoe UI / 微软雅黑 UI） */
   --h-font-sans:
     "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", Roboto,
     "Noto Sans SC", sans-serif;
@@ -55,13 +178,51 @@
     "Segoe UI Variable Display", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI",
     sans-serif;
   --h-font-mono: "Cascadia Mono", "Cascadia Code", Consolas, "Courier New", monospace;
-  --h-radius-sm: 4px;
-  --h-radius-md: 8px;
-  --h-motion-fast: 83ms;
-  --h-motion-med: 167ms;
-  --h-motion-slow: 250ms;
-  --h-ease-standard: cubic-bezier(0.1, 0.9, 0.2, 1);
-  --h-ease-dialog: cubic-bezier(0, 0, 0, 1);
+
+  /* ── 3. Fluent 2 颜色语义别名（组件与工具类只消费这一层） ───────────── */
+  --colorNeutralForeground1: var(--h-foreground);
+  --colorNeutralForeground2: var(--h-ink2);
+  --colorNeutralForeground3: var(--h-ink3);
+  --colorNeutralForeground4: var(--h-ink4);
+  --colorNeutralForegroundDisabled: var(--h-disabled-fg);
+  --colorNeutralForegroundOnBrand: var(--h-on-accent);
+
+  --colorNeutralBackground1: var(--h-surface);
+  --colorNeutralBackground2: var(--h-surface-alt);
+  --colorNeutralBackground3: var(--h-bg3);
+  --colorNeutralBackground4: var(--h-bg4);
+  --colorNeutralBackground1Hover: var(--h-hover);
+  --colorNeutralBackground1Pressed: var(--h-pressed);
+  --colorNeutralBackgroundDisabled: var(--h-disabled-bg);
+
+  --colorSubtleBackgroundHover: var(--h-hover);
+  --colorSubtleBackgroundPressed: var(--h-pressed);
+  --colorSubtleBackgroundSelected: var(--h-selected);
+
+  --colorNeutralStroke1: var(--h-stroke-strong);
+  --colorNeutralStroke2: var(--h-stroke);
+  --colorNeutralStroke1Hover: var(--h-stroke-hover);
+  --colorNeutralStrokeDisabled: var(--h-disabled-stroke);
+  --colorNeutralStrokeAccessible: var(--h-stroke-accessible);
+
+  --colorBrandBackground: var(--h-accent);
+  --colorBrandBackgroundHover: var(--h-accent-light);
+  --colorBrandBackgroundPressed: var(--h-accent-dark);
+  --colorBrandBackgroundSelected: var(--h-accent-dark);
+  --colorBrandBackground2: var(--h-accent-soft);
+  --colorBrandForeground1: var(--h-accent);
+  --colorBrandForegroundLink: var(--h-accent);
+  --colorCompoundBrandBackground: var(--h-accent);
+  --colorCompoundBrandBackgroundHover: var(--h-accent-light);
+  --colorCompoundBrandBackgroundPressed: var(--h-accent-dark);
+  --colorCompoundBrandStroke: var(--h-accent);
+  --colorCompoundBrandForeground1: var(--h-accent);
+  --colorBackgroundOverlay: var(--h-scrim);
+
+  --colorPaletteRedBackground3: var(--h-danger);
+  --colorPaletteRedForeground3: var(--h-danger);
+  --colorPaletteGreenForeground1: var(--h-success);
+  --colorPaletteDarkOrangeForeground1: var(--h-warning);
 }
 
 html,
@@ -75,12 +236,29 @@ html {
   background: var(--h-background);
 }
 
+/* Mica 模式（仅 Win11 22H2+，由 Rust window_backdrop 命令确认后启用）：
+ * 窗口表面透出 DWM 云母，内容画布保留半透明层，卡片保持不透明表面。 */
+html[data-backdrop="mica"],
+html[data-backdrop="mica"] body {
+  background: transparent;
+}
+
+html[data-backdrop="mica"] .app-window {
+  background: transparent;
+}
+
+html[data-backdrop="mica"] .app-canvas {
+  background: color-mix(in srgb, var(--colorNeutralBackground2) 72%, transparent);
+}
+
 html[data-mode="light"] {
   color-scheme: light;
 }
 
 html[data-mode="dark"] {
   color-scheme: dark;
+  --colorNeutralShadowAmbient: rgba(0, 0, 0, 0.24);
+  --colorNeutralShadowKey: rgba(0, 0, 0, 0.28);
 }
 
 *,
@@ -92,9 +270,9 @@ html[data-mode="dark"] {
 body {
   background: var(--h-background);
   color: var(--h-foreground);
-  font-family: var(--h-font-sans);
-  font-size: 13px;
-  line-height: 1.4;
+  font-family: var(--fontFamilyBase);
+  font-size: var(--fontSizeBase300);
+  line-height: var(--lineHeightBase300);
   font-variant-numeric: tabular-nums;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
@@ -114,7 +292,7 @@ textarea {
 }
 
 :focus-visible {
-  outline: 2px solid var(--h-focus);
+  outline: var(--strokeWidthThick) solid var(--colorCompoundBrandStroke);
   outline-offset: 2px;
 }
 
@@ -129,7 +307,7 @@ textarea {
 
 ::-webkit-scrollbar-thumb {
   background: var(--h-scroll-thumb);
-  border-radius: 999px;
+  border-radius: var(--borderRadiusCircular);
   border: 3px solid transparent;
   background-clip: content-box;
 }
@@ -137,6 +315,18 @@ textarea {
 ::-webkit-scrollbar-thumb:hover {
   background: var(--h-scroll-thumb-hover);
   background-clip: content-box;
+}
+
+:root {
+  --h-page-padding-x: var(--spacingHorizontalXXXL);
+  --h-page-padding-y: var(--spacingVerticalXXL);
+}
+
+@media (max-width: 900px) {
+  :root {
+    --h-page-padding-x: var(--spacingHorizontalXL);
+    --h-page-padding-y: var(--spacingVerticalXL);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

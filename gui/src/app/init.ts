@@ -18,6 +18,16 @@ export async function initBridge(): Promise<void> {
   if (started) return;
   started = true;
 
+  // 0) 窗口材质：Win11 22H2+ 为 mica（透明窗口 + 半透明层），其余保持实色
+  void commands
+    .windowBackdrop()
+    .then((backdrop) => {
+      document.documentElement.dataset.backdrop = backdrop === "mica" ? "mica" : "solid";
+    })
+    .catch(() => {
+      document.documentElement.dataset.backdrop = "solid";
+    });
+
   // 1) 系统颜色（bootstrap 也会带一份，事件保持持续更新）
   void events.systemColorsChanged(applySystemColors);
   void commands.refreshSystemColors().catch(() => {});

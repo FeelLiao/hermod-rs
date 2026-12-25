@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 
-import { derivePalette, parseHex, rgbTriplet, toHex } from "@/platform/derive";
+import { appPaletteVars, derivePalette, parseHex, rgbTriplet, toHex } from "@/platform/derive";
 import type { SystemColors } from "@/bridge/types";
 import { clearToasts, dismissToast, toast, toastState } from "@/ui/shared/toast";
 
@@ -65,6 +65,30 @@ describe("color derivation", () => {
     expect(dark.onAccent).toBe("#101010");
     expect(dark.ink2).not.toBe(dark.foreground);
     expect(dark.flyout.startsWith("rgba(")).toBe(true);
+  });
+
+  it("derives Fluent-aligned neutral text, overlay and disabled roles", () => {
+    const light = derivePalette(systemColors("light"));
+    const dark = derivePalette(systemColors("dark"));
+    // ink3 不再是过于接近背景的浅灰（浅色下需 ≥4.5:1）
+    expect(light.ink3).not.toBe("#8e92a0");
+    expect(light.ink2).not.toBe("#5b5f6d");
+    expect(light.ink4).toBeDefined();
+    expect(light.scrim).toBe("rgba(0, 0, 0, 0.400)");
+    expect(dark.scrim).toBe("rgba(0, 0, 0, 0.500)");
+    expect(light.danger).toBe("#d13438");
+    expect(light.disabledBg).toBeDefined();
+    expect(light.disabledFg).toBeDefined();
+    expect(light.selected).toBeDefined();
+    expect(dark.surfaceAlt).not.toBe(light.surfaceAlt);
+  });
+
+  it("maps palette keys to kebab-case CSS variables", () => {
+    const vars = appPaletteVars(derivePalette(systemColors("light")));
+    expect(vars["--h-ink3"]).toBeDefined();
+    expect(vars["--h-disabled-fg"]).toBeDefined();
+    expect(vars["--h-stroke-accessible"]).toBeDefined();
+    expect(vars["--h-scrim"]).toBe("rgba(0, 0, 0, 0.400)");
   });
 });
 

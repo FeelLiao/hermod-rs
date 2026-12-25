@@ -1,5 +1,5 @@
 <script setup lang="ts">
-/** Fluent 卡片：半透明 layer + 1px stroke + 8px 圆角，支持标题与右侧动作槽。 */
+/** Fluent 2 卡片：NeutralBackground1 表面 + NeutralStroke2 描边 + XLarge 8px 圆角。 */
 withDefaults(
   defineProps<{
     title?: string;
@@ -28,16 +28,17 @@ withDefaults(
 .card {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--spacingVerticalM);
   min-width: 0;
-  padding: 16px;
-  border-radius: var(--h-radius-md);
-  border: 1px solid var(--h-stroke);
-  background: var(--h-layer);
+  padding: var(--spacingHorizontalL);
+  border-radius: var(--borderRadiusXLarge);
+  border: 1px solid var(--colorNeutralStroke2);
+  background: var(--colorNeutralBackground1);
+  color: var(--colorNeutralForeground1);
 }
 
 .card--strong {
-  background: var(--h-layer-strong);
+  background: var(--colorNeutralBackground3);
 }
 
 .card--flush {
@@ -48,22 +49,23 @@ withDefaults(
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--spacingHorizontalM);
   min-width: 0;
 }
 
 .card-title {
   margin: 0;
-  font-size: 13px;
-  line-height: 18px;
-  font-weight: 600;
-  color: var(--h-foreground);
+  font-family: var(--fontFamilyBase);
+  font-size: var(--fontSizeBase400);
+  line-height: var(--lineHeightBase400);
+  font-weight: var(--fontWeightSemibold);
+  color: var(--colorNeutralForeground1);
 }
 
 .card-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--spacingHorizontalS);
   flex-shrink: 0;
 }
 </style>

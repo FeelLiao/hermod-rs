@@ -74,6 +74,24 @@ pub fn install_storage_permissions() -> io::Result<()> {
 }
 
 // ---------------------------------------------------------------------------
+// 窗口材质能力检测：Mica 仅 Windows 11 22H2（build 22621）及以上启用
+// ---------------------------------------------------------------------------
+
+/// 返回是否为 Windows 11 22H2 及以上（Mica / DWMWA_SYSTEMBACKDROP_TYPE 门控）。
+pub fn supports_mica() -> bool {
+    use windows::Wdk::System::SystemServices::RtlGetVersion;
+    use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
+
+    let mut info = OSVERSIONINFOW {
+        dwOSVersionInfoSize: std::mem::size_of::<OSVERSIONINFOW>() as u32,
+        ..Default::default()
+    };
+    // RtlGetVersion 不受应用 manifest 的兼容性版本改写影响，返回真实系统版本。
+    let status = unsafe { RtlGetVersion(&mut info) };
+    status.0 == 0 && info.dwBuildNumber >= 22621
+}
+
+// ---------------------------------------------------------------------------
 // 系统颜色（WinRT UISettings）
 // ---------------------------------------------------------------------------
 

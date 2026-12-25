@@ -10,6 +10,8 @@ const props = defineProps<{
   mono?: boolean;
   error?: string | null;
   autofocus?: boolean;
+  /** 无可见 label 时提供给屏幕阅读器的名称（设置卡片行等处）。 */
+  ariaLabel?: string;
 }>();
 
 const inputRef = ref<HTMLInputElement | null>(null);
@@ -33,6 +35,7 @@ function onInput(event: Event): void {
       :value="model"
       :placeholder="placeholder"
       :disabled="disabled"
+      :aria-label="ariaLabel"
       :aria-invalid="error ? 'true' : undefined"
       spellcheck="false"
       @input="onInput"
@@ -45,66 +48,70 @@ function onInput(event: Event): void {
 .field {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--spacingVerticalXS);
   min-width: 0;
 }
 
 .field-label {
-  font-size: 12px;
-  line-height: 16px;
-  color: var(--h-ink2);
+  font-size: var(--fontSizeBase200);
+  line-height: var(--lineHeightBase200);
+  color: var(--colorNeutralForeground2);
 }
 
 .field-input {
   width: 100%;
   height: 32px;
-  padding: 0 10px;
-  border-radius: var(--h-radius-sm);
-  border: 1px solid var(--h-stroke-strong);
-  border-bottom-color: color-mix(in srgb, var(--h-foreground) 42%, transparent);
-  background: var(--h-control);
-  color: var(--h-foreground);
-  font-size: 13px;
-  line-height: 1;
+  padding: 0 var(--spacingHorizontalM);
+  border-radius: var(--borderRadiusMedium);
+  border: 1px solid var(--colorNeutralStroke1);
+  background: var(--colorNeutralBackground1);
+  color: var(--colorNeutralForeground1);
+  font-family: var(--fontFamilyBase);
+  font-size: var(--fontSizeBase300);
+  line-height: var(--lineHeightBase300);
   transition:
-    background-color var(--h-motion-fast) linear,
-    border-color var(--h-motion-fast) linear;
+    background-color var(--durationFast) var(--curveLinear),
+    border-color var(--durationFast) var(--curveLinear);
 }
 
 .field--mono .field-input {
-  font-family: var(--h-font-mono);
-  font-size: 12px;
+  font-family: var(--fontFamilyMonospace);
+  font-size: var(--fontSizeBase200);
 }
 
 .field-input::placeholder {
-  color: var(--h-ink3);
+  color: var(--colorNeutralForeground4);
 }
 
 .field-input:hover:not(:disabled) {
-  background: var(--h-control-hover);
+  border-color: var(--colorNeutralStroke1Hover);
+  background: var(--colorNeutralBackground1Hover);
 }
 
 .field-input:focus-visible {
   outline: none;
-  box-shadow: inset 0 -2px 0 var(--h-focus);
+  border-color: var(--colorCompoundBrandStroke);
+  box-shadow: inset 0 calc(var(--strokeWidthThick) * -1) 0 var(--colorCompoundBrandStroke);
 }
 
 .field-input:disabled {
-  opacity: 0.55;
+  background: var(--colorNeutralBackgroundDisabled);
+  border-color: var(--colorNeutralStrokeDisabled);
+  color: var(--colorNeutralForegroundDisabled);
   cursor: default;
 }
 
 .field--error .field-input {
-  border-bottom-color: var(--h-danger);
+  border-color: var(--h-danger);
 }
 
 .field--error .field-input:focus-visible {
-  box-shadow: inset 0 -2px 0 var(--h-danger);
+  box-shadow: inset 0 calc(var(--strokeWidthThick) * -1) 0 var(--h-danger);
 }
 
 .field-error {
-  font-size: 12px;
-  line-height: 16px;
+  font-size: var(--fontSizeBase200);
+  line-height: var(--lineHeightBase200);
   color: var(--h-danger);
 }
 </style>

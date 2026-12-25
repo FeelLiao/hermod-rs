@@ -36,7 +36,7 @@ const toneIcon: Record<string, IconName> = {
             :aria-label="t('common.close')"
             @click="dismissToast(item.id)"
           >
-            <AppIcon name="x" :size="12" />
+            <AppIcon name="x" :size="14" />
           </button>
         </div>
       </TransitionGroup>
@@ -47,13 +47,13 @@ const toneIcon: Record<string, IconName> = {
 <style scoped>
 .toast-host {
   position: fixed;
-  top: 16px;
-  right: 16px;
+  top: calc(var(--h-titlebar-height, 0px) + var(--spacingVerticalL));
+  right: var(--spacingHorizontalL);
   z-index: 1100;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  width: min(380px, calc(100vw - 32px));
+  gap: var(--spacingVerticalS);
+  width: min(380px, calc(100vw - var(--spacingHorizontalXXXL)));
   pointer-events: none;
 }
 
@@ -61,20 +61,22 @@ const toneIcon: Record<string, IconName> = {
   pointer-events: auto;
   display: flex;
   align-items: flex-start;
-  gap: 10px;
-  padding: 10px 10px 10px 12px;
-  border-radius: var(--h-radius-md);
-  border: 1px solid var(--h-stroke-strong);
-  background: var(--h-flyout);
-  color: var(--h-foreground);
-  font-size: 13px;
-  line-height: 18px;
+  gap: var(--spacingHorizontalS);
+  padding: var(--spacingVerticalS) var(--spacingHorizontalS) var(--spacingVerticalS)
+    var(--spacingHorizontalM);
+  border-radius: var(--borderRadiusLarge);
+  border: 1px solid var(--colorNeutralStroke1);
+  background: var(--colorNeutralBackground1);
+  color: var(--colorNeutralForeground1);
+  box-shadow: var(--shadow16);
+  font-size: var(--fontSizeBase300);
+  line-height: var(--lineHeightBase300);
 }
 
 .toast-icon {
   display: inline-flex;
   flex-shrink: 0;
-  margin-top: 1px;
+  margin-top: 2px;
   color: var(--h-info);
 }
 
@@ -83,7 +85,7 @@ const toneIcon: Record<string, IconName> = {
 }
 
 .toast--error {
-  border-color: color-mix(in srgb, var(--h-danger) 45%, var(--h-stroke-strong));
+  border-color: color-mix(in srgb, var(--h-danger) 45%, var(--colorNeutralStroke1));
 }
 
 .toast--error .toast-icon {
@@ -91,7 +93,7 @@ const toneIcon: Record<string, IconName> = {
 }
 
 .toast--warning {
-  border-color: color-mix(in srgb, var(--h-warning) 45%, var(--h-stroke-strong));
+  border-color: color-mix(in srgb, var(--h-warning) 45%, var(--colorNeutralStroke1));
 }
 
 .toast--warning .toast-icon {
@@ -102,46 +104,63 @@ const toneIcon: Record<string, IconName> = {
   flex: 1;
   min-width: 0;
   overflow-wrap: anywhere;
-  padding-top: 0;
 }
 
 .toast-close {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: 28px;
+  height: 28px;
   flex-shrink: 0;
   border: none;
-  border-radius: var(--h-radius-sm);
+  border-radius: var(--borderRadiusMedium);
   background: transparent;
-  color: var(--h-ink2);
+  color: var(--colorNeutralForeground2);
   cursor: pointer;
+  transition: background-color var(--durationFast) var(--curveLinear);
+}
+
+.toast-close::after {
+  content: "";
+  position: absolute;
+  inset: -6px;
 }
 
 .toast-close:hover {
-  background: var(--h-hover);
-  color: var(--h-foreground);
+  background: var(--colorSubtleBackgroundHover);
+  color: var(--colorNeutralForeground1);
 }
 
-.toast-enter-active,
+.toast-close:focus-visible {
+  outline: var(--strokeWidthThick) solid var(--colorCompoundBrandStroke);
+  outline-offset: 2px;
+}
+
+.toast-enter-active {
+  transition:
+    transform var(--durationNormal) var(--curveDecelerateMax),
+    opacity var(--durationFast) var(--curveLinear);
+}
+
 .toast-leave-active {
   transition:
-    transform var(--h-motion-med) var(--h-ease-standard),
-    opacity var(--h-motion-med) linear;
+    transform var(--durationFast) var(--curveDecelerateMax),
+    opacity var(--durationFast) var(--curveLinear);
 }
 
 .toast-enter-from {
-  transform: translateY(-8px);
+  transform: translateY(calc(var(--spacingHorizontalS) * -1));
   opacity: 0;
 }
 
 .toast-leave-to {
-  transform: translateX(12px);
+  transform: translateX(var(--spacingHorizontalM));
   opacity: 0;
 }
 
 .toast-move {
-  transition: transform var(--h-motion-med) var(--h-ease-standard);
+  transition: transform var(--durationNormal) var(--curveDecelerateMax);
 }
 </style>

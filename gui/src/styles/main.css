@@ -1,4 +1,157 @@
-/* Tailwind 入口 + 语义 tokens + 排版阶梯。 */
+/* Tailwind 入口 + Fluent 2 令牌 + 排版阶梯。 */
 @import "tailwindcss";
 @import "./tokens.css";
 @import "./typography.css";
+
+/*
+ * Tailwind v4 → Fluent 2 语义 token 映射（GUI_UI_FLUENT2_PLAN.md §2.4）。
+ * 全部走 CSS 变量（inline），主题切换只换值不换结构。
+ */
+@theme inline {
+  --font-sans: var(--h-font-sans);
+  --font-display: var(--h-font-display);
+  --font-mono: var(--h-font-mono);
+
+  /* ── Fluent 2 颜色：与 @fluentui/tokens 同名（kebab-case） ───────── */
+  --color-neutral-foreground-1: var(--colorNeutralForeground1);
+  --color-neutral-foreground-2: var(--colorNeutralForeground2);
+  --color-neutral-foreground-3: var(--colorNeutralForeground3);
+  --color-neutral-foreground-4: var(--colorNeutralForeground4);
+  --color-neutral-foreground-disabled: var(--colorNeutralForegroundDisabled);
+  --color-neutral-foreground-on-brand: var(--colorNeutralForegroundOnBrand);
+
+  --color-neutral-background-1: var(--colorNeutralBackground1);
+  --color-neutral-background-2: var(--colorNeutralBackground2);
+  --color-neutral-background-3: var(--colorNeutralBackground3);
+  --color-neutral-background-4: var(--colorNeutralBackground4);
+  --color-neutral-background-disabled: var(--colorNeutralBackgroundDisabled);
+  --color-neutral-background-1-hover: var(--colorNeutralBackground1Hover);
+  --color-neutral-background-1-pressed: var(--colorNeutralBackground1Pressed);
+
+  --color-subtle-background-hover: var(--colorSubtleBackgroundHover);
+  --color-subtle-background-pressed: var(--colorSubtleBackgroundPressed);
+  --color-subtle-background-selected: var(--colorSubtleBackgroundSelected);
+
+  --color-neutral-stroke-1: var(--colorNeutralStroke1);
+  --color-neutral-stroke-2: var(--colorNeutralStroke2);
+  --color-neutral-stroke-1-hover: var(--colorNeutralStroke1Hover);
+  --color-neutral-stroke-disabled: var(--colorNeutralStrokeDisabled);
+  --color-neutral-stroke-accessible: var(--colorNeutralStrokeAccessible);
+
+  --color-brand-background: var(--colorBrandBackground);
+  --color-brand-background-hover: var(--colorBrandBackgroundHover);
+  --color-brand-background-pressed: var(--colorBrandBackgroundPressed);
+  --color-brand-background-2: var(--colorBrandBackground2);
+  --color-brand-foreground-1: var(--colorBrandForeground1);
+  --color-brand-foreground-link: var(--colorBrandForegroundLink);
+  --color-compound-brand-stroke: var(--colorCompoundBrandStroke);
+  --color-compound-brand-foreground-1: var(--colorCompoundBrandForeground1);
+  --color-compound-brand-background: var(--colorCompoundBrandBackground);
+  --color-compound-brand-background-hover: var(--colorCompoundBrandBackgroundHover);
+  --color-compound-brand-background-pressed: var(--colorCompoundBrandBackgroundPressed);
+  --color-background-overlay: var(--colorBackgroundOverlay);
+
+  /* ── 状态色与平台常量 ───────────────────────────────────────────── */
+  --color-danger: var(--h-danger);
+  --color-danger-hover: var(--h-danger-hover);
+  --color-danger-pressed: var(--h-danger-pressed);
+  --color-on-danger: var(--h-on-danger);
+  --color-danger-soft: var(--h-danger-soft);
+  --color-success: var(--h-success);
+  --color-success-soft: var(--h-success-soft);
+  --color-warning: var(--h-warning);
+  --color-warning-soft: var(--h-warning-soft);
+  --color-info: var(--h-info);
+  --color-info-soft: var(--h-info-soft);
+  --color-titlebar-close: var(--h-titlebar-close);
+  --color-window-background: var(--h-background);
+
+  /* ── 兼容别名（迁移期保留，逐步替换为 Fluent 命名） ─────────────── */
+  --color-accent: var(--h-accent);
+  --color-accent-light: var(--h-accent-light);
+  --color-accent-dark: var(--h-accent-dark);
+  --color-accent-soft: var(--h-accent-soft);
+  --color-background: var(--h-background);
+  --color-foreground: var(--h-foreground);
+  --color-surface: var(--h-surface);
+  --color-surface-alt: var(--h-surface-alt);
+  --color-ink-2: var(--h-ink2);
+  --color-ink-3: var(--h-ink3);
+  --color-layer: var(--h-layer);
+  --color-layer-strong: var(--h-layer-strong);
+  --color-control: var(--h-control);
+  --color-control-hover: var(--h-control-hover);
+  --color-control-checked: var(--h-control-checked);
+  --color-flyout: var(--h-flyout);
+  --color-stroke: var(--h-stroke);
+  --color-stroke-strong: var(--h-stroke-strong);
+  --color-hover: var(--h-hover);
+  --color-pressed: var(--h-pressed);
+  --color-on-accent: var(--h-on-accent);
+
+  /* ── 圆角 ───────────────────────────────────────────────────────── */
+  --radius-fluent-sm: var(--borderRadiusSmall);
+  --radius-fluent-md: var(--borderRadiusMedium);
+  --radius-fluent-lg: var(--borderRadiusLarge);
+  --radius-fluent-xl: var(--borderRadiusXLarge);
+  --radius-fluent-2xl: var(--borderRadius2XLarge);
+  --radius-fluent-3xl: var(--borderRadius3XLarge);
+
+  /* ── 阴影（值引用 :root 的 --shadow*，主题切换只换颜色变量） ────── */
+  --shadow-fluent-2: var(--shadow2);
+  --shadow-fluent-4: var(--shadow4);
+  --shadow-fluent-8: var(--shadow8);
+  --shadow-fluent-16: var(--shadow16);
+  --shadow-fluent-28: var(--shadow28);
+  --shadow-fluent-64: var(--shadow64);
+
+  /* ── 动效 ───────────────────────────────────────────────────────── */
+  --duration-fluent-faster: var(--durationFaster);
+  --duration-fluent-fast: var(--durationFast);
+  --duration-fluent-normal: var(--durationNormal);
+  --duration-fluent-gentle: var(--durationGentle);
+  --ease-fluent-decelerate-max: var(--curveDecelerateMax);
+  --ease-fluent-decelerate-mid: var(--curveDecelerateMid);
+  --ease-fluent-easy-ease: var(--curveEasyEase);
+  --ease-fluent-linear: var(--curveLinear);
+
+  /* ── 字体阶梯（font-size + line-height 成套） ────────────────────── */
+  --text-caption-2: var(--fontSizeBase100);
+  --text-caption-2--line-height: var(--lineHeightBase100);
+  --text-caption-1: var(--fontSizeBase200);
+  --text-caption-1--line-height: var(--lineHeightBase200);
+  --text-body-1: var(--fontSizeBase300);
+  --text-body-1--line-height: var(--lineHeightBase300);
+  --text-body-2: var(--fontSizeBase400);
+  --text-body-2--line-height: var(--lineHeightBase400);
+  --text-subtitle-2: var(--fontSizeBase400);
+  --text-subtitle-2--line-height: var(--lineHeightBase400);
+  --text-subtitle-1: var(--fontSizeBase500);
+  --text-subtitle-1--line-height: var(--lineHeightBase500);
+  --text-title-3: var(--fontSizeBase600);
+  --text-title-3--line-height: var(--lineHeightBase600);
+  --text-title-2: var(--fontSizeHero700);
+  --text-title-2--line-height: var(--lineHeightHero700);
+  --text-title-1: var(--fontSizeHero800);
+  --text-title-1--line-height: var(--lineHeightHero800);
+}
+
+/*
+ * Tailwind v4 没有内置的 duration 主题命名空间，用 @utility 注册具名时长。
+ * 取值仍是 Fluent 2 duration token。
+ */
+@utility duration-fluent-faster {
+  transition-duration: var(--durationFaster);
+}
+
+@utility duration-fluent-fast {
+  transition-duration: var(--durationFast);
+}
+
+@utility duration-fluent-normal {
+  transition-duration: var(--durationNormal);
+}
+
+@utility duration-fluent-gentle {
+  transition-duration: var(--durationGentle);
+}

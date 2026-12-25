@@ -111,7 +111,7 @@ watch(
               :disabled="busy"
               @click="close"
             >
-              <AppIcon name="x" :size="14" />
+              <AppIcon name="x" :size="16" />
             </button>
           </div>
           <div class="dialog-body">
@@ -148,77 +148,80 @@ watch(
 .dialog-scrim {
   position: fixed;
   inset: 0;
+  top: var(--h-titlebar-height, 0px);
   z-index: 900;
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 24px;
-  background: var(--h-scrim);
+  padding: var(--spacingHorizontalXXL);
+  background: var(--colorBackgroundOverlay);
 }
 
 .dialog-panel {
   width: min(420px, calc(100vw - 48px));
   max-height: calc(100vh - 48px);
   overflow-y: auto;
-  padding: 20px 24px 24px;
-  border-radius: var(--h-radius-md);
-  border: 1px solid var(--h-stroke-strong);
-  background: color-mix(in srgb, var(--h-surface) 97%, transparent);
-  color: var(--h-foreground);
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.28);
+  padding: var(--spacingVerticalXXL) var(--spacingHorizontalXXL) var(--spacingVerticalXXL);
+  border-radius: var(--borderRadius2XLarge);
+  border: 1px solid var(--colorNeutralStroke1);
+  background: var(--colorNeutralBackground1);
+  color: var(--colorNeutralForeground1);
+  box-shadow: var(--shadow64);
 }
 
 .dialog-head {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--spacingHorizontalM);
 }
 
 .dialog-title {
   margin: 0;
-  font-size: 16px;
-  line-height: 22px;
-  font-weight: 600;
+  font-family: var(--fontFamilyBase);
+  font-size: var(--fontSizeBase500);
+  line-height: var(--lineHeightBase500);
+  font-weight: var(--fontWeightSemibold);
 }
 
 .dialog-x {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: 32px;
+  height: 32px;
   flex-shrink: 0;
-  margin: -2px -4px 0 0;
+  margin: calc(var(--spacingHorizontalXS) * -1) calc(var(--spacingHorizontalXS) * -1) 0 0;
   border: none;
-  border-radius: var(--h-radius-sm);
+  border-radius: var(--borderRadiusMedium);
   background: transparent;
-  color: var(--h-ink2);
+  color: var(--colorNeutralForeground2);
   cursor: pointer;
+  transition: background-color var(--durationFast) var(--curveLinear);
 }
 
 .dialog-x:hover:not(:disabled) {
-  background: var(--h-hover);
-  color: var(--h-foreground);
+  background: var(--colorSubtleBackgroundHover);
+  color: var(--colorNeutralForeground1);
 }
 
 .dialog-x:disabled {
-  opacity: 0.4;
+  color: var(--colorNeutralForegroundDisabled);
   cursor: default;
 }
 
 .dialog-body {
-  margin-top: 12px;
-  font-size: 13px;
-  line-height: 19px;
-  color: var(--h-ink2);
+  margin-top: var(--spacingVerticalM);
+  font-size: var(--fontSizeBase300);
+  line-height: var(--lineHeightBase300);
+  color: var(--colorNeutralForeground2);
 }
 
 .dialog-foot {
   display: flex;
   justify-content: flex-end;
-  gap: 8px;
-  margin-top: 20px;
+  gap: var(--spacingHorizontalS);
+  margin-top: var(--spacingVerticalXL);
 }
 
 .dialog-btn {
@@ -226,38 +229,48 @@ watch(
   align-items: center;
   justify-content: center;
   height: 32px;
-  padding: 0 14px;
-  border-radius: var(--h-radius-sm);
+  padding: 0 var(--spacingHorizontalM);
+  border-radius: var(--borderRadiusMedium);
   border: 1px solid transparent;
-  font-size: 13px;
-  font-weight: 500;
-  line-height: 1;
+  font-family: var(--fontFamilyBase);
+  font-size: var(--fontSizeBase300);
+  line-height: var(--lineHeightBase300);
+  font-weight: var(--fontWeightMedium);
   cursor: pointer;
-  transition: background-color var(--h-motion-fast) linear;
+  transition:
+    background-color var(--durationFast) var(--curveLinear),
+    border-color var(--durationFast) var(--curveLinear);
 }
 
 .dialog-btn:disabled {
-  opacity: 0.45;
+  background: var(--colorNeutralBackgroundDisabled);
+  border-color: var(--colorNeutralStrokeDisabled);
+  color: var(--colorNeutralForegroundDisabled);
   cursor: default;
 }
 
 .dialog-btn--secondary {
-  background: var(--h-control);
-  border-color: var(--h-stroke-strong);
-  color: var(--h-foreground);
+  background: var(--colorNeutralBackground1);
+  border-color: var(--colorNeutralStroke1);
+  color: var(--colorNeutralForeground1);
 }
 
 .dialog-btn--secondary:hover:not(:disabled) {
-  background: var(--h-control-hover);
+  background: var(--colorNeutralBackground1Hover);
+  border-color: var(--colorNeutralStroke1Hover);
 }
 
 .dialog-btn--primary {
-  background: var(--h-accent);
-  color: var(--h-on-accent);
+  background: var(--colorBrandBackground);
+  color: var(--colorNeutralForegroundOnBrand);
 }
 
 .dialog-btn--primary:hover:not(:disabled) {
-  background: var(--h-accent-light);
+  background: var(--colorBrandBackgroundHover);
+}
+
+.dialog-btn--primary:active:not(:disabled) {
+  background: var(--colorBrandBackgroundPressed);
 }
 
 .dialog-btn--danger {
@@ -266,17 +279,21 @@ watch(
 }
 
 .dialog-btn--danger:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--h-danger) 88%, #000000);
+  background: var(--h-danger-hover);
+}
+
+.dialog-btn--danger:active:not(:disabled) {
+  background: var(--h-danger-pressed);
 }
 
 .dialog-enter-active {
-  transition: opacity var(--h-motion-med) linear;
+  transition: opacity var(--durationFast) var(--curveLinear);
 }
 
 .dialog-enter-active .dialog-panel {
   transition:
-    transform var(--h-motion-slow) var(--h-ease-dialog),
-    opacity var(--h-motion-fast) linear;
+    transform var(--durationGentle) var(--curveDecelerateMid),
+    opacity var(--durationFaster) var(--curveLinear);
 }
 
 .dialog-enter-from {
@@ -289,13 +306,13 @@ watch(
 }
 
 .dialog-leave-active {
-  transition: opacity var(--h-motion-med) linear;
+  transition: opacity var(--durationFast) var(--curveLinear);
 }
 
 .dialog-leave-active .dialog-panel {
   transition:
-    transform var(--h-motion-med) var(--h-ease-dialog),
-    opacity var(--h-motion-fast) linear;
+    transform var(--durationFast) var(--curveDecelerateMid),
+    opacity var(--durationFaster) var(--curveLinear);
 }
 
 .dialog-leave-to {

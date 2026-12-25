@@ -17,7 +17,7 @@ const open = ref(props.defaultOpen);
         <span class="expander-title">{{ title }}</span>
         <span v-if="subtitle" class="expander-subtitle">{{ subtitle }}</span>
       </span>
-      <AppIcon name="chevron-down" :size="14" class="expander-chevron" />
+      <AppIcon name="chevron-down" :size="16" class="expander-chevron" />
     </button>
     <div class="expander-body">
       <div class="expander-inner">
@@ -38,13 +38,14 @@ const open = ref(props.defaultOpen);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--spacingHorizontalM);
   width: 100%;
   min-height: 32px;
   padding: 0;
   border: none;
+  border-radius: var(--borderRadiusMedium);
   background: transparent;
-  color: var(--h-foreground);
+  color: var(--colorNeutralForeground1);
   text-align: left;
   cursor: pointer;
 }
@@ -52,25 +53,25 @@ const open = ref(props.defaultOpen);
 .expander-titles {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--spacingVerticalXXS);
   min-width: 0;
 }
 
 .expander-title {
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 18px;
+  font-size: var(--fontSizeBase300);
+  font-weight: var(--fontWeightSemibold);
+  line-height: var(--lineHeightBase300);
 }
 
 .expander-subtitle {
-  font-size: 12px;
-  line-height: 16px;
-  color: var(--h-ink2);
+  font-size: var(--fontSizeBase200);
+  line-height: var(--lineHeightBase200);
+  color: var(--colorNeutralForeground2);
 }
 
 .expander-chevron {
-  color: var(--h-ink2);
-  transition: transform var(--h-motion-med) var(--h-ease-standard);
+  color: var(--colorNeutralForeground2);
+  transition: transform var(--durationNormal) var(--curveDecelerateMax);
 }
 
 .expander.open .expander-chevron {
@@ -80,7 +81,7 @@ const open = ref(props.defaultOpen);
 .expander-body {
   display: grid;
   grid-template-rows: 0fr;
-  transition: grid-template-rows var(--h-motion-med) var(--h-ease-standard);
+  transition: grid-template-rows var(--durationNormal) var(--curveDecelerateMax);
 }
 
 .expander.open .expander-body {
@@ -91,7 +92,7 @@ const open = ref(props.defaultOpen);
   min-height: 0;
   overflow: hidden;
   opacity: 0;
-  transition: opacity var(--h-motion-fast) linear;
+  transition: opacity var(--durationFast) var(--curveLinear);
 }
 
 .expander.open .expander-inner {
@@ -99,6 +100,6 @@ const open = ref(props.defaultOpen);
 }
 
 .expander-content {
-  padding-top: 10px;
+  padding-top: var(--spacingVerticalM);
 }
 </style>

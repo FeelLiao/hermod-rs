@@ -2,17 +2,20 @@ import { describe, expect, it } from "vitest";
 
 import en from "@/i18n/locales/en";
 import zhCN from "@/i18n/locales/zh-CN";
-import { navItems } from "@/ui/shared/nav";
+import { navItems, primaryNavItems, secondaryNavItems } from "@/ui/shared/nav";
 
 describe("nav config", () => {
-  it("covers the five top-level pages with unique routes", () => {
+  it("covers the top-level pages with unique routes", () => {
     expect(navItems.map((n) => n.name)).toEqual([
       "transfer",
-      "inbox",
+      "receive",
       "devices",
       "settings",
+      "about",
       "diagnostics",
     ]);
+    expect(primaryNavItems.map((n) => n.name)).toEqual(["transfer", "receive", "devices"]);
+    expect(secondaryNavItems.map((n) => n.name)).toEqual(["settings", "about", "diagnostics"]);
     expect(new Set(navItems.map((n) => n.route)).size).toBe(navItems.length);
   });
 

@@ -54,6 +54,14 @@ pub fn run() {
             #[cfg(desktop)]
             platform::refresh_and_emit(&app)?;
 
+            #[cfg(windows)]
+            if let Some(window) = app.get_webview_window("main") {
+                // 仅 Win11 22H2+ 启用 Mica；Windows 10/21H2 保持不透明实色窗口。
+                if platform::windows::supports_mica() {
+                    use tauri::window::{Effect, EffectsBuilder};
+                    let _ = window.set_effects(EffectsBuilder::new().effect(Effect::Mica).build());
+                }
+            }
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.show();
             }
@@ -82,6 +90,7 @@ pub fn run() {
             app::commands::get_logs,
             app::commands::clear_logs,
             app::commands::refresh_system_colors,
+            app::commands::window_backdrop,
         ])
         .on_window_event(|window, event| match event {
             WindowEvent::CloseRequested { api, .. } => {

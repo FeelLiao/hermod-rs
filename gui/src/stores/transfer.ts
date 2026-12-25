@@ -28,6 +28,19 @@ export const transferStore = reactive<TransferStore>({
   pendingFile: null,
 });
 
+const ACTIVE_PHASES: readonly TransferPhase[] = ["preparing", "waiting", "transferring"];
+const FINISHED_PHASES: readonly TransferPhase[] = ["completed", "failed", "cancelled"];
+
+/** 是否有进行中的传输任务。 */
+export function isTransferBusy(phase: TransferPhase): boolean {
+  return ACTIVE_PHASES.includes(phase);
+}
+
+/** 是否已进入终态（完成 / 失败 / 取消）。 */
+export function isTransferFinished(phase: TransferPhase): boolean {
+  return FINISHED_PHASES.includes(phase);
+}
+
 export function resetTransfer(): void {
   transferStore.phase = "idle";
   transferStore.code = null;

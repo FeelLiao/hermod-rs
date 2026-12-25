@@ -1,52 +1,78 @@
-/* Fluent 排版阶梯与通用布局工具类。基准字号 13px，行高 1.4。 */
-.h-display {
+/*
+ * Fluent 2 排版阶梯（@fluentui/tokens typography.styles 真值）
+ * 基准 body1 = 14px / 20px；样式名与 Fluent 2 token 对应。
+ */
+.f-display {
   font-family: var(--h-font-display);
-  font-size: 34px;
-  line-height: 40px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
+  font-size: var(--fontSizeHero1000);
+  line-height: var(--lineHeightHero1000);
+  font-weight: var(--fontWeightSemibold);
 }
 
-.h-title {
+.f-title-1 {
   font-family: var(--h-font-display);
-  font-size: 20px;
-  line-height: 26px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
+  font-size: var(--fontSizeHero800);
+  line-height: var(--lineHeightHero800);
+  font-weight: var(--fontWeightSemibold);
   margin: 0;
 }
 
-.h-title-lg {
+.f-title-2 {
   font-family: var(--h-font-display);
-  font-size: 26px;
-  line-height: 32px;
-  font-weight: 600;
+  font-size: var(--fontSizeHero700);
+  line-height: var(--lineHeightHero700);
+  font-weight: var(--fontWeightSemibold);
   margin: 0;
 }
 
-.h-subtitle {
-  font-size: 16px;
-  line-height: 22px;
-  font-weight: 600;
+.f-title-3 {
+  font-family: var(--h-font-display);
+  font-size: var(--fontSizeBase600);
+  line-height: var(--lineHeightBase600);
+  font-weight: var(--fontWeightSemibold);
   margin: 0;
 }
 
-.h-body {
-  font-size: 13px;
-  line-height: 18px;
+.f-subtitle-1 {
+  font-size: var(--fontSizeBase500);
+  line-height: var(--lineHeightBase500);
+  font-weight: var(--fontWeightSemibold);
+  margin: 0;
 }
 
-.h-body-strong {
-  font-size: 13px;
-  line-height: 18px;
-  font-weight: 600;
+.f-subtitle-2 {
+  font-size: var(--fontSizeBase400);
+  line-height: var(--lineHeightBase400);
+  font-weight: var(--fontWeightSemibold);
+  margin: 0;
 }
 
-.h-caption {
-  font-size: 12px;
-  line-height: 16px;
+.f-body-1 {
+  font-size: var(--fontSizeBase300);
+  line-height: var(--lineHeightBase300);
+}
+
+.f-body-1-strong {
+  font-size: var(--fontSizeBase300);
+  line-height: var(--lineHeightBase300);
+  font-weight: var(--fontWeightSemibold);
+}
+
+.f-body-2 {
+  font-size: var(--fontSizeBase400);
+  line-height: var(--lineHeightBase400);
+}
+
+.f-caption-1 {
+  font-size: var(--fontSizeBase200);
+  line-height: var(--lineHeightBase200);
   color: var(--h-ink2);
   margin: 0;
+}
+
+.f-caption-2 {
+  font-size: var(--fontSizeBase100);
+  line-height: var(--lineHeightBase100);
 }
 
 .h-mono {
@@ -57,53 +83,34 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* 页面通用布局 */
+/* 页面通用布局（左对齐于内容区；960px 基准，见 fluent-patterns） */
 .h-page {
   width: 100%;
   max-width: 960px;
-  margin: 0 auto;
+  margin: 0;
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: var(--spacingVerticalXL);
 }
 
-.h-page-head {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 16px;
+.h-page--narrow {
+  max-width: 720px;
 }
 
-.h-page-sub {
-  margin: 6px 0 0;
-  font-size: 12px;
-  line-height: 16px;
-  color: var(--h-ink2);
-}
-
-.h-grid-2 {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
-  align-items: start;
-}
-
-@media (max-width: 900px) {
-  .h-grid-2 {
-    grid-template-columns: 1fr;
-  }
+.h-page--medium {
+  max-width: 800px;
 }
 
 /* 卡片内标题与动作 */
 .h-card-heading {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--spacingHorizontalS);
   min-width: 0;
 }
 
 .h-card-heading-icon {
-  color: var(--h-accent);
+  color: var(--h-ink2);
   flex-shrink: 0;
 }
 
@@ -112,25 +119,32 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
-  gap: 8px;
+  gap: var(--spacingHorizontalS);
 }
 
-/* 紧凑图标按钮 */
+/* 紧凑图标按钮：视觉 32px（medium），::after 扩展至 40px 触控热区 */
 .h-icon-btn {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   width: 32px;
   height: 32px;
   flex-shrink: 0;
-  border-radius: var(--h-radius-sm);
+  border-radius: var(--borderRadiusMedium);
   border: 1px solid transparent;
   background: transparent;
   color: var(--h-ink2);
   cursor: pointer;
   transition:
-    background-color var(--h-motion-fast) linear,
-    color var(--h-motion-fast) linear;
+    background-color var(--durationFast) var(--curveLinear),
+    color var(--durationFast) var(--curveLinear);
+}
+
+.h-icon-btn::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
 }
 
 .h-icon-btn:hover:not(:disabled) {
@@ -143,7 +157,7 @@
 }
 
 .h-icon-btn:disabled {
-  opacity: 0.4;
+  color: var(--h-disabled-fg);
   cursor: default;
 }
 
@@ -151,23 +165,23 @@
   color: var(--h-danger);
 }
 
-/* 页面内联提示条（InfoBar） */
+/* 页面内联提示条（InfoBar 语义；fluent-components MessageBar / InfoBar 状态规则） */
 .h-notice {
   display: flex;
   align-items: flex-start;
-  gap: 8px;
-  padding: 10px 12px;
-  border-radius: var(--h-radius-sm);
+  gap: var(--spacingHorizontalS);
+  padding: var(--spacingVerticalS) var(--spacingHorizontalM);
+  border-radius: var(--borderRadiusMedium);
   border: 1px solid var(--h-stroke);
-  background: var(--h-control);
-  font-size: 12px;
-  line-height: 17px;
+  background: var(--colorNeutralBackground3);
+  font-size: var(--fontSizeBase300);
+  line-height: var(--lineHeightBase300);
   color: var(--h-foreground);
 }
 
 .h-notice-icon {
   flex-shrink: 0;
-  margin-top: 1px;
+  margin-top: 2px;
 }
 
 .h-notice--danger {
@@ -202,10 +216,10 @@
   flex-shrink: 0;
   background: none;
   border: none;
-  padding: 0 2px;
-  color: var(--h-accent);
-  font-size: 12px;
-  font-weight: 600;
+  padding: 0 var(--spacingHorizontalXXS);
+  color: var(--colorBrandForegroundLink);
+  font-size: var(--fontSizeBase300);
+  font-weight: var(--fontWeightSemibold);
   cursor: pointer;
 }
 
@@ -215,30 +229,66 @@
 
 /* 页面切换（只滑入，不淡入） */
 .page-enter-active {
-  transition: transform var(--h-motion-slow) var(--h-ease-standard);
+  transition: transform var(--durationGentle) var(--curveDecelerateMax);
 }
 
 .page-enter-from.page-from-right {
-  transform: translateX(24px);
+  transform: translateX(var(--spacingHorizontalXXL));
 }
 
 .page-enter-from.page-from-left {
-  transform: translateX(-24px);
+  transform: translateX(calc(var(--spacingHorizontalXXL) * -1));
 }
 
 .page-leave-active {
   display: none !important;
 }
 
+/* 状态卡片 / 对话框式上升过渡 */
+.rise-enter-active,
+.rise-leave-active {
+  transition:
+    opacity var(--durationFast) var(--curveLinear),
+    transform var(--durationNormal) var(--curveDecelerateMax);
+}
+
+.rise-enter-from,
+.rise-leave-to {
+  opacity: 0;
+  transform: translateY(var(--spacingHorizontalS));
+}
+
+/* 列表增删与重排过渡（收件箱 / 设备） */
+.list-enter-active,
+.list-leave-active {
+  transition:
+    opacity var(--durationFast) var(--curveLinear),
+    transform var(--durationFast) var(--curveDecelerateMax);
+}
+
+.list-enter-from {
+  opacity: 0;
+  transform: translateY(calc(var(--spacingHorizontalXS) * -1));
+}
+
+.list-leave-to {
+  opacity: 0;
+  transform: translateX(var(--spacingHorizontalS));
+}
+
+.list-move {
+  transition: transform var(--durationNormal) var(--curveDecelerateMax);
+}
+
 /* 表单字段通用文字 */
 .h-field-label {
-  font-size: 12px;
-  line-height: 16px;
+  font-size: var(--fontSizeBase200);
+  line-height: var(--lineHeightBase200);
   color: var(--h-ink2);
 }
 
 .h-field-error {
-  font-size: 12px;
-  line-height: 16px;
+  font-size: var(--fontSizeBase200);
+  line-height: var(--lineHeightBase200);
   color: var(--h-danger);
 }

@@ -15,7 +15,6 @@
         "label": "main",
         "title": "Hermod",
         "decorations": false,
-        "transparent": true,
         "width": 1000,
         "height": 680,
         "minWidth": 640,

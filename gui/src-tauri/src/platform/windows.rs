@@ -73,22 +73,79 @@ pub fn install_storage_permissions() -> io::Result<()> {
     hermod_core::identity::install_storage_permissions(Arc::new(WindowsStoragePermissions::new()?))
 }
 
-// ---------------------------------------------------------------------------
-// 窗口材质能力检测：Mica 仅 Windows 11 22H2（build 22621）及以上启用
-// ---------------------------------------------------------------------------
+/// Publisher-scoped Windows ID for local display only. No protocol identity fallback.
+pub fn device_id() -> Option<String> {
+    use windows::Security::Cryptography::CryptographicBuffer;
+    use windows::System::Profile::{SystemIdentification, SystemIdentificationSource};
 
-/// 返回是否为 Windows 11 22H2 及以上（Mica / DWMWA_SYSTEMBACKDROP_TYPE 门控）。
-pub fn supports_mica() -> bool {
-    use windows::Wdk::System::SystemServices::RtlGetVersion;
-    use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
+    let info = SystemIdentification::GetSystemIdForPublisher().ok()?;
+    if info.Source().ok()? == SystemIdentificationSource::None {
+        return None;
+    }
+    let encoded = CryptographicBuffer::EncodeToHexString(&info.Id().ok()?).ok()?;
+    let id = String::from_utf16(&encoded).ok()?;
+    (!id.is_empty()).then_some(id)
+}
 
-    let mut info = OSVERSIONINFOW {
-        dwOSVersionInfoSize: std::mem::size_of::<OSVERSIONINFOW>() as u32,
-        ..Default::default()
-    };
-    // RtlGetVersion 不受应用 manifest 的兼容性版本改写影响，返回真实系统版本。
-    let status = unsafe { RtlGetVersion(&mut info) };
-    status.0 == 0 && info.dwBuildNumber >= 22621
+#[derive(Default, serde::Serialize)]
+pub struct Addresses {
+    ipv4: Option<std::net::Ipv4Addr>,
+    ipv6: Option<std::net::Ipv6Addr>,
+}
+
+fn public_v6(ip: std::net::Ipv6Addr) -> bool {
+    let [a, b, ..] = ip.segments();
+    // Allocated global unicast space, excluding documentation, special-use and 6to4.
+    (0x2000..=0x3fff).contains(&a)
+        && !(a == 0x2001 && (b < 0x200 || b == 0xdb8))
+        && a != 0x2002
+        && !(a == 0x3fff && b < 0x1000)
+}
+
+/// Read local unicast addresses, preferring the adapter Windows uses for Internet access.
+pub fn addresses() -> windows::core::Result<Addresses> {
+    use std::net::IpAddr;
+    use windows::Networking::Connectivity::NetworkInformation;
+
+    let preferred = NetworkInformation::GetInternetConnectionProfile()
+        .and_then(|profile| profile.NetworkAdapter())
+        .and_then(|adapter| adapter.NetworkAdapterId())
+        .ok();
+    let mut candidates = Vec::new();
+    for host in NetworkInformation::GetHostNames()? {
+        let Ok(adapter) = host.IPInformation().and_then(|info| info.NetworkAdapter()) else {
+            continue;
+        };
+        let Ok(name) = host.CanonicalName() else {
+            continue;
+        };
+        let Ok(ip) = String::from_utf16_lossy(&name).parse::<IpAddr>() else {
+            continue;
+        };
+        let primary = preferred.is_some() && adapter.NetworkAdapterId().ok() == preferred;
+        candidates.push((!primary, ip));
+    }
+    candidates.sort_by_key(|&(secondary, ip)| {
+        (matches!(ip, IpAddr::V4(v) if v.is_link_local()), secondary)
+    });
+    let mut result = Addresses::default();
+    for (_, ip) in candidates {
+        match ip {
+            IpAddr::V4(v)
+                if !v.is_loopback()
+                    && !v.is_unspecified()
+                    && !v.is_multicast()
+                    && !v.is_broadcast() =>
+            {
+                result.ipv4.get_or_insert(v);
+            }
+            IpAddr::V6(v) if public_v6(v) => {
+                result.ipv6.get_or_insert(v);
+            }
+            _ => {}
+        }
+    }
+    Ok(result)
 }
 
 // ---------------------------------------------------------------------------
@@ -373,5 +430,33 @@ unsafe fn read_dacl(wide: &[u16]) -> io::Result<(String, bool, Vec<Ace>)> {
         })();
         LocalFree(Some(HLOCAL(descriptor.0)));
         read
+    }
+}
+
+#[cfg(test)]
+mod network_tests {
+    #[test]
+    fn filters_non_public_ipv6() {
+        for ip in [
+            "::",
+            "::1",
+            "fe80::1",
+            "fd00::1",
+            "ff02::1",
+            "2001:db8::1",
+            "3fff::1",
+            "::ffff:192.0.2.1",
+        ] {
+            assert!(!super::public_v6(ip.parse().unwrap()));
+        }
+        assert!(super::public_v6("2606:4700::1".parse().unwrap()));
+    }
+
+    #[test]
+    #[ignore = "requires a local Windows runtime and active network adapter"]
+    fn winrt_smoke() {
+        assert!(super::device_id().is_some_and(|id| id.bytes().all(|b| b.is_ascii_hexdigit())));
+        let result = super::addresses().unwrap();
+        assert!(result.ipv4.is_some() || result.ipv6.is_some());
     }
 }

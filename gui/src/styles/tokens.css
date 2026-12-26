@@ -236,21 +236,6 @@ html {
   background: var(--h-background);
 }
 
-/* Mica 模式（仅 Win11 22H2+，由 Rust window_backdrop 命令确认后启用）：
- * 窗口表面透出 DWM 云母，内容画布保留半透明层，卡片保持不透明表面。 */
-html[data-backdrop="mica"],
-html[data-backdrop="mica"] body {
-  background: transparent;
-}
-
-html[data-backdrop="mica"] .app-window {
-  background: transparent;
-}
-
-html[data-backdrop="mica"] .app-canvas {
-  background: color-mix(in srgb, var(--colorNeutralBackground2) 72%, transparent);
-}
-
 html[data-mode="light"] {
   color-scheme: light;
 }
@@ -279,12 +264,11 @@ body {
   overflow: hidden;
 }
 
-button,
-input,
-select,
-textarea {
-  font: inherit;
-  color: inherit;
+@layer base {
+  button, input, select, textarea {
+    font: inherit;
+    color: inherit;
+  }
 }
 
 ::selection {

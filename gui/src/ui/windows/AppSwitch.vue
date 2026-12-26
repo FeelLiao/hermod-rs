@@ -1,7 +1,11 @@
 <script setup lang="ts">
+import { useId } from 'vue';
+import OptionLabel from '../shared/OptionLabel.vue';
+import type { IconName } from '../shared/icons';
 const model = defineModel<boolean>({ default: false });
 
-defineProps<{ label?: string; disabled?: boolean }>();
+defineProps<{ label?: string; disabled?: boolean; icon?: IconName; description?: string }>();
+const descriptionId = useId();
 </script>
 
 <template>
@@ -11,7 +15,8 @@ defineProps<{ label?: string; disabled?: boolean }>();
     轨道仅作视觉呈现（pointer-events: none）。
   -->
   <label class="switch" :class="{ 'is-on': model, 'is-disabled': disabled }">
-    <span v-if="label" class="switch-label">{{ label }}</span>
+    <OptionLabel v-if="icon && label" :icon="icon" :title="label" :desc="description" :description-id="descriptionId" />
+    <span v-else-if="label" class="switch-label">{{ label }}</span>
     <input
       type="checkbox"
       role="switch"
@@ -19,6 +24,7 @@ defineProps<{ label?: string; disabled?: boolean }>();
       :checked="model"
       :disabled="disabled"
       :aria-label="label"
+      :aria-describedby="icon && description ? descriptionId : undefined"
       @change="model = ($event.target as HTMLInputElement).checked"
     />
     <span class="switch-track" aria-hidden="true">
@@ -29,10 +35,10 @@ defineProps<{ label?: string; disabled?: boolean }>();
 
 <style scoped>
 .switch {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--spacingHorizontalM);
+  gap: var(--spacingHorizontalL);
   width: 100%;
   cursor: pointer;
   user-select: none;

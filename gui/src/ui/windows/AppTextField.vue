@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { onMounted, ref, useId } from "vue";
 
 const model = defineModel<string>({ default: "" });
 
@@ -15,6 +15,7 @@ const props = defineProps<{
 }>();
 
 const inputRef = ref<HTMLInputElement | null>(null);
+const errorId = useId();
 
 onMounted(() => {
   if (props.autofocus) inputRef.value?.focus();
@@ -36,11 +37,12 @@ function onInput(event: Event): void {
       :placeholder="placeholder"
       :disabled="disabled"
       :aria-label="ariaLabel"
+      :aria-describedby="error ? errorId : undefined"
       :aria-invalid="error ? 'true' : undefined"
       spellcheck="false"
       @input="onInput"
     />
-    <span v-if="error" class="field-error" role="alert">{{ error }}</span>
+    <span v-if="error" :id="errorId" class="field-error" role="alert">{{ error }}</span>
   </label>
 </template>
 

@@ -4,10 +4,14 @@
 //! 偏好/调优；设备身份/联系人/收件箱由各自目录管理，恢复默认只重置本文件。
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use hermod_core::TransportKind;
 use hermod_core::config::{DEFAULT_SERVER_FINGERPRINT, DEFAULT_SERVER_URL};
+use hermod_core::options::{IpFamily, Mtu, TransferTuning};
+use hermod_core::session::SessionOptions;
 
 pub const SETTINGS_VERSION: u32 = 1;
 
@@ -23,64 +27,74 @@ pub struct TrustSettings {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct NetworkSettings {
     /// auto | v4 | v6
-    #[serde(default)]
     pub ip_family: String,
-    /// auto | 576..=65488
-    #[serde(default)]
+    /// auto | 1200..=1452 (QUIC UDP payload cap in bytes)
     pub mtu: String,
-    /// auto | bbr | cubic（对应 core Congestion）
-    #[serde(default)]
+    /// auto | bbr | cubic | newreno
     pub congestion: String,
     /// auto | lan | wan
-    #[serde(default)]
     pub profile: String,
     /// auto | 1..=8
-    #[serde(default)]
     pub streams: String,
-    #[serde(default)]
     pub chunk: u64,
-    #[serde(default)]
     pub window: u64,
-    #[serde(default)]
     pub udp_buffer: u64,
-    #[serde(default)]
     pub slice_size: u64,
-    #[serde(default)]
     pub prefetch: u64,
     /// 秒
-    #[serde(default)]
     pub keepalive_secs: u64,
     /// 秒
-    #[serde(default)]
     pub idle_timeout_secs: u64,
 }
 
 impl Default for NetworkSettings {
     fn default() -> Self {
+        let defaults = TransferTuning::default();
         Self {
             ip_family: "auto".into(),
             mtu: "auto".into(),
-            congestion: "auto".into(),
+            congestion: "bbr".into(),
             profile: "auto".into(),
             streams: "auto".into(),
-            chunk: 1024 * 1024,
-            window: 64 * 1024 * 1024,
-            udp_buffer: 16 * 1024 * 1024,
-            slice_size: 4 * 1024 * 1024,
-            prefetch: 16,
-            keepalive_secs: 10,
-            idle_timeout_secs: 30,
+            chunk: defaults.chunk as u64,
+            window: defaults.window,
+            udp_buffer: defaults.udp_buffer as u64,
+            slice_size: defaults.slice_size,
+            prefetch: defaults.prefetch as u64,
+            keepalive_secs: defaults.keepalive.as_secs(),
+            idle_timeout_secs: defaults.idle_timeout.as_secs(),
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemePreference {
+    #[default]
+    System,
+    Light,
+    Dark,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Settings {
     pub version: u32,
+    #[serde(default)]
+    pub theme: ThemePreference,
+    #[serde(default)]
+    pub log_level: super::logs::LogLevel,
+    #[serde(default)]
+    pub reduce_motion: bool,
+    #[serde(default)]
+    pub hide_network: bool,
+    #[serde(default)]
+    pub quiet: bool,
+    #[serde(default)]
+    pub export_directory: Option<PathBuf>,
     #[serde(default)]
     pub trust: TrustSettings,
     /// None = 跟随系统；"zh-CN" | "en" = 手动覆盖并持久化。
@@ -94,6 +108,12 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             version: SETTINGS_VERSION,
+            theme: ThemePreference::System,
+            log_level: super::logs::LogLevel::default(),
+            reduce_motion: false,
+            hide_network: false,
+            quiet: false,
+            export_directory: None,
             trust: TrustSettings {
                 server: Some(DEFAULT_SERVER_URL.to_string()),
                 fingerprint: Some(DEFAULT_SERVER_FINGERPRINT.to_string()),
@@ -175,76 +195,137 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
 /// 校验网络设置并映射为 core 侧值；非法值直接报错，不静默忽略。
 impl NetworkSettings {
     pub(crate) fn validate(&self) -> Result<(), String> {
-        if !matches!(self.ip_family.as_str(), "auto" | "v4" | "v6") {
-            return Err(format!("invalid ip_family: {}", self.ip_family));
-        }
-        if self.mtu != "auto"
-            && self
-                .mtu
-                .parse::<u16>()
-                .map(|v| !(576..=65488).contains(&v))
-                .unwrap_or(true)
-        {
-            return Err(format!("invalid mtu: {}", self.mtu));
-        }
-        if !matches!(self.congestion.as_str(), "auto" | "bbr" | "cubic") {
-            return Err(format!("invalid congestion: {}", self.congestion));
-        }
-        if !matches!(self.profile.as_str(), "auto" | "lan" | "wan") {
-            return Err(format!("invalid profile: {}", self.profile));
-        }
-        if self.streams != "auto"
-            && self
-                .streams
-                .parse::<u8>()
-                .map(|v| !(1..=8).contains(&v))
-                .unwrap_or(true)
-        {
-            return Err(format!("invalid streams: {}", self.streams));
-        }
-        let tuning = self.tuning();
-        hermod_core::options::TransferTuning {
-            streams: None,
-            chunk: tuning.0 as usize,
-            window: tuning.1,
-            udp_buffer: tuning.2 as usize,
-            slice_size: tuning.3,
-            prefetch: tuning.4,
-            keepalive: tuning.5,
-            idle_timeout: tuning.6,
-        }
-        .validate()?;
-        Ok(())
+        self.session_options(true).map(|_| ())
     }
 
-    /// (chunk, window, udp_buffer, slice_size, prefetch, keepalive, idle_timeout)
-    #[allow(clippy::type_complexity)]
-    pub(crate) fn tuning(
-        &self,
-    ) -> (
-        u64,
-        u64,
-        u64,
-        u64,
-        usize,
-        std::time::Duration,
-        std::time::Duration,
-    ) {
-        (
-            self.chunk,
-            self.window,
-            self.udp_buffer,
-            self.slice_size,
-            self.prefetch as usize,
-            std::time::Duration::from_secs(self.keepalive_secs),
-            std::time::Duration::from_secs(self.idle_timeout_secs),
-        )
+    pub(crate) fn family(&self) -> Result<IpFamily, String> {
+        match self.ip_family.to_ascii_lowercase().as_str() {
+            "auto" => Ok(IpFamily::Auto),
+            "v4" => Ok(IpFamily::V4),
+            "v6" => Ok(IpFamily::V6),
+            _ => Err("IP family must be auto, v4 or v6".into()),
+        }
+    }
+
+    /// 保存与任务启动共用同一条转换路径，QUIC 的限制交给 core 校验。
+    pub(crate) fn session_options(&self, sender: bool) -> Result<SessionOptions, String> {
+        let streams = if self.streams.eq_ignore_ascii_case("auto") {
+            None
+        } else {
+            Some(
+                self.streams
+                    .parse()
+                    .map_err(|_| "streams must be auto or 1..=8")?,
+            )
+        };
+        let options = SessionOptions {
+            transport: sender.then_some(TransportKind::Quic),
+            // GUI 仅发送可随机访问的普通文件，接收端选择流计划。
+            multi_stream_capable: sender,
+            family: self.family()?,
+            mtu: match self.mtu.parse::<Mtu>()? {
+                Mtu::Auto => None,
+                Mtu::Value(value) => Some(usize::from(value)),
+            },
+            congestion: self.congestion.parse()?,
+            profile: self.profile.parse()?,
+            tuning: TransferTuning {
+                streams,
+                chunk: self.chunk.try_into().map_err(|_| "chunk too large")?,
+                window: self.window,
+                udp_buffer: self
+                    .udp_buffer
+                    .try_into()
+                    .map_err(|_| "udp-buffer too large")?,
+                slice_size: self.slice_size,
+                prefetch: self.prefetch.try_into().map_err(|_| "prefetch too large")?,
+                keepalive: Duration::from_secs(self.keepalive_secs),
+                idle_timeout: Duration::from_secs(self.idle_timeout_secs),
+            },
+            ..SessionOptions::default()
+        };
+        options.validate_for(TransportKind::Quic)?;
+        Ok(options)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hermod_core::options::{Congestion, LinkProfile};
+
+    #[test]
+    fn partial_network_settings_inherit_cli_defaults() {
+        let network: NetworkSettings = serde_json::from_str(r#"{"ipFamily":"v4"}"#).unwrap();
+        let options = network.session_options(false).unwrap();
+        assert_eq!(options.family, IpFamily::V4);
+        assert_eq!(options.tuning, TransferTuning::default());
+        assert_eq!(options.congestion, Congestion::Bbr);
+        assert_eq!(options.profile, LinkProfile::Auto);
+        assert_eq!(options.mtu, None);
+    }
+
+    #[test]
+    fn maps_all_network_options_for_sender_and_receiver() {
+        let network: NetworkSettings = serde_json::from_str(
+            r#"{
+            "ipFamily":"v6", "mtu":"1280", "congestion":"NewReno", "profile":"LAN",
+            "streams":"8", "chunk":262144, "window":8388608, "udpBuffer":1048576,
+            "sliceSize":8388608, "prefetch":4, "keepaliveSecs":0, "idleTimeoutSecs":10
+        }"#,
+        )
+        .unwrap();
+        for sender in [true, false] {
+            let options = network.session_options(sender).unwrap();
+            assert_eq!(options.family, IpFamily::V6);
+            assert_eq!(options.transport, sender.then_some(TransportKind::Quic));
+            assert_eq!(options.multi_stream_capable, sender);
+            assert_eq!(options.mtu, Some(1280));
+            assert_eq!(options.congestion, Congestion::Newreno);
+            assert_eq!(options.profile, LinkProfile::Lan);
+            assert_eq!(
+                options.tuning,
+                TransferTuning {
+                    streams: Some(8),
+                    chunk: 256 * 1024,
+                    window: 8 * 1024 * 1024,
+                    udp_buffer: 1024 * 1024,
+                    slice_size: 8 * 1024 * 1024,
+                    prefetch: 4,
+                    keepalive: Duration::ZERO,
+                    idle_timeout: Duration::from_secs(10),
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn validates_quic_limits_before_connecting() {
+        for mtu in ["1200", "1452", "auto"] {
+            assert!(
+                NetworkSettings {
+                    mtu: mtu.into(),
+                    ..Default::default()
+                }
+                .validate()
+                .is_ok()
+            );
+        }
+        for invalid in [
+            r#"{"mtu":"1199"}"#,
+            r#"{"mtu":"1453"}"#,
+            r#"{"congestion":"reno"}"#,
+            r#"{"ipFamily":"unknown"}"#,
+            r#"{"profile":"unknown"}"#,
+            r#"{"streams":"0"}"#,
+            r#"{"keepaliveSecs":30,"idleTimeoutSecs":30}"#,
+            r#"{"prefetch":18446744073709551615}"#,
+        ] {
+            let network: NetworkSettings = serde_json::from_str(invalid).unwrap();
+            assert!(network.validate().is_err(), "{invalid}");
+            assert!(network.session_options(false).is_err(), "{invalid}");
+        }
+    }
 
     #[test]
     fn roundtrip_and_defaults() {

@@ -8,6 +8,7 @@ import { formatBytes } from "@/ui/shared/format";
 import { isTransferBusy, transferStore } from "@/stores/transfer";
 
 const { t } = useI18n();
+const desktop = __HERMOD_PLATFORM__ === "windows";
 
 const busy = computed(() => isTransferBusy(transferStore.phase));
 
@@ -82,18 +83,28 @@ onBeforeUnmount(() => {
 <template>
   <AppCard>
     <template #header>
-      <span class="h-card-heading">
+      <h2 v-if="desktop" class="flex min-w-0 items-center gap-3 f-subtitle-2" aria-live="polite">
+        <AppIcon :name="busy ? 'transfer' : transferStore.phase === 'failed' ? 'error' : transferStore.phase === 'cancelled' ? 'x' : 'success'" :size="20" />
+        <span>{{ t(`transfer.status.${transferStore.phase}`) }}</span>
+      </h2>
+      <span v-else class="h-card-heading">
         <AppIcon name="transfer" :size="20" class="h-card-heading-icon" />
         <span class="f-subtitle-2">{{ t("transfer.title") }}</span>
       </span>
     </template>
     <template #actions>
-      <AppBadge :tone="phaseTone">{{ t(`transfer.status.${transferStore.phase}`) }}</AppBadge>
+      <AppBadge v-if="!desktop" :tone="phaseTone">{{ t(`transfer.status.${transferStore.phase}`) }}</AppBadge>
+      <AppButton v-else-if="busy" variant="secondary" @click="cancel">{{ t('transfer.cancel') }}</AppButton>
     </template>
 
+    <div v-if="desktop && transferStore.fileName && !transferStore.receipt" class="flex min-w-0 items-center gap-2 text-neutral-foreground-2">
+      <AppIcon name="file" :size="20" />
+      <span class="truncate" :title="transferStore.fileName">{{ transferStore.fileName }}</span>
+    </div>
+    <Transition name="rise">
     <div
       v-if="transferStore.phase === 'waiting' && transferStore.code"
-      class="flex flex-col items-center gap-2 rounded-fluent-lg border border-neutral-stroke-2 bg-neutral-background-3 p-4 text-center"
+      class="flex flex-col items-center gap-3 rounded-fluent-lg bg-neutral-background-2 p-4 text-center"
     >
       <span class="f-caption-1 text-neutral-foreground-2">{{ t("transfer.yourCode") }}</span>
       <code class="f-title-1 h-mono max-w-full select-all break-all text-brand-foreground-1">
@@ -104,25 +115,27 @@ onBeforeUnmount(() => {
         {{ copiedCode ? t("common.copied") : t("transfer.copyCode") }}
       </AppButton>
     </div>
+    </Transition>
 
-    <AppProgress v-if="showProgress" :value="progressValue" :tone="progressTone" />
+    <AppProgress v-if="showProgress" :aria-label="t(`transfer.status.${transferStore.phase}`)" :value="progressValue" :tone="progressTone" />
 
-    <p v-if="showBytes" class="f-body-1 tnum m-0 text-neutral-foreground-2">
+    <p v-if="showBytes" class="flex flex-wrap items-baseline gap-2 f-body-1 tnum m-0 text-neutral-foreground-2">
+      <strong v-if="desktop && progressValue !== null" class="f-subtitle-1 mr-auto text-neutral-foreground-1">{{ progressValue }}%</strong>
       {{ formatBytes(transferStore.bytes) }} / {{ formatBytes(transferStore.total ?? 0) }}
       <template v-if="transferStore.speed"> · {{ formatBytes(transferStore.speed) }}/s</template>
     </p>
 
     <div v-if="transferStore.receipt" class="h-notice h-notice--success" role="status">
       <AppIcon name="success" :size="16" class="h-notice-icon" />
-      <span>{{ t("transfer.receivedOk", { name: transferStore.receipt.fileName }) }}</span>
+      <span class="min-w-0 [overflow-wrap:anywhere]">{{ t("transfer.receivedOk", { name: transferStore.receipt.fileName }) }}</span>
     </div>
 
     <div v-if="transferStore.error" class="h-notice h-notice--danger" role="alert">
       <AppIcon name="error" :size="16" class="h-notice-icon" />
-      <span>{{ t("transfer.error", { error: transferStore.error }) }}</span>
+      <span class="min-w-0 [overflow-wrap:anywhere]">{{ t("transfer.error", { error: transferStore.error }) }}</span>
     </div>
 
-    <div v-if="busy" class="flex justify-end">
+    <div v-if="busy && !desktop" class="flex justify-end">
       <AppButton variant="secondary" @click="cancel">
         <AppIcon name="x" :size="16" />
         {{ t("transfer.cancel") }}

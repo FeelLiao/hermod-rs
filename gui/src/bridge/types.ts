@@ -22,6 +22,12 @@ export interface NetworkSettings {
 
 export interface Settings {
   version: number;
+  theme: "system" | "light" | "dark";
+  logLevel: "off" | "error" | "warn" | "info" | "debug" | "trace";
+  reduceMotion: boolean;
+  hideNetwork: boolean;
+  quiet: boolean;
+  exportDirectory: string | null;
   trust: TrustSettings;
   /** null = 跟随系统；"zh-CN" | "en" = 手动覆盖。 */
   locale: string | null;
@@ -101,7 +107,7 @@ export interface Bootstrap {
   version: string;
   platform: string;
   settings: Settings;
-  deviceId: string;
+  deviceId: string | null;
   contacts: DeviceInfo[];
   inbox: InboxEntry[];
   logs: string[];

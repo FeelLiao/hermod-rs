@@ -46,6 +46,7 @@ pub fn run() {
             let contacts = Contacts::open(&data_dir)?;
             let inbox = app::inbox::Inbox::open(&data_dir.join("inbox"))?;
 
+            app::logs::set_level(settings.log_level);
             app.manage(AppState::new(data_dir, settings, identity, contacts, inbox));
 
             app::logs::install_subscriber(&app);
@@ -54,14 +55,6 @@ pub fn run() {
             #[cfg(desktop)]
             platform::refresh_and_emit(&app)?;
 
-            #[cfg(windows)]
-            if let Some(window) = app.get_webview_window("main") {
-                // 仅 Win11 22H2+ 启用 Mica；Windows 10/21H2 保持不透明实色窗口。
-                if platform::windows::supports_mica() {
-                    use tauri::window::{Effect, EffectsBuilder};
-                    let _ = window.set_effects(EffectsBuilder::new().effect(Effect::Mica).build());
-                }
-            }
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.show();
             }
@@ -86,11 +79,13 @@ pub fn run() {
             app::commands::get_transfer_status,
             app::commands::list_inbox,
             app::commands::export_inbox_item,
+            app::commands::pick_export_directory,
             app::commands::delete_inbox_item,
             app::commands::get_logs,
             app::commands::clear_logs,
             app::commands::refresh_system_colors,
-            app::commands::window_backdrop,
+            #[cfg(windows)]
+            app::commands::local_addresses,
         ])
         .on_window_event(|window, event| match event {
             WindowEvent::CloseRequested { api, .. } => {

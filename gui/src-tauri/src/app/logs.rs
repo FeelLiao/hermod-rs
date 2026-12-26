@@ -2,21 +2,58 @@
 //! 不自动上传、不写日志文件；提供读取/清空命令和变更事件。
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use serde::{Deserialize, Serialize};
 use tracing::field::{Field, Visit};
-use tracing::{Event, Level, Subscriber};
+use tracing::subscriber::Interest;
+use tracing::{Event, Level, Metadata, Subscriber};
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
 
 use super::events;
 
 pub const CAPACITY: usize = 500;
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+#[repr(u8)]
+pub enum LogLevel {
+    Off,
+    Error,
+    Warn,
+    #[default]
+    Info,
+    Debug,
+    Trace,
+}
+
+impl From<Level> for LogLevel {
+    fn from(level: Level) -> Self {
+        match level {
+            Level::ERROR => Self::Error,
+            Level::WARN => Self::Warn,
+            Level::INFO => Self::Info,
+            Level::DEBUG => Self::Debug,
+            Level::TRACE => Self::Trace,
+        }
+    }
+}
+
 /// 线程安全的环形缓冲。
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct RingBuffer {
     entries: Mutex<VecDeque<String>>,
+    level: AtomicU8,
+}
+
+impl Default for RingBuffer {
+    fn default() -> Self {
+        Self {
+            entries: Mutex::default(),
+            level: AtomicU8::new(LogLevel::default() as u8),
+        }
+    }
 }
 
 impl RingBuffer {
@@ -51,6 +88,11 @@ pub fn shared() -> Arc<RingBuffer> {
     RING.get_or_init(|| Arc::new(RingBuffer::default())).clone()
 }
 
+/// 只影响之后采集的事件；保留已有日志直到用户主动清空。
+pub fn set_level(level: LogLevel) {
+    shared().level.store(level as u8, Ordering::Relaxed);
+}
+
 struct MessageVisitor(String);
 
 impl Visit for MessageVisitor {
@@ -70,7 +112,30 @@ struct RingLayer {
     ring: Arc<RingBuffer>,
 }
 
+fn hermod_event(metadata: &Metadata<'_>) -> bool {
+    metadata.is_event()
+        && matches!(
+            metadata.target().split("::").next(),
+            Some("hermod_core" | "hermod_gui_lib" | "hermod_gui")
+        )
+}
+
 impl<S: Subscriber> Layer<S> for RingLayer {
+    fn register_callsite(&self, metadata: &'static Metadata<'static>) -> Interest {
+        // 只接收 Hermod 事件，避免日志刷新触发 Tauri IPC 日志再引发刷新。
+        if hermod_event(metadata) {
+            // 不能缓存当前级别，否则切换到 Debug 后已访问的调用点仍会被跳过。
+            Interest::sometimes()
+        } else {
+            Interest::never()
+        }
+    }
+
+    fn enabled(&self, metadata: &Metadata<'_>, _ctx: Context<'_, S>) -> bool {
+        hermod_event(metadata)
+            && self.ring.level.load(Ordering::Relaxed) >= LogLevel::from(*metadata.level()) as u8
+    }
+
     fn on_event(&self, event: &Event<'_>, _ctx: Context<'_, S>) {
         let mut visitor = MessageVisitor(String::new());
         event.record(&mut visitor);
@@ -106,7 +171,7 @@ impl<S: Subscriber> Layer<S> for RingLayer {
 pub fn install_subscriber(app: &tauri::AppHandle) {
     events::store_app_handle(app);
     let ring = shared();
-    let subscriber = tracing_subscriber::registry().with(RingLayer { ring: ring.clone() });
+    let subscriber = tracing_subscriber::registry().with(RingLayer { ring });
     // 不覆盖进程内已存在的 subscriber（例如测试环境）；丢弃新构建。
     let _ = tracing::subscriber::set_global_default(subscriber);
     hermod_core::log_info!(
@@ -129,6 +194,43 @@ pub fn clear(app: &tauri::AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn level_settings_are_lowercase_and_default_to_info() {
+        assert_eq!(LogLevel::default(), LogLevel::Info);
+        for name in ["off", "error", "warn", "info", "debug", "trace"] {
+            let level: LogLevel = serde_json::from_value(serde_json::json!(name)).unwrap();
+            assert_eq!(serde_json::to_value(level).unwrap(), name);
+        }
+        assert!(serde_json::from_str::<LogLevel>(r#""unknown""#).is_err());
+    }
+
+    #[test]
+    fn filters_live_callsites_without_recording_ipc() {
+        let ring = Arc::new(RingBuffer::default());
+        let subscriber = tracing_subscriber::registry().with(RingLayer { ring: ring.clone() });
+        tracing::subscriber::with_default(subscriber, || {
+            for (level, count) in [
+                (LogLevel::Off, 0),
+                (LogLevel::Error, 1),
+                (LogLevel::Warn, 2),
+                (LogLevel::Info, 3),
+                (LogLevel::Debug, 4),
+                (LogLevel::Trace, 5),
+                (LogLevel::Off, 0),
+            ] {
+                ring.level.store(level as u8, Ordering::Relaxed);
+                let before = ring.snapshot().len();
+                hermod_core::log_error!("error");
+                hermod_core::log_warn!("warning");
+                hermod_core::log_info!("info");
+                tracing::debug!(target: "hermod_core::session", "debug");
+                tracing::trace!("trace");
+                tracing::error!(target: "tauri::ipc", "ignored");
+                assert_eq!(ring.snapshot().len(), before + count);
+            }
+        });
+    }
 
     #[test]
     fn ring_evicts_oldest_beyond_capacity() {

@@ -13,7 +13,7 @@ const MAX_TOASTS = 4;
 const timers = new Map<number, ReturnType<typeof setTimeout>>();
 let nextId = 1;
 
-export const toastState = reactive<{ items: ToastItem[] }>({ items: [] });
+export const toastState = reactive<{ items: ToastItem[]; quiet: boolean }>({ items: [], quiet: false });
 
 export function dismissToast(id: number): void {
   const index = toastState.items.findIndex((item) => item.id === id);
@@ -26,6 +26,7 @@ export function dismissToast(id: number): void {
 }
 
 function show(tone: ToastTone, message: string, duration = tone === "error" ? 6000 : 4000): number {
+  if (toastState.quiet && (tone === 'info' || tone === 'success')) return 0;
   const id = nextId++;
   toastState.items.push({ id, tone, message });
   while (toastState.items.length > MAX_TOASTS) {

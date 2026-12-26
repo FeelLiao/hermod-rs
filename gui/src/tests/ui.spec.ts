@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 
-import { appPaletteVars, derivePalette, parseHex, rgbTriplet, toHex } from "@/platform/derive";
+import { appPaletteVars, contrast, desktopAccent, derivePalette, parseHex, rgbTriplet, toHex } from "@/platform/derive";
 import type { SystemColors } from "@/bridge/types";
 import { clearToasts, dismissToast, toast, toastState } from "@/ui/shared/toast";
 
@@ -41,6 +41,15 @@ function systemColors(mode: "light" | "dark"): SystemColors {
 }
 
 describe("color derivation", () => {
+  it.each(["light", "dark"] as const)("keeps Windows accent roles legible in %s mode", mode => {
+    const background = parseHex(mode === "dark" ? "#333333" : "#ebebeb")!;
+    for (const color of ["#fff", "#000", "#0078d4", "#ffed00", "#8f35bd", "#a63215"]) {
+      const { ink, fill, label } = desktopAccent(color, mode);
+      expect(contrast(parseHex(ink)!, background)).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(parseHex(fill)!, parseHex(label)!)).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
   it("parses 3/6 digit hex and formats back", () => {
     expect(parseHex("#abc")).toEqual({ r: 170, g: 187, b: 204 });
     expect(parseHex("#0067c0")).toEqual({ r: 0, g: 103, b: 192 });

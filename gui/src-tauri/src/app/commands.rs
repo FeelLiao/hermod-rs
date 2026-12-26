@@ -25,7 +25,7 @@ pub struct Bootstrap {
     pub version: String,
     pub platform: String,
     pub settings: Settings,
-    pub device_id: String,
+    pub device_id: Option<String>,
     pub contacts: Vec<DeviceInfo>,
     pub inbox: Vec<InboxEntry>,
     pub logs: Vec<String>,
@@ -56,7 +56,10 @@ pub fn bootstrap(app: AppHandle, state: State<'_, AppState>) -> Result<Bootstrap
             .lock()
             .map_err(|_| "settings lock poisoned".to_string())?
             .clone(),
-        device_id: state.identity.device_id().to_string(),
+        #[cfg(windows)]
+        device_id: crate::platform::windows::device_id(),
+        #[cfg(not(windows))]
+        device_id: Some(state.identity.device_id().to_string()),
         contacts: contacts_snapshot(&state.contacts),
         inbox: state.inbox.list(),
         logs: logs::snapshot(),
@@ -76,7 +79,7 @@ pub fn get_settings(state: State<'_, AppState>) -> Result<Settings, String> {
 }
 
 #[tauri::command]
-pub fn save_settings(state: State<'_, AppState>, settings: Settings) -> Result<(), String> {
+pub fn save_settings(state: State<'_, AppState>, mut settings: Settings) -> Result<(), String> {
     if settings.version != super::settings::SETTINGS_VERSION {
         return Err(format!(
             "unsupported settings version {} (expected {})",
@@ -85,11 +88,14 @@ pub fn save_settings(state: State<'_, AppState>, settings: Settings) -> Result<(
         ));
     }
     settings.network.validate()?;
-    // 先落盘成功再更新内存，失败保留原内存状态。
-    settings.save(&state.data_dir.join("settings.json"))?;
-    if let Ok(mut current) = state.settings.lock() {
-        *current = settings;
-    }
+    let mut current = state
+        .settings
+        .lock()
+        .map_err(|_| "settings lock poisoned")?;
+    settings.trust = current.trust.clone();
+    settings.save(&settings_path(&state))?;
+    logs::set_level(settings.log_level);
+    *current = settings;
     Ok(())
 }
 
@@ -97,10 +103,13 @@ pub fn save_settings(state: State<'_, AppState>, settings: Settings) -> Result<(
 pub fn reset_settings(state: State<'_, AppState>) -> Result<Settings, String> {
     // 恢复默认只重置偏好（信任/语言/网络），不删除设备身份、联系人和收件箱。
     let default = Settings::default();
+    let mut current = state
+        .settings
+        .lock()
+        .map_err(|_| "settings lock poisoned")?;
     default.save(&settings_path(&state))?;
-    if let Ok(mut current) = state.settings.lock() {
-        *current = default.clone();
-    }
+    logs::set_level(default.log_level);
+    *current = default.clone();
     Ok(default)
 }
 
@@ -111,8 +120,12 @@ fn settings_path(state: &State<'_, AppState>) -> PathBuf {
 // ---------- 信任 ----------
 
 #[tauri::command]
-pub async fn fetch_server_fingerprint(server: String) -> Result<String, String> {
-    trust::fetch_fingerprint(&server).await
+pub async fn fetch_server_fingerprint(
+    state: State<'_, AppState>,
+    server: String,
+) -> Result<String, String> {
+    let family = get_settings(state)?.network.family()?;
+    trust::fetch_fingerprint(&server, family).await
 }
 
 #[tauri::command]
@@ -121,12 +134,14 @@ pub async fn save_trust(
     server: String,
     fingerprint: String,
 ) -> Result<(), String> {
-    let mut settings = get_settings(state.clone())?;
+    let mut current = state
+        .settings
+        .lock()
+        .map_err(|_| "settings lock poisoned")?;
+    let mut settings = current.clone();
     trust::save(&mut settings, &server, &fingerprint)?;
     settings.save(&state.data_dir.join("settings.json"))?;
-    if let Ok(mut current) = state.settings.lock() {
-        *current = settings;
-    }
+    *current = settings;
     Ok(())
 }
 
@@ -217,8 +232,7 @@ pub async fn start_send(
     if state.transfer.has_active() {
         return Err("another transfer is already active".into());
     }
-    let config = state.core_config()?;
-    let options = state.session_options(None, true, true)?;
+    let (config, options) = state.transfer_snapshot(true)?;
     let slot = state
         .transfer
         .acquire()
@@ -247,8 +261,7 @@ pub async fn start_receive_code(
     if state.transfer.has_active() {
         return Err("another transfer is already active".into());
     }
-    let config = state.core_config()?;
-    let options = state.session_options(None, false, false)?;
+    let (config, options) = state.transfer_snapshot(false)?;
     let slot = state
         .transfer
         .acquire()
@@ -278,8 +291,7 @@ pub async fn start_receive_device(
     if state.transfer.has_active() {
         return Err("another transfer is already active".into());
     }
-    let config = state.core_config()?;
-    let options = state.session_options(None, false, false)?;
+    let (config, options) = state.transfer_snapshot(false)?;
     let slot = state
         .transfer
         .acquire()
@@ -323,6 +335,22 @@ pub async fn export_inbox_item(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<Option<String>, String> {
+    let directory = get_settings(state.clone())?.export_directory;
+    let dest = match directory {
+        Some(path) if path.is_absolute() && path.is_dir() => path,
+        _ => match pick_export_directory(window).await? {
+            Some(path) => path,
+            None => return Ok(None),
+        },
+    };
+    state
+        .inbox
+        .export(&id, &dest)
+        .map(|path| Some(path.to_string_lossy().to_string()))
+}
+
+#[tauri::command]
+pub async fn pick_export_directory(window: WebviewWindow) -> Result<Option<PathBuf>, String> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     window.dialog().file().pick_folder(move |folder| {
         let _ = tx.send(folder);
@@ -334,10 +362,7 @@ pub async fn export_inbox_item(
         FilePath::Path(p) => p,
         FilePath::Url(url) => PathBuf::from(url.path()),
     };
-    state
-        .inbox
-        .export(&id, &dest)
-        .map(|path| Some(path.to_string_lossy().to_string()))
+    Ok(Some(dest))
 }
 
 #[tauri::command]
@@ -372,14 +397,8 @@ pub fn refresh_system_colors(app: AppHandle) -> Result<(), String> {
     crate::platform::refresh_and_emit(&app)
 }
 
-// ---------- 窗口外观 ----------
-
-/// 当前窗口的实际背景模式：Windows 11 22H2+ 为 "mica"，其余为 "solid"。
+#[cfg(windows)]
 #[tauri::command]
-pub fn window_backdrop() -> &'static str {
-    #[cfg(windows)]
-    if crate::platform::windows::supports_mica() {
-        return "mica";
-    }
-    "solid"
+pub async fn local_addresses() -> Result<crate::platform::windows::Addresses, String> {
+    crate::platform::windows::addresses().map_err(|e| e.to_string())
 }

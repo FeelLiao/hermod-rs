@@ -1,27 +1,49 @@
 /** 系统颜色 token → CSS 变量映射（明暗模式 + 强调色跟随系统）。 */
-import type { SystemColors } from "@/bridge/types";
+import type { Settings, SystemColors } from "@/bridge/types";
 import { modeStore } from "@/ui/shared/mode";
 
-import { appPaletteVars, derivePalette, parseHex, rgbTriplet } from "./derive";
+import { appPaletteVars, derivePalette, desktopAccent } from "./derive";
+
+let system: SystemColors | undefined;
+let preference: Settings['theme'] = 'system';
+
+export function setTheme(theme: Settings['theme'] = 'system'): void {
+  preference = theme;
+  if (system) render(system);
+  else setMode(theme === 'system' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : theme);
+}
+
+function setMode(mode: SystemColors['mode']) {
+  document.documentElement.dataset.mode = mode;
+  document.documentElement.style.colorScheme = mode;
+  modeStore.mode = mode;
+}
 
 export function applySystemColors(payload: SystemColors): void {
-  const root = document.documentElement;
-  const palette = derivePalette(payload);
+  system = payload;
+  render(payload);
+}
 
-  root.dataset.mode = payload.mode;
-  root.style.colorScheme = payload.mode;
-  modeStore.mode = payload.mode;
+function render(payload: SystemColors) {
+  const root = document.documentElement;
+  const mode = preference === 'system' ? payload.mode : preference;
+  const dark = mode === 'dark';
+  // The WinRT foreground belongs to the OS theme, not a forced app theme.
+  const palette = derivePalette(preference === 'system' ? payload : { mode, tokens: {
+    ...payload.tokens, background: dark ? '#202020' : '#f3f3f3', foreground: dark ? '#ffffff' : '#242424',
+    surface: dark ? '#292929' : '#ffffff', surfaceAlt: dark ? '#1f1f1f' : '#fafafa',
+  }});
+  setMode(mode);
 
   for (const [name, value] of Object.entries(appPaletteVars(palette))) {
     root.style.setProperty(name, value);
   }
 
-  // VFluent3 以 `rgb(var(--fv-primary-bgcolor))` 消费三元组。
-  // 旧代码写入的 `--fv-accent-default` 在库中并不存在，已移除。
-  const accent = parseHex(palette.accent);
-  if (accent) {
-    const triplet = rgbTriplet(accent);
-    root.style.setProperty("--fv-primary-bgcolor", triplet);
-    root.style.setProperty("--fv-primary-color", triplet);
+  if (__HERMOD_PLATFORM__ === "windows") {
+    const { ink, fill, label } = desktopAccent(palette.accent, mode);
+    root.style.setProperty("--win-accent-ink", ink);
+    root.style.setProperty("--win-accent-shade", label === "#ffffff" ? "black" : "white");
+    root.style.setProperty("--h-accent", fill);
+    root.style.setProperty("--h-on-accent", label);
   }
 }

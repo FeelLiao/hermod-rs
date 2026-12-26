@@ -100,14 +100,12 @@ where
     }
 }
 
-/// 日志层从任意线程发事件用：setup 阶段注册的 AppHandle。
+static HANDLE: std::sync::OnceLock<AppHandle> = std::sync::OnceLock::new();
+
 pub(crate) fn app_handle() -> Option<AppHandle> {
-    static HANDLE: std::sync::OnceLock<AppHandle> = std::sync::OnceLock::new();
     HANDLE.get().cloned()
 }
 
-/// 由 setup 阶段注册，供日志层在任意线程取到 AppHandle。
 pub(crate) fn store_app_handle(app: &AppHandle) {
-    static HANDLE: std::sync::OnceLock<AppHandle> = std::sync::OnceLock::new();
     let _ = HANDLE.set(app.clone());
 }

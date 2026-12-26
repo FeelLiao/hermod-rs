@@ -4,6 +4,7 @@ import { useI18n } from "vue-i18n";
 
 import {
   AppBadge,
+  AppButton,
   AppCard,
   AppDialog,
   AppEmptyState,
@@ -17,6 +18,7 @@ import type { DeviceInfo } from "@/bridge/types";
 import { devicesStore } from "@/stores/devices";
 
 const { t } = useI18n();
+const desktop = __HERMOD_PLATFORM__ === "windows";
 
 const renamingId = ref<string | null>(null);
 const renameValue = ref("");
@@ -84,22 +86,16 @@ async function confirmRemove(): Promise<void> {
 
 <template>
   <section class="h-page">
-    <AppPageHeader :title="t('devices.title')" divider />
-
-    <AppCard v-if="devicesStore.devices.length > 0">
-      <template #header>
-        <span class="h-card-heading">
-          <AppIcon name="devices" :size="20" class="h-card-heading-icon" />
-          <span class="f-subtitle-2">{{ t("devices.title") }}</span>
-        </span>
-      </template>
-      <template #actions>
+    <AppPageHeader :title="t('devices.title')" divider>
+      <template v-if="devicesStore.devices.length" #actions>
         <AppBadge tone="neutral">
           {{ t("devices.count", { count: devicesStore.devices.length }) }}
         </AppBadge>
       </template>
 
-      <TransitionGroup name="list" tag="ul" class="-mx-4 -mb-4 flex list-none flex-col p-0">
+    </AppPageHeader>
+    <AppCard v-if="devicesStore.devices.length > 0" :padded="false" class="overflow-hidden">
+      <TransitionGroup name="list" tag="ul" class="flex list-none flex-col p-0">
         <li
           v-for="device in devicesStore.devices"
           :key="device.id"
@@ -185,7 +181,11 @@ async function confirmRemove(): Promise<void> {
       </TransitionGroup>
     </AppCard>
 
-    <AppEmptyState v-else icon="devices" :title="t('devices.empty')" :message="t('devices.emptyHint')" />
+    <AppEmptyState v-else icon="devices" :title="t('devices.empty')" :message="t('devices.emptyHint')">
+      <AppButton v-if="desktop" @click="$router.push('/transfer')">
+        <AppIcon name="send" />{{ t('transfer.sendTitle') }}
+      </AppButton>
+    </AppEmptyState>
 
     <AppDialog
       :open="pendingRemove !== null"

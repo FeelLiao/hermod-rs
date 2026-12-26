@@ -1,212 +1,152 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRoute } from "vue-router";
-
 import AppIcon from "../shared/Icon.vue";
 import type { IconName } from "../shared/icons";
 import { navItems, primaryNavItems, secondaryNavItems } from "../shared/nav";
 import { toast } from "../shared/toast";
 import TitleBar from "./TitleBar.vue";
+import { settingsStore } from '@/stores/settings';
 import { appStore } from "@/stores/app";
 import { inboxStore } from "@/stores/inbox";
 import { transferStore } from "@/stores/transfer";
+import { commands } from "@/bridge/commands";
 
 const { t } = useI18n();
 const route = useRoute();
-
-const SIDEBAR_KEY = "hermod.sidebar.collapsed";
-
-/** 默认折叠为 56px 图标栏（对齐 Argus / Win11 设置）；仅当用户显式展开后记住 "0"。 */
-function readCollapsed(): boolean {
-  try {
-    return localStorage.getItem(SIDEBAR_KEY) !== "0";
-  } catch {
-    return true;
-  }
-}
-
-const collapsed = ref(readCollapsed());
-
-watch(collapsed, (value) => {
-  try {
-    localStorage.setItem(SIDEBAR_KEY, value ? "1" : "0");
-  } catch {
-    // 持久化失败时仅影响下次启动的默认状态。
-  }
-});
-
-function toggleSidebar(): void {
-  collapsed.value = !collapsed.value;
-}
-
-const iconMap: Record<string, IconName> = {
-  transfer: "transfer",
-  receive: "inbox",
-  devices: "devices",
-  settings: "settings",
-  about: "info",
-  diagnostics: "diagnostics",
+const groups = [primaryNavItems, secondaryNavItems];
+const icons: Record<string, IconName> = {
+  transfer: "send", receive: "download", devices: "devices",
+  settings: "settings", about: "info", diagnostics: "diagnostics",
 };
-
-function isActive(path: string): boolean {
-  return route.path === path;
+const key = "hermod.sidebar.collapsed";
+const expanded = ref(false);
+try { expanded.value = localStorage.getItem(key) === "0"; } catch { /* session only */ }
+function toggleSidebar() {
+  expanded.value = !expanded.value;
+  try { localStorage.setItem(key, expanded.value ? "0" : "1"); } catch { /* session only */ }
 }
 
-const activeIndex = computed(() => {
-  const index = navItems.findIndex((item) => item.route === route.path);
-  return index >= 0 ? index : 0;
-});
+const rail = ref<HTMLElement>();
+const canvas = ref<HTMLElement>();
+const indicator = ref<number>();
+const index = computed(() => navItems.findIndex(item => item.route === route.path));
+const direction = ref("forward");
+watch(index, (next, previous) => { direction.value = next >= previous ? "forward" : "back"; });
 
-const pageDirection = ref<"right" | "left">("right");
-watch(activeIndex, (next, previous) => {
-  pageDirection.value = next >= previous ? "right" : "left";
-});
-
-const versionText = computed(() => (appStore.version ? `v${appStore.version}` : "—"));
-const deviceShort = computed(() => (appStore.deviceId ? appStore.deviceId.slice(0, 8) : "—"));
-
-const statusDotClass = computed(() => {
-  switch (transferStore.phase) {
-    case "preparing":
-    case "waiting":
-    case "transferring":
-      return "bg-brand-background";
-    case "completed":
-      return "bg-success";
-    case "failed":
-      return "bg-danger";
-    case "cancelled":
-      return "bg-warning";
-    default:
-      return "bg-neutral-foreground-3";
+// Measure the actual target: the utilities group is bottom-aligned, not a fixed row offset.
+function alignIndicator() {
+  const link = rail.value?.querySelector<HTMLElement>('[aria-current="page"]');
+  if (link && rail.value) {
+    const box = link.getBoundingClientRect();
+    indicator.value = box.top - rail.value.getBoundingClientRect().top + rail.value.scrollTop + box.height / 2;
   }
-});
+}
+const observer = new ResizeObserver(alignIndicator);
+onMounted(() => { if (rail.value) observer.observe(rail.value); });
+onBeforeUnmount(() => observer.disconnect());
+watch(index, alignIndicator, { flush: "post" });
+function resetScroll() { if (canvas.value) canvas.value.scrollTop = 0; }
 
-async function copyDeviceId(): Promise<void> {
-  if (!appStore.deviceId) return;
+const tone = computed(() => ({
+  idle: "bg-neutral-foreground-3", preparing: "bg-brand-background", waiting: "bg-brand-background",
+  transferring: "bg-brand-background", completed: "bg-success", failed: "bg-danger", cancelled: "bg-warning",
+})[transferStore.phase]);
+const addresses = ref<Awaited<ReturnType<typeof commands.localAddresses>>>({ ipv4: null, ipv6: null });
+const showNetwork = computed(() => settingsStore.settings != null && !settingsStore.settings.hideNetwork);
+watch(showNetwork, visible => { if (visible) void refreshAddresses(); });
+const networkFields = computed(() => [
+  { label: t('shell.ipv4'), value: addresses.value.ipv4 },
+  { label: t('shell.ipv6'), value: addresses.value.ipv6 },
+]);
+let refreshing = false;
+async function refreshAddresses() {
+  if (refreshing || document.hidden || !showNetwork.value) return;
+  refreshing = true;
   try {
-    await navigator.clipboard.writeText(appStore.deviceId);
-    toast.success(t("common.copied"));
+    addresses.value = await commands.localAddresses();
   } catch {
-    toast.error(t("common.copyFailed"));
-  }
+    addresses.value = { ipv4: null, ipv6: null };
+  } finally { refreshing = false; }
+}
+let refreshTimer: number;
+onMounted(() => {
+  void refreshAddresses();
+  window.addEventListener('focus', refreshAddresses);
+  window.addEventListener('online', refreshAddresses);
+  window.addEventListener('offline', refreshAddresses);
+  refreshTimer = window.setInterval(refreshAddresses, 30000);
+});
+onBeforeUnmount(() => {
+  window.clearInterval(refreshTimer);
+  window.removeEventListener('focus', refreshAddresses);
+  window.removeEventListener('online', refreshAddresses);
+  window.removeEventListener('offline', refreshAddresses);
+});
+
+async function copyValue(value: string | null) {
+  if (!value) return;
+  try {
+    await navigator.clipboard.writeText(value);
+    toast.success(t("common.copied"));
+  } catch { toast.error(t("common.copyFailed")); }
 }
 </script>
 
 <template>
-  <div class="app-window flex h-full w-full flex-col overflow-hidden bg-window-background text-neutral-foreground-1">
+  <div class="app-window flex size-full flex-col overflow-hidden bg-window-background text-neutral-foreground-1">
     <TitleBar />
-
     <div class="flex min-h-0 flex-1">
-      <aside
-        class="flex shrink-0 flex-col gap-1 overflow-hidden px-2 pb-2 pt-2 transition-[width] duration-fluent-gentle ease-fluent-decelerate-max"
-        :class="collapsed ? 'w-14' : 'w-60'"
-      >
-        <button
-          type="button"
-          class="relative flex h-10 w-full shrink-0 items-center justify-center rounded-fluent-md text-neutral-foreground-2 transition-colors duration-fluent-faster ease-fluent-linear hover:bg-subtle-background-hover hover:text-neutral-foreground-1 active:bg-subtle-background-pressed focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-compound-brand-stroke"
-          :title="collapsed ? t('nav.expandSidebar') : t('nav.collapseSidebar')"
-          :aria-label="collapsed ? t('nav.expandSidebar') : t('nav.collapseSidebar')"
-          :aria-expanded="!collapsed"
-          @click="toggleSidebar"
-        >
+      <nav ref="rail" :aria-label="t('shell.navigation')" :data-expanded="expanded"
+        class="win-rail relative flex shrink-0 flex-col gap-1 overflow-x-hidden overflow-y-auto px-2 pb-2 select-none">
+        <button type="button" class="win-link w-10" :aria-expanded="expanded" @click="toggleSidebar"
+          :title="t(expanded ? 'nav.collapseSidebar' : 'nav.expandSidebar')"
+          :aria-label="t(expanded ? 'nav.collapseSidebar' : 'nav.expandSidebar')">
           <AppIcon name="menu" :size="20" />
         </button>
-
-        <nav class="flex w-full flex-col gap-1" :aria-label="t('shell.navigation')">
-          <router-link
-            v-for="item in primaryNavItems"
-            :key="item.name"
-            :to="item.route"
-            class="relative flex h-10 w-full shrink-0 items-center gap-3 rounded-fluent-md px-3 text-body-1 font-medium text-neutral-foreground-2 no-underline transition-colors duration-fluent-faster ease-fluent-linear hover:bg-subtle-background-hover hover:text-neutral-foreground-1 active:bg-subtle-background-pressed focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-compound-brand-stroke"
-            :class="[collapsed && 'justify-center px-0', isActive(item.route) && 'bg-subtle-background-selected']"
-            :title="collapsed ? t(`nav.${item.name}`) : undefined"
-            :aria-current="isActive(item.route) ? 'page' : undefined"
-          >
-            <span
-              class="pointer-events-none absolute -left-2 top-1/2 h-4 w-[3px] -translate-y-1/2 rounded-fluent-sm bg-compound-brand-stroke transition-all duration-fluent-gentle ease-fluent-decelerate-max"
-              :class="isActive(item.route) ? 'scale-y-100 opacity-100' : 'scale-y-0 opacity-0'"
-              aria-hidden="true"
-            />
-            <AppIcon
-              :name="iconMap[item.name] ?? 'file'"
-              :size="20"
-              :class="isActive(item.route) ? 'text-brand-foreground-1' : ''"
-            />
-            <span v-if="!collapsed" class="truncate">{{ t(`nav.${item.name}`) }}</span>
+        <div v-for="(group, i) in groups" :key="i" class="flex flex-col gap-1" :class="i > 0 && 'mt-auto pt-3'">
+          <router-link v-for="item in group" :key="item.name" :to="item.route" class="win-link"
+            :aria-label="t(`nav.${item.name}`)" :title="expanded ? undefined : t(`nav.${item.name}`)">
+            <AppIcon :name="icons[item.name] ?? 'file'" :size="20" />
+            <span class="truncate">{{ t(`nav.${item.name}`) }}</span>
           </router-link>
-        </nav>
-
-        <nav class="mt-auto flex w-full flex-col gap-1 pt-2" :aria-label="t('shell.navigation')">
-          <router-link
-            v-for="item in secondaryNavItems"
-            :key="item.name"
-            :to="item.route"
-            class="relative flex h-10 w-full shrink-0 items-center gap-3 rounded-fluent-md px-3 text-body-1 font-medium text-neutral-foreground-2 no-underline transition-colors duration-fluent-faster ease-fluent-linear hover:bg-subtle-background-hover hover:text-neutral-foreground-1 active:bg-subtle-background-pressed focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-compound-brand-stroke"
-            :class="[collapsed && 'justify-center px-0', isActive(item.route) && 'bg-subtle-background-selected']"
-            :title="collapsed ? t(`nav.${item.name}`) : undefined"
-            :aria-current="isActive(item.route) ? 'page' : undefined"
-          >
-            <span
-              class="pointer-events-none absolute -left-2 top-1/2 h-4 w-[3px] -translate-y-1/2 rounded-fluent-sm bg-compound-brand-stroke transition-all duration-fluent-gentle ease-fluent-decelerate-max"
-              :class="isActive(item.route) ? 'scale-y-100 opacity-100' : 'scale-y-0 opacity-0'"
-              aria-hidden="true"
-            />
-            <AppIcon
-              :name="iconMap[item.name] ?? 'file'"
-              :size="20"
-              :class="isActive(item.route) ? 'text-brand-foreground-1' : ''"
-            />
-            <span v-if="!collapsed" class="truncate">{{ t(`nav.${item.name}`) }}</span>
-          </router-link>
-        </nav>
-      </aside>
-
-      <main
-        class="app-canvas m-2 ml-1 flex min-w-0 flex-1 overflow-y-auto rounded-fluent-2xl bg-neutral-background-2 px-[var(--h-page-padding-x)] py-[var(--h-page-padding-y)]"
-      >
+        </div>
+        <span v-if="indicator != null" aria-hidden="true" class="win-indicator pointer-events-none absolute top-0 left-2 h-4 rounded-full bg-compound-brand-stroke"
+          :style="{ transform: `translateY(calc(${indicator}px - 50%))` }" />
+      </nav>
+      <main ref="canvas" class="app-canvas mx-2 ml-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto rounded-fluent-2xl px-(--h-page-padding-x) py-(--h-page-padding-y)">
         <router-view v-slot="{ Component }">
-          <transition
-            name="page"
-            mode="out-in"
-            :enter-from-class="pageDirection === 'right' ? 'page-from-right' : 'page-from-left'"
-          >
+          <Transition :name="direction" @before-enter="resetScroll">
             <component :is="Component" />
-          </transition>
+          </Transition>
         </router-view>
       </main>
     </div>
-
-    <footer
-      class="flex h-8 shrink-0 items-center justify-between gap-4 border-t border-neutral-stroke-2 px-3.5 text-caption-1 text-neutral-foreground-2 select-none"
-    >
-      <div class="flex min-w-0 items-center gap-3.5">
-        <span
-          class="inline-flex h-5 shrink-0 items-center rounded-full border border-neutral-stroke-2 bg-neutral-background-3 px-2 text-caption-1 font-semibold text-neutral-foreground-2"
-        >
-          {{ versionText }}
-        </span>
-        <button
-          type="button"
-          class="inline-flex min-w-0 items-center gap-1.5 text-caption-1 text-neutral-foreground-2 transition-colors duration-fluent-faster ease-fluent-linear hover:text-neutral-foreground-1 disabled:cursor-default"
-          :title="appStore.deviceId || t('shell.deviceId')"
-          :disabled="!appStore.deviceId"
-          @click="copyDeviceId"
-        >
-          <span class="truncate">{{ t("shell.deviceId") }}</span>
-          <span class="font-mono">{{ deviceShort }}</span>
-        </button>
-      </div>
-      <div class="flex shrink-0 items-center gap-3.5">
-        <span class="inline-flex items-center gap-1.5 whitespace-nowrap">
-          <span class="h-1.5 w-1.5 shrink-0 rounded-full" :class="statusDotClass" aria-hidden="true" />
-          {{ t(`transfer.status.${transferStore.phase}`) }}
-        </span>
-        <span class="whitespace-nowrap">
-          {{ t("shell.inboxCount", { count: inboxStore.items.length }) }}
-        </span>
-      </div>
+    <footer class="flex min-h-9 shrink-0 flex-wrap items-center gap-x-3 px-3 text-caption-1 text-neutral-foreground-2 select-none">
+      <router-link to="/about" class="rounded-fluent-md bg-subtle-background-selected px-2 py-0.5 font-medium max-lg:hidden" :title="t('nav.about')">{{ appStore.version ? `v${appStore.version}` : '—' }}</router-link>
+      <template v-if="showNetwork">
+      <button class="flex h-8 shrink-0 items-center gap-2 hover:text-neutral-foreground-1" :disabled="!appStore.deviceId" @click="copyValue(appStore.deviceId)"
+        :title="`${t('shell.windowsId')}: ${appStore.deviceId || t('shell.unavailable')}`" :aria-label="`${t('common.copy')} ${t('shell.windowsId')}`">
+        <AppIcon name="devices" /><span class="max-xl:hidden">{{ t('shell.deviceId') }}</span>
+        <span class="font-mono">{{ appStore.deviceId ? appStore.deviceId.slice(0, 8) + '…' : '—' }}</span>
+      </button>
+      <button v-for="field in networkFields" :key="field.label" type="button"
+        class="flex h-8 min-w-0 items-center gap-1.5 rounded-fluent-md px-1 enabled:hover:bg-subtle-background-hover"
+        :title="`${field.label}: ${field.value || t('shell.unavailable')}`" :disabled="!field.value"
+        :aria-label="`${t('common.copy')} ${field.label}: ${field.value || t('shell.unavailable')}`"
+        @click="copyValue(field.value)">
+        <span class="shrink-0 text-neutral-foreground-3">{{ field.label }}</span>
+        <span class="truncate font-mono">{{ field.value || '—' }}</span>
+      </button>
+      </template>
+      <span class="ml-auto flex min-w-0 items-center gap-2" role="status">
+        <span class="size-1.5 shrink-0 rounded-full" :class="tone" />
+        <span class="truncate">{{ t(`transfer.status.${transferStore.phase}`) }}</span>
+      </span>
+      <router-link to="/receive" class="flex shrink-0 items-center gap-2 hover:text-neutral-foreground-1">
+        <AppIcon name="inbox" /><span class="max-lg:sr-only">{{ t('shell.inboxCount', { count: inboxStore.items.length }) }}</span><span class="lg:hidden" aria-hidden="true">{{ inboxStore.items.length }}</span>
+      </router-link>
     </footer>
   </div>
 </template>

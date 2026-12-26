@@ -8,6 +8,8 @@ import {
   type AppLocale,
 } from "@/i18n";
 import type { Settings } from "@/bridge/types";
+import { setTheme } from "@/platform/colors";
+import { toastState } from "@/ui/shared/toast";
 
 export interface SettingsStore {
   settings: Settings | null;
@@ -20,10 +22,16 @@ export const settingsStore: SettingsStore = reactive({
 /** bootstrap / get_settings / save 之后统一灌入。 */
 export function applySettingsToStores(settings: Settings): void {
   settingsStore.settings = settings;
+  if (__HERMOD_PLATFORM__ === 'windows') {
+    setTheme(settings.theme);
+    document.documentElement.toggleAttribute('data-reduce-motion', !!settings.reduceMotion);
+    toastState.quiet = !!settings.quiet;
+  }
   if (settings.locale === "zh-CN" || settings.locale === "en") {
     i18n.global.locale.value = settings.locale;
   } else {
     i18n.global.locale.value = systemLocale();
+    clearPersistedLocale();
   }
 }
 

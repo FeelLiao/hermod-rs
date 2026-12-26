@@ -1,11 +1,10 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, toRaw, watch } from "vue";
+import { computed, ref, toRaw, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
 import {
   AppButton,
   AppDialog,
-  AppExpander,
   AppIcon,
   AppPageHeader,
   AppSegmented,
@@ -18,9 +17,12 @@ import type { NetworkSettings, Settings } from "@/bridge/types";
 import type { AppLocale } from "@/i18n";
 import { applySettingsToStores, setLocale, settingsStore } from "@/stores/settings";
 import SettingsCard from "./SettingsCard.vue";
+import NetworkEditor from "./NetworkEditor.vue";
+import DesktopPreferences from "./DesktopPreferences.vue";
 
 type LocaleMode = "system" | AppLocale;
 
+const desktop = __HERMOD_PLATFORM__ === "windows";
 const { t } = useI18n();
 const settings = computed(() => settingsStore.settings);
 const network = computed(() => settings.value?.network);
@@ -31,11 +33,11 @@ const fetchedFingerprint = ref<string | null>(null);
 const manualFingerprint = ref("");
 const fetching = ref(false);
 const savingTrust = ref(false);
-const saveNotice = ref<string | null>(null);
-let noticeTimer: ReturnType<typeof setTimeout> | null = null;
+const savingPreferences = ref(false);
 
 const resetOpen = ref(false);
 const resetting = ref(false);
+const writing = computed(() => savingTrust.value || savingPreferences.value || resetting.value);
 
 function syncDraft(): void {
   const current = settings.value;
@@ -60,6 +62,7 @@ watch(
 );
 
 async function persistSettings(next: Settings): Promise<boolean> {
+  savingPreferences.value = true;
   try {
     await commands.saveSettings(next);
     applySettingsToStores(next);
@@ -67,6 +70,8 @@ async function persistSettings(next: Settings): Promise<boolean> {
   } catch (error) {
     toast.error(t("settings.saveFailed", { error: String(error) }));
     return false;
+  } finally {
+    savingPreferences.value = false;
   }
 }
 
@@ -84,6 +89,7 @@ const localeOptions = computed<{ value: LocaleMode; label: string }[]>(() => [
 ]);
 
 async function onLocaleChange(value: string): Promise<void> {
+  if (writing.value) return;
   const nextLocale: AppLocale | null = value === "zh-CN" || value === "en" ? value : null;
   const rawPrevious = settingsStore.settings?.locale;
   const previous: AppLocale | null =
@@ -102,6 +108,15 @@ async function onLocaleChange(value: string): Promise<void> {
 
 // ---------- 服务器信任 ----------
 
+// An edited host must never inherit a previous host's fetched or saved fingerprint.
+function editServer(value: string): void {
+  if (value.trim() !== serverUrl.value.trim()) {
+    fetchedFingerprint.value = null;
+    manualFingerprint.value = "";
+  }
+  serverUrl.value = value;
+}
+
 const fingerprintTrimmed = computed(() => manualFingerprint.value.trim());
 const fingerprintValid = computed(() => /^[0-9a-fA-F]{64}$/.test(fingerprintTrimmed.value));
 const fingerprintError = computed(() =>
@@ -113,7 +128,7 @@ const canSaveTrust = computed(
   () =>
     serverUrl.value.trim().length > 0 &&
     fingerprintValid.value &&
-    !savingTrust.value &&
+    !writing.value &&
     !fetching.value,
 );
 
@@ -139,15 +154,13 @@ async function saveTrust(): Promise<void> {
   try {
     await commands.saveTrust(serverUrl.value.trim(), fingerprintTrimmed.value);
     fetchedFingerprint.value = null;
-    saveNotice.value = t("settings.saved");
-    if (noticeTimer !== null) clearTimeout(noticeTimer);
-    noticeTimer = setTimeout(() => {
-      saveNotice.value = null;
-      noticeTimer = null;
-    }, 2000);
+    if (settings.value) {
+      settings.value.trust = { server: serverUrl.value.trim(), fingerprint: fingerprintTrimmed.value };
+    }
     toast.success(t("settings.saved"));
     try {
       applySettingsToStores(await commands.getSettings());
+      syncDraft();
     } catch {
       // 保存已成功；刷新失败时保留当前 store 状态。
     }
@@ -170,6 +183,7 @@ const congestionOptions = computed(() => [
   { value: "auto", label: t("settings.optionAuto") },
   { value: "bbr", label: "BBR" },
   { value: "cubic", label: "CUBIC" },
+  { value: "newreno", label: "NewReno" },
 ]);
 
 const profileOptions = computed(() => [
@@ -201,12 +215,16 @@ const tuningRows = computed<{ label: string; value: string }[]>(() => {
   ];
 });
 
-async function saveNetwork(patch: Partial<NetworkSettings>): Promise<void> {
+async function savePreferences(patch: Partial<Settings>): Promise<boolean> {
   const current = settings.value;
-  if (!current) return;
+  if (!current || writing.value) return false;
   const next: Settings = structuredClone(toRaw(current));
-  Object.assign(next.network, patch);
-  await persistSettings(next);
+  return persistSettings(Object.assign(next, patch));
+}
+
+async function saveNetwork(patch: Partial<NetworkSettings>): Promise<boolean> {
+  if (!network.value) return false;
+  return savePreferences({ network: { ...network.value, ...patch } });
 }
 
 // ---------- 重置 ----------
@@ -236,93 +254,78 @@ async function confirmReset(): Promise<void> {
   }
 }
 
-onBeforeUnmount(() => {
-  if (noticeTimer !== null) clearTimeout(noticeTimer);
-});
 </script>
 
 <template>
-  <section class="h-page">
-    <AppPageHeader
-      :title="t('settings.title')"
-      :description="t('settings.subtitle')"
-      divider
-    />
+  <section class="h-page @container">
+    <AppPageHeader :title="t('settings.title')" />
 
     <section class="flex flex-col gap-3">
       <h2 class="f-subtitle-2 m-0 text-neutral-foreground-1">{{ t("settings.basic") }}</h2>
       <div class="flex flex-col gap-2">
         <SettingsCard icon="globe" :title="t('settings.language')" :desc="t('settings.languageDesc')">
+          <AppSelect
+            class="w-full"
+            :class="!desktop && '@md:hidden!'"
+            :model-value="localeMode"
+            :options="localeOptions"
+            :aria-label="t('settings.language')"
+            :disabled="writing"
+            @update:model-value="onLocaleChange"
+          />
           <AppSegmented
+            v-if="!desktop"
+            class="@max-md:hidden!"
+            :disabled="writing"
             :model-value="localeMode"
             :options="localeOptions"
             :aria-label="t('settings.language')"
             @update:model-value="onLocaleChange"
           />
         </SettingsCard>
-      </div>
-    </section>
-
-    <section class="flex flex-col gap-3">
-      <h2 class="f-subtitle-2 m-0 text-neutral-foreground-1">{{ t("settings.trustTitle") }}</h2>
-      <div class="flex flex-col gap-2">
-        <SettingsCard icon="globe" :title="t('settings.serverUrl')" :desc="t('settings.trustHint')">
-          <div class="flex w-[460px] max-w-full min-w-[240px] items-end gap-2 max-[760px]:w-full">
-            <AppTextField
-              v-model="serverUrl"
-              class="min-w-0 flex-1"
-              :placeholder="'https://signal.example.com'"
-              :aria-label="t('settings.serverUrl')"
-              :disabled="fetching"
-            />
-            <AppButton
-              variant="secondary"
-              :disabled="fetching || serverUrl.trim().length === 0"
-              @click="fetchFingerprint"
-            >
-              <AppIcon name="refresh" :size="16" />
-              {{ fetching ? t("settings.fetching") : t("settings.fetchFingerprint") }}
-            </AppButton>
-          </div>
+        <DesktopPreferences v-if="desktop && settings" :settings="settings" :disabled="writing" :save="savePreferences" />
+        <SettingsCard icon="shield" :title="t('settings.trustTitle')" :desc="settings?.trust.server ?? t('settings.serverUrl')">
+          <template #details>
+            <div class="flex flex-col gap-4">
+              <div class="flex flex-col items-end gap-2 @md:flex-row">
+                <AppTextField
+                  :model-value="serverUrl"
+                  class="w-full min-w-0 @md:flex-1"
+                  placeholder="wss://signal.example.com:4376"
+                  :label="t('settings.serverUrl')"
+                  :disabled="fetching || savingTrust"
+                  @update:model-value="editServer"
+                />
+                <AppButton
+                  variant="secondary"
+                  :disabled="fetching || savingTrust || serverUrl.trim().length === 0"
+                  @click="fetchFingerprint"
+                >
+                  <AppIcon name="refresh" :class="fetching && 'motion-safe:animate-spin'" />
+                  {{ fetching ? t("settings.fetching") : t("settings.fetchFingerprint") }}
+                </AppButton>
+              </div>
+              <AppTextField
+                v-model="manualFingerprint"
+                :label="t('settings.fingerprint')"
+                :disabled="fetching || savingTrust"
+                :error="fingerprintError"
+                mono
+              />
+              <div v-if="fetchedFingerprint" class="text-caption-1" role="status">
+                <p class="text-neutral-foreground-2">{{ t('settings.fetchedFingerprint') }}</p>
+                <code class="select-all break-all">{{ fetchedFingerprint }}</code>
+              </div>
+              <div class="flex flex-wrap items-center justify-end gap-3">
+                <p class="mr-auto flex-[1_1_16rem] text-caption-1 text-neutral-foreground-2">{{ t('settings.trustHint') }}</p>
+                <AppButton variant="primary" :disabled="!canSaveTrust" @click="saveTrust">
+                  <AppIcon name="shield" :size="16" />
+                  {{ t("settings.confirmTrust") }}
+                </AppButton>
+              </div>
+            </div>
+          </template>
         </SettingsCard>
-
-        <div
-          v-if="fetchedFingerprint"
-          class="flex flex-col gap-1 rounded-fluent-xl border border-neutral-stroke-2 bg-neutral-background-1 p-4"
-        >
-          <span class="f-caption-1 text-neutral-foreground-2">
-            {{ t("settings.fetchedFingerprint") }}
-          </span>
-          <code class="h-mono break-all text-caption-1 select-all text-neutral-foreground-1">
-            {{ fetchedFingerprint }}
-          </code>
-        </div>
-
-        <SettingsCard icon="shield" :title="t('settings.fingerprint')">
-          <AppTextField
-            v-model="manualFingerprint"
-            class="w-[460px] max-w-full min-w-[240px]"
-            :aria-label="t('settings.fingerprint')"
-            :disabled="savingTrust"
-            :error="fingerprintError"
-            mono
-          />
-        </SettingsCard>
-
-        <div class="flex flex-wrap items-center justify-end gap-3">
-          <span
-            v-if="saveNotice"
-            class="mr-auto inline-flex items-center gap-1.5 text-caption-1 text-success"
-            role="status"
-          >
-            <AppIcon name="success" :size="16" />
-            {{ saveNotice }}
-          </span>
-          <AppButton variant="primary" :disabled="!canSaveTrust" @click="saveTrust">
-            <AppIcon name="shield" :size="16" />
-            {{ t("settings.confirmTrust") }}
-          </AppButton>
-        </div>
       </div>
     </section>
 
@@ -335,6 +338,8 @@ onBeforeUnmount(() => {
           :desc="t('settings.ipFamilyDesc')"
         >
           <AppSelect
+            :disabled="writing"
+            class="w-full"
             :model-value="network.ipFamily"
             :options="ipFamilyOptions"
             :aria-label="t('settings.fields.ipFamily')"
@@ -350,6 +355,8 @@ onBeforeUnmount(() => {
           :desc="t('settings.congestionDesc')"
         >
           <AppSelect
+            :disabled="writing"
+            class="w-full"
             :model-value="network.congestion"
             :options="congestionOptions"
             :aria-label="t('settings.fields.congestion')"
@@ -363,6 +370,8 @@ onBeforeUnmount(() => {
           :desc="t('settings.profileDesc')"
         >
           <AppSelect
+            :disabled="writing"
+            class="w-full"
             :model-value="network.profile"
             :options="profileOptions"
             :aria-label="t('settings.fields.profile')"
@@ -376,6 +385,8 @@ onBeforeUnmount(() => {
           :desc="t('settings.streamsDesc')"
         >
           <AppSelect
+            :disabled="writing"
+            class="w-full"
             :model-value="network.streams"
             :options="streamOptions"
             :aria-label="t('settings.fields.streams')"
@@ -383,9 +394,10 @@ onBeforeUnmount(() => {
           />
         </SettingsCard>
 
-        <div class="rounded-fluent-xl border border-neutral-stroke-2 bg-neutral-background-1 p-4">
-          <AppExpander :title="t('settings.tuningTitle')" :subtitle="t('settings.tuningSubtitle')">
-            <div class="grid grid-cols-[minmax(120px,max-content)_minmax(0,1fr)] gap-x-4 gap-y-2">
+        <SettingsCard icon="settings" :title="t('settings.tuningTitle')" :desc="t('settings.tuningSubtitle')">
+          <template #details>
+            <NetworkEditor v-if="desktop" :network="network" :disabled="writing" :save="saveNetwork" />
+            <div v-else class="grid grid-cols-[1fr_auto] gap-x-4 gap-y-2 @2xl:grid-cols-[1fr_auto_1fr_auto] @2xl:gap-x-8">
               <template v-for="row in tuningRows" :key="row.label">
                 <span class="f-caption-1 text-neutral-foreground-2">{{ row.label }}</span>
                 <span class="h-mono text-caption-1 tabular-nums text-neutral-foreground-1">
@@ -393,15 +405,15 @@ onBeforeUnmount(() => {
                 </span>
               </template>
             </div>
-          </AppExpander>
-        </div>
+          </template>
+        </SettingsCard>
       </div>
     </section>
 
     <section class="flex flex-col gap-3">
-      <h2 class="f-subtitle-2 m-0 text-neutral-foreground-1">{{ t("settings.reset") }}</h2>
+      <h2 class="f-subtitle-2 m-0 text-neutral-foreground-1">{{ t("settings.resetGroup") }}</h2>
       <SettingsCard icon="reset" :title="t('settings.reset')" :desc="t('settings.resetHint')">
-        <AppButton variant="outline" @click="requestReset">{{ t("settings.reset") }}</AppButton>
+        <AppButton variant="secondary" :disabled="writing || fetching" @click="requestReset">{{ t("settings.resetAction") }}</AppButton>
       </SettingsCard>
     </section>
 

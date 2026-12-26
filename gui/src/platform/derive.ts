@@ -116,6 +116,33 @@ export function rgbTriplet(color: Rgb): string {
 const WHITE: Rgb = { r: 255, g: 255, b: 255 };
 const BLACK: Rgb = { r: 0, g: 0, b: 0 };
 
+/** WCAG relative luminance uses linear light, not the byte-weighted brightness above. */
+export function contrast(a: Rgb, b: Rgb): number {
+  const linear = (byte: number) => {
+    const v = byte / 255;
+    return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  };
+  const light = ({ r, g, b }: Rgb) => 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b) + 0.05;
+  const ratio = light(a) / light(b);
+  return Math.max(ratio, 1 / ratio);
+}
+
+/** Text on a neutral surface and a filled action require different accent shades. */
+export function desktopAccent(hex: string, mode: SystemColors["mode"]) {
+  const accent = parseHex(hex) ?? BLACK;
+  const dark = mode === "dark";
+  const base = dark ? { r: 51, g: 51, b: 51 } : { r: 235, g: 235, b: 235 };
+  const towards = dark ? WHITE : BLACK;
+  let ink = accent;
+  for (let i = 1; i <= 20 && contrast(ink, base) < 4.5; i++) {
+    ink = mix(accent, towards, i / 20);
+  }
+  const label = contrast(accent, WHITE) > contrast(accent, BLACK) ? WHITE : BLACK;
+  const fill = contrast(accent, base) >= 3 ? accent : ink;
+  const onFill = fill === accent ? label : dark ? BLACK : WHITE;
+  return { ink: toHex(ink), fill: toHex(fill), label: toHex(onFill) };
+}
+
 /**
  * 把系统前景/背景混合成目标中性文字档位。
  * 混合比例按明暗校准，使常见 Windows 配色接近 Fluent 2

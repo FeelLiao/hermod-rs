@@ -18,19 +18,9 @@ export async function initBridge(): Promise<void> {
   if (started) return;
   started = true;
 
-  // 0) 窗口材质：Win11 22H2+ 为 mica（透明窗口 + 半透明层），其余保持实色
-  void commands
-    .windowBackdrop()
-    .then((backdrop) => {
-      document.documentElement.dataset.backdrop = backdrop === "mica" ? "mica" : "solid";
-    })
-    .catch(() => {
-      document.documentElement.dataset.backdrop = "solid";
-    });
-
-  // 1) 系统颜色（bootstrap 也会带一份，事件保持持续更新）
-  void events.systemColorsChanged(applySystemColors);
-  void commands.refreshSystemColors().catch(() => {});
+  // Register before refreshing: the initial native event may predate the webview.
+  void events.systemColorsChanged(applySystemColors)
+    .then(() => commands.refreshSystemColors()).catch(() => {});
 
   // 2) 事件订阅（Rust 是权威，前端只做镜像）
   void events.transferState((state: TransferState) => {
@@ -45,7 +35,13 @@ export async function initBridge(): Promise<void> {
   });
   void events.inboxChanged(refreshInbox);
   void events.devicesChanged(refreshDevices);
-  void events.logsChanged(refreshLogs);
+  // Coalesce bursts rather than fetching 500 rows for every debug message.
+  let scheduled = false;
+  void events.logsChanged(() => {
+    if (scheduled) return;
+    scheduled = true;
+    window.setTimeout(() => { scheduled = false; void refreshLogs(); }, 100);
+  });
   void events.sendFileDropped(({ path }: { path: string }) => {
     // 拖拽路径进入与文件选择相同的校验流程。
     commands
@@ -67,7 +63,6 @@ export async function initBridge(): Promise<void> {
   devicesStore.devices = snapshot.contacts;
   inboxStore.items = snapshot.inbox;
   logsStore.entries = snapshot.logs;
-  applySystemColors; // 事件已订阅
   transferStore.phase = snapshot.transfer.phase;
   transferStore.code = snapshot.transfer.code;
   transferStore.fileName = snapshot.transfer.file;

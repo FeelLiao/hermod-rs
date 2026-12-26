@@ -49,11 +49,6 @@ async function close(): Promise<void> {
   }
 }
 
-function onTitlebarDoubleClick(event: MouseEvent): void {
-  if ((event.target as HTMLElement | null)?.closest("button")) return;
-  void toggleMaximize();
-}
-
 onMounted(async () => {
   if (!appWindow) return;
   await refreshMaximized();
@@ -79,9 +74,8 @@ onBeforeUnmount(() => {
   <header
     class="relative z-20 flex h-12 shrink-0 select-none items-center bg-transparent"
     data-tauri-drag-region
-    @dblclick="onTitlebarDoubleClick"
   >
-    <div class="flex min-w-0 items-center gap-2 pl-3 pointer-events-none" data-tauri-drag-region>
+    <div class="flex min-w-0 items-center gap-2 pl-4 pointer-events-none" data-tauri-drag-region>
       <img :src="appIcon" alt="" width="20" height="20" class="h-5 w-5 shrink-0" draggable="false" />
       <span class="truncate text-body-1 font-semibold text-neutral-foreground-1">Hermod</span>
     </div>

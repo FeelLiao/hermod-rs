@@ -1,34 +1,44 @@
 <script setup lang="ts">
-/**
- * Fluent 2 设置项卡片（参考 Argus 设置页 / fluent-components Card）：
- * 纯线条图标 + body1Strong 标题 + caption1 说明 + 右侧控件。
- * 每个设置项一张卡片（不再是多行塞入同一张卡 + 分隔线）。
- */
-import { AppIcon } from "@ui";
-import type { IconName } from "@ui";
+import { ref, useId } from "vue";
+import { AppIcon, type IconName } from "@ui";
+import OptionLabel from '@/ui/shared/OptionLabel.vue';
 
 defineProps<{ icon: IconName; title: string; desc?: string }>();
+const open = ref(false);
+const detailsId = useId();
 </script>
 
 <template>
-  <div
-    class="flex flex-col gap-3 rounded-fluent-xl border border-neutral-stroke-2 bg-neutral-background-1 p-4"
-  >
-    <div class="flex flex-wrap items-center gap-4">
-      <span class="flex shrink-0 items-center justify-center text-neutral-foreground-2">
-        <AppIcon :name="icon" :size="24" />
-      </span>
-      <div class="flex min-w-[140px] flex-1 flex-col gap-0.5">
-        <h3 class="f-body-1-strong m-0 text-neutral-foreground-1">{{ title }}</h3>
-        <p v-if="desc" class="f-caption-1 m-0 text-neutral-foreground-2">{{ desc }}</p>
-      </div>
-      <div
-        v-if="$slots.default"
-        class="flex flex-wrap items-center gap-2 max-[760px]:w-full max-[760px]:justify-end"
-      >
+  <div class="min-w-0 rounded-fluent-xl border border-neutral-stroke-2 bg-neutral-background-1">
+    <component
+      :is="$slots.details ? 'button' : 'div'"
+      :type="$slots.details ? 'button' : undefined"
+      :aria-expanded="$slots.details ? open : undefined"
+      :aria-controls="$slots.details ? detailsId : undefined"
+      class="grid min-h-16 w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-3 rounded-fluent-xl px-4 py-3 text-left text-neutral-foreground-1"
+      :class="$slots.details && 'cursor-pointer transition-colors duration-fluent-faster hover:bg-subtle-background-hover active:bg-subtle-background-pressed'"
+      @click="$slots.details && (open = !open)"
+    >
+      <OptionLabel :icon="icon" :title="title" :desc="desc" />
+      <AppIcon
+        v-if="$slots.details" name="chevron-down"
+        class="transition-transform duration-fluent-normal ease-fluent-decelerate-max"
+        :class="open && 'rotate-180'"
+      />
+      <div v-else class="min-w-0 justify-self-end @max-sm:col-span-full @max-sm:w-full">
         <slot />
       </div>
+    </component>
+    <div
+      v-if="$slots.details" :id="detailsId" :inert="!open"
+      class="grid transition-[grid-template-rows,opacity] duration-fluent-normal ease-fluent-decelerate-max"
+      :class="open ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'"
+    >
+      <div class="min-h-0 overflow-hidden">
+        <div class="border-t border-neutral-stroke-2 px-4 py-4 @lg:pl-13">
+          <slot name="details" />
+        </div>
+      </div>
     </div>
-    <slot name="extra" />
   </div>
 </template>

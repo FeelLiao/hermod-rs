@@ -1,6 +1,7 @@
 //! 服务器信任：获取指纹（不自动信任）与用户确认后落盘。
 
 use hermod_core::config::Config;
+use hermod_core::options::IpFamily;
 use hermod_core::signal::tls::fetch_server_spki_with_family;
 
 use super::settings::{Settings, TrustSettings};
@@ -22,8 +23,8 @@ pub fn build_config(settings: &Settings) -> Result<Config, String> {
 }
 
 /// 抓取服务器 SPKI 指纹（hex 小写）。抓取本身不落盘，由用户确认后保存。
-pub async fn fetch_fingerprint(server: &str) -> Result<String, String> {
-    let spki = fetch_server_spki_with_family(server, hermod_core::options::IpFamily::Auto)
+pub async fn fetch_fingerprint(server: &str, family: IpFamily) -> Result<String, String> {
+    let spki = fetch_server_spki_with_family(server, family)
         .await
         .map_err(|e| format!("fetch server fingerprint: {e}"))?;
     Ok(spki.iter().map(|b| format!("{b:02x}")).collect())

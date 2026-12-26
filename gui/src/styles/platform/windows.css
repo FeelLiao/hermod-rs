@@ -1,14 +1,100 @@
-/* Windows 平台适配：统一语义 token 由 styles/tokens.css 定义，
- * 系统颜色由 platform/colors.ts 运行时覆盖（含 VFluent3 的 --fv-primary-* 桥接）。
- * 这里只保留 Windows 端少量平台级基础样式。 */
+/* Windows-only shell. Material and card layers remain distinct even when WinRT
+   supplies pure black/white for both Background and Surface. */
 :root:root {
-  /* 自绘标题栏高度：Toast 位置与对话框遮罩让位给窗口按钮 */
   --h-titlebar-height: 48px;
+  --win-base: light-dark(#f3f3f3, #202020);
+  --colorNeutralBackground1: color-mix(in srgb, var(--win-base), white var(--win-surface-weight));
+  --win-surface-weight: 94%;
+  --colorNeutralBackground2: var(--win-base);
+  --colorNeutralBackground3: color-mix(in srgb, var(--win-base), var(--h-foreground) 3%);
+  --colorNeutralBackground4: color-mix(in srgb, var(--win-base), var(--h-foreground) 14%);
+  --colorNeutralStroke2: light-dark(rgb(0 0 0 / 8%), rgb(255 255 255 / 7%));
+  --colorNeutralStroke1: light-dark(rgb(0 0 0 / 14%), rgb(255 255 255 / 13%));
+  --colorSubtleBackgroundSelected: light-dark(rgb(0 0 0 / 6%), rgb(255 255 255 / 9%));
+  --colorSubtleBackgroundHover: var(--h-hover);
+  --colorCompoundBrandStroke: var(--win-accent-ink, var(--h-accent));
+  --colorBrandForeground1: var(--colorCompoundBrandStroke);
+  --colorBrandForegroundLink: var(--colorCompoundBrandStroke);
+  --colorBrandBackgroundHover: color-mix(in srgb, var(--h-accent), var(--win-accent-shade) 10%);
+  --colorBrandBackgroundPressed: color-mix(in srgb, var(--h-accent), var(--win-accent-shade) 20%);
+  --win-accent-shade: light-dark(black, white);
+  --colorNeutralBackgroundDisabled: light-dark(#ededed, #393939);
+  --colorNeutralForegroundDisabled: light-dark(#858585, #979797);
 }
-html[data-mode="light"] {
-  color-scheme: light;
+:root[data-mode="dark"] { --win-surface-weight: 6%; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-mode]) { --win-surface-weight: 6%; }
+}
+.app-window { background: var(--win-base); }
+.app-window .app-canvas {
+  background: light-dark(rgb(255 255 255 / 40%), rgb(255 255 255 / 2%));
+  box-shadow: inset 0 0 0 var(--strokeWidthThin) var(--colorNeutralStroke2);
+  scrollbar-gutter: stable;
+  container-type: inline-size;
+}
+.app-canvas > .h-page { margin-inline: auto; gap: var(--spacingVerticalL); }
+.app-canvas > .h-page > header { flex: none; }
+.app-canvas > .h-page > header h1 { letter-spacing: -.025em; }
+.app-canvas > .h-page > header > [aria-hidden] { display: none; }
+.app-canvas > .h-page > header p { color: var(--colorNeutralForeground3); }
+.app-canvas :is(.card, .h-notice, .card-head) { overflow-wrap: anywhere; }
+.app-window button:enabled, .app-window a { cursor: pointer; }
+.app-window .switch { min-height: 40px; }
+.app-window .btn:enabled:active > svg { scale: .9; }
+.app-window .btn > svg { transition: scale var(--durationFast) var(--curveDecelerateMax); }
+.app-window :is(.field-input, .select-input, .btn--secondary):enabled {
+  background-color: var(--h-control);
+  border-bottom-color: color-mix(in srgb, var(--h-foreground) 28%, transparent);
+}
+.app-window :is(.field-input, .select-input, .btn--secondary):enabled:hover { background-color: var(--h-control-hover); }
+.app-window :is(.field-input, .select-input):focus-visible { background-color: var(--colorNeutralBackground1); border-color: var(--colorNeutralStroke1); }
+.app-window .field--error .field-input:enabled { border-color: var(--h-danger); }
+.app-window .h-icon-btn { width: 40px; height: 40px; }
+.app-window .h-icon-btn::after { content: none; }
+.win-rail {
+  width: 56px;
+  transition: width var(--durationGentle) var(--curveDecelerateMax);
+}
+.win-rail[data-expanded="true"] { width: min(224px, 29vw); }
+.win-link {
+  display: flex;
+  align-items: center;
+  flex: none;
+  height: 40px;
+  padding-inline: var(--spacingHorizontalMNudge);
+  gap: var(--spacingHorizontalM);
+  border-radius: var(--borderRadiusLarge);
+  color: var(--colorNeutralForeground2);
+  outline-offset: -2px;
+  transition: background var(--durationFaster), color var(--durationFaster);
+}
+.win-link:hover { background: var(--colorSubtleBackgroundHover); color: var(--colorNeutralForeground1); }
+.win-link:active { background: var(--colorSubtleBackgroundPressed); }
+.win-link[aria-current] { background: var(--colorSubtleBackgroundSelected); color: var(--colorNeutralForeground1); font-weight: var(--fontWeightSemibold); }
+.win-link[aria-current] svg { color: var(--colorCompoundBrandStroke); }
+.win-link span { opacity: 0; transition: opacity var(--durationFaster); }
+.win-rail[data-expanded="true"] .win-link span { opacity: 1; transition-delay: var(--durationUltraFast); }
+.win-indicator { width: var(--strokeWidthThicker); transition: transform var(--durationGentle) var(--curveDecelerateMax); }
+.win-link svg { transition: scale var(--durationFast) var(--curveDecelerateMax); }
+.win-link:active svg { scale: .88; }
+/* Start only after the async view mounts. The old page never reserves space. */
+.forward-enter-active, .back-enter-active {
+  transition: transform var(--durationGentle) cubic-bezier(.215,.61,.355,1);
+}
+.forward-enter-from { transform: translateY(var(--spacingVerticalXL)); }
+.back-enter-from { transform: translateY(calc(-1 * var(--spacingVerticalXL))); }
+.forward-leave-active, .back-leave-active { display: none; }
+@media (prefers-reduced-motion: reduce) {
+  .win-rail *, .win-rail { transition: none !important; }
+  .forward-enter-from, .back-enter-from { transform: none; }
+}
+@media (forced-colors: active) {
+  .win-link[aria-current], .app-window .card { outline: 1px solid CanvasText; }
+  .win-indicator { background: Highlight; forced-color-adjust: none; }
 }
 
-html[data-mode="dark"] {
-  color-scheme: dark;
+html[data-reduce-motion] *, html[data-reduce-motion] *::before, html[data-reduce-motion] *::after {
+  transition: none !important;
+  animation: none !important;
+  scroll-behavior: auto !important;
 }

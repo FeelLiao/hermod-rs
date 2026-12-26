@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use hermod_core::contacts::Contacts;
 use hermod_core::identity::Identity;
+use hermod_core::{config::Config, session::SessionOptions};
 
 use super::settings::Settings;
 use super::transfer::TransferManager;
@@ -39,77 +40,16 @@ impl AppState {
         }
     }
 
-    /// 由当前信任设置构建 core Config；未信任任何服务器时报错。
-    pub fn core_config(&self) -> Result<hermod_core::config::Config, String> {
+    /// 从同一份设置快照取得信任和传输选项，后续设置变更不影响本任务。
+    pub fn transfer_snapshot(&self, sender: bool) -> Result<(Config, SessionOptions), String> {
         let settings = self
             .settings
             .lock()
-            .map_err(|_| "settings lock poisoned".to_string())?;
-        super::trust::build_config(&settings)
-    }
-
-    /// 当前网络/调优选项（每次任务开始时取快照；运行中修改只影响后续任务）。
-    pub fn session_options(
-        &self,
-        offer: Option<hermod_core::transfer::TransferOffer>,
-        sender: bool,
-        multi_stream: bool,
-    ) -> Result<hermod_core::session::SessionOptions, String> {
-        use hermod_core::options::{Congestion, IpFamily, LinkProfile};
-
-        let settings = self
-            .settings
-            .lock()
-            .map_err(|_| "settings lock poisoned".to_string())?;
-        let network = &settings.network;
-        let (chunk, window, udp_buffer, slice_size, prefetch, keepalive, idle_timeout) =
-            network.tuning();
-        let mut options = if sender {
-            hermod_core::session::SessionOptions::sender_default()
-        } else {
-            hermod_core::session::SessionOptions::receiver_default()
-        };
-        options.offer = offer;
-        options.multi_stream_capable = multi_stream;
-        options.family = match network.ip_family.as_str() {
-            "v4" => IpFamily::V4,
-            "v6" => IpFamily::V6,
-            _ => IpFamily::Auto,
-        };
-        options.congestion = match network.congestion.as_str() {
-            "bbr" => Congestion::Bbr,
-            "cubic" => Congestion::Cubic,
-            _ => Congestion::Auto,
-        };
-        options.profile = match network.profile.as_str() {
-            "lan" => LinkProfile::Lan,
-            "wan" => LinkProfile::Wan,
-            _ => LinkProfile::Auto,
-        };
-        options.mtu = if network.mtu == "auto" {
-            None
-        } else {
-            Some(network.mtu.parse::<usize>().map_err(|_| "invalid mtu")?)
-        };
-        options.tuning = hermod_core::options::TransferTuning {
-            streams: if network.streams == "auto" {
-                None
-            } else {
-                Some(
-                    network
-                        .streams
-                        .parse::<usize>()
-                        .map_err(|_| "invalid streams")?,
-                )
-            },
-            chunk: chunk as usize,
-            window,
-            udp_buffer: udp_buffer as usize,
-            slice_size,
-            prefetch,
-            keepalive,
-            idle_timeout,
-        };
-        Ok(options)
+            .map_err(|_| "settings lock poisoned".to_string())?
+            .clone();
+        Ok((
+            super::trust::build_config(&settings)?,
+            settings.network.session_options(sender)?,
+        ))
     }
 }

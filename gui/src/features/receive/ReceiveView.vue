@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
 import {
@@ -10,6 +10,7 @@ import {
   AppEmptyState,
   AppIcon,
   AppPageHeader,
+  AppSelect,
   AppSwitch,
   AppTextField,
   toast,
@@ -18,12 +19,24 @@ import { commands } from "@/bridge/commands";
 import type { InboxEntry } from "@/bridge/types";
 import { formatBytes } from "@/ui/shared/format";
 import { inboxStore } from "@/stores/inbox";
+import { devicesStore } from "@/stores/devices";
 import { isTransferBusy, isTransferFinished, transferStore } from "@/stores/transfer";
 import TransferStatusCard from "@/features/transfer/TransferStatusCard.vue";
+import PairOption from "@/features/transfer/PairOption.vue";
 
 const { t } = useI18n();
+const desktop = __HERMOD_PLATFORM__ === "windows";
+const submitting = ref(false);
 
 const receiveCode = ref("");
+const source = ref("");
+const sources = computed(() => [
+  { value: '', label: t('transfer.yourCode') },
+  ...devicesStore.devices.filter(d => d.state === 'active').map(d => ({
+    value: d.id, label: `${d.name || t('about.device')} · ${d.id.slice(0, 8)}`,
+  })),
+]);
+watch(sources, items => { if (!items.some(item => item.value === source.value)) source.value = ''; });
 const pairReceive = ref(false);
 const pendingDelete = ref<InboxEntry | null>(null);
 const deleting = ref(false);
@@ -35,13 +48,21 @@ function formatDate(epochSeconds: number): string {
   return new Date(epochSeconds * 1000).toLocaleString();
 }
 
+function onCodeEnter(event: KeyboardEvent): void {
+  if (desktop && !event.isComposing) void startReceive();
+}
+
 async function startReceive(): Promise<void> {
   const code = receiveCode.value.trim();
-  if (!code || busy.value) return;
+  if ((!code && !source.value) || busy.value || submitting.value) return;
+  submitting.value = true;
   try {
-    await commands.startReceiveCode(code, pairReceive.value);
+    if (source.value) await commands.startReceiveDevice(source.value);
+    else await commands.startReceiveCode(code, pairReceive.value);
   } catch (error) {
     toast.error(t("transfer.error", { error: String(error) }));
+  } finally {
+    submitting.value = false;
   }
 }
 
@@ -91,10 +112,10 @@ async function confirmDelete(): Promise<void> {
 
 <template>
   <section class="h-page">
-    <AppPageHeader :title="t('nav.receive')" :description="t('receive.subtitle')" divider />
+    <AppPageHeader :title="t('nav.receive')" :description="desktop ? undefined : t('receive.subtitle')" :divider="!desktop" />
 
-    <AppCard>
-      <template #header>
+    <AppCard v-if="!desktop || !busy">
+      <template v-if="!desktop" #header>
         <span class="h-card-heading">
           <AppIcon name="download" :size="20" class="h-card-heading-icon" />
           <span class="f-subtitle-2">{{ t("transfer.receiveTitle") }}</span>
@@ -102,17 +123,23 @@ async function confirmDelete(): Promise<void> {
       </template>
 
       <div class="flex flex-wrap items-end gap-3">
+        <label v-if="desktop && sources.length > 1" class="flex min-w-0 flex-col gap-1" :class="source ? 'flex-1' : 'w-48'">
+          <span class="text-caption-1 text-neutral-foreground-2">{{ t('receive.source') }}</span>
+          <AppSelect v-model="source" :options="sources" :aria-label="t('receive.source')" :disabled="submitting" />
+        </label>
         <AppTextField
+          v-if="!source"
           v-model="receiveCode"
           class="min-w-[240px] flex-1"
           :label="t('transfer.yourCode')"
           :placeholder="t('transfer.codePlaceholder')"
-          :disabled="busy"
+          :disabled="busy || submitting"
           mono
+          @keydown.enter="onCodeEnter"
         />
         <AppButton
           variant="primary"
-          :disabled="busy || receiveCode.trim().length === 0"
+          :disabled="busy || submitting || (!source && receiveCode.trim().length === 0)"
           @click="startReceive"
         >
           <AppIcon name="receive" :size="16" />
@@ -120,7 +147,10 @@ async function confirmDelete(): Promise<void> {
         </AppButton>
       </div>
 
-      <AppSwitch v-model="pairReceive" :label="t('transfer.pairReceive')" :disabled="busy" />
+      <div v-if="desktop && !source" class="mt-1 border-t border-neutral-stroke-2 pt-4">
+        <PairOption v-model="pairReceive" :disabled="submitting" />
+      </div>
+      <AppSwitch v-else-if="!desktop" v-model="pairReceive" :label="t('transfer.pairReceive')" :disabled="busy" />
     </AppCard>
 
     <Transition name="rise">
@@ -131,7 +161,7 @@ async function confirmDelete(): Promise<void> {
       <template #header>
         <span class="h-card-heading">
           <AppIcon name="inbox" :size="20" class="h-card-heading-icon" />
-          <span class="f-subtitle-2">{{ t("inbox.title") }}</span>
+          <h2 class="f-subtitle-2">{{ t("inbox.title") }}</h2>
         </span>
       </template>
       <template #actions>
@@ -173,7 +203,7 @@ async function confirmDelete(): Promise<void> {
               {{ t("inbox.sha") }}: {{ item.sha256.slice(0, 20) }}…
             </button>
           </div>
-          <div class="flex shrink-0 items-center gap-1">
+          <div class="flex shrink-0 items-center gap-2">
             <button
               type="button"
               class="h-icon-btn"
@@ -196,7 +226,7 @@ async function confirmDelete(): Promise<void> {
         </li>
       </TransitionGroup>
 
-      <AppEmptyState v-else icon="inbox" :title="t('inbox.empty')" :message="t('inbox.emptyHint')" />
+      <AppEmptyState v-else icon="inbox" :title="t('inbox.empty')" :message="desktop && !busy ? t('transfer.inboxHint') : t('inbox.emptyHint')" />
     </AppCard>
 
     <AppDialog

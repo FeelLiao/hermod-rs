@@ -42,6 +42,7 @@ export const commands = {
   getTransferStatus: (): Promise<TransferState> => invoke("get_transfer_status"),
 
   listInbox: (): Promise<InboxEntry[]> => invoke("list_inbox"),
+  pickExportDirectory: (): Promise<string | null> => invoke("pick_export_directory"),
   exportInboxItem: (id: string): Promise<string | null> =>
     invoke("export_inbox_item", { id }),
   deleteInboxItem: (id: string): Promise<boolean> =>
@@ -52,6 +53,5 @@ export const commands = {
 
   refreshSystemColors: (): Promise<void> => invoke("refresh_system_colors"),
 
-  /** 当前窗口背景：Windows 11 22H2+ 为 mica，其余 solid。 */
-  windowBackdrop: (): Promise<"mica" | "solid"> => invoke("window_backdrop"),
+  localAddresses: (): Promise<{ ipv4: string | null; ipv6: string | null }> => invoke("local_addresses"),
 };

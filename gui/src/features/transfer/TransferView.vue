@@ -7,8 +7,11 @@ import { commands } from "@/bridge/commands";
 import { formatBytes } from "@/ui/shared/format";
 import { isTransferBusy, isTransferFinished, transferStore } from "@/stores/transfer";
 import TransferStatusCard from "./TransferStatusCard.vue";
+import SendPanel from "./SendPanel.vue";
 
 const { t } = useI18n();
+const desktop = __HERMOD_PLATFORM__ === "windows";
+const submitting = ref(false);
 
 const pairSend = ref(false);
 const dragActive = ref(false);
@@ -31,12 +34,15 @@ async function pickFile(): Promise<void> {
 
 async function startSend(): Promise<void> {
   const file = transferStore.pendingFile;
-  if (!file || busy.value) return;
+  if (!file || busy.value || submitting.value) return;
+  submitting.value = true;
   try {
     await commands.startSend(file.path, pairSend.value);
-    transferStore.pendingFile = null;
+    if (transferStore.pendingFile === file) transferStore.pendingFile = null;
   } catch (error) {
     toast.error(t("transfer.error", { error: String(error) }));
+  } finally {
+    submitting.value = false;
   }
 }
 
@@ -46,10 +52,11 @@ function removePending(): void {
 </script>
 
 <template>
-  <section class="h-page h-page--narrow">
-    <AppPageHeader :title="t('transfer.title')" :description="t('transfer.subtitle')" divider />
+  <section class="h-page" :class="!desktop && 'h-page--narrow'">
+    <AppPageHeader :title="t('transfer.title')" :description="desktop ? undefined : t('transfer.subtitle')" :divider="!desktop" />
 
-    <AppCard>
+    <SendPanel v-if="desktop && !busy" v-model="pairSend" :disabled="submitting" @pick="pickFile" @remove="removePending" @send="startSend" />
+    <AppCard v-else-if="!desktop">
       <template #header>
         <span class="h-card-heading">
           <AppIcon name="upload" :size="20" class="h-card-heading-icon" />

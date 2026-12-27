@@ -55,9 +55,61 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  windows:
+    name: Windows ${{ matrix.arch }} MSIX
+    needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-2025, arch: x64 }
+          - { os: windows-11-arm, arch: arm64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Test and build Tauri Store package
+        shell: pwsh
+        run: |
+          python -m unittest discover -s gui/scripts -p 'test_*.py' &&
+            pnpm --dir gui install --frozen-lockfile &&
+            pnpm --dir gui typecheck &&
+            pnpm --dir gui test &&
+            ./gui/scripts/Build-Msix.ps1 -Architecture ${{ matrix.arch }} &&
+            python gui/scripts/verify-msix.py store-output/hermod-windows-${{ matrix.arch }}.msix ${{ matrix.arch }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-msix-${{ matrix.arch }}
+          path: store-output/hermod-windows-${{ matrix.arch }}.msix
+          if-no-files-found: error
+
+  windows_bundle:
+    needs: windows
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: windows-msix-*
+          path: packages
+          merge-multiple: true
+      - run: ./gui/scripts/bundle-msix.ps1 -PackageDirectory packages -OutputDirectory dist
+      - run: python gui/scripts/verify-msix.py dist/hermod-windows.msixbundle --bundle
+      - uses: actions/upload-artifact@v4
+        with:
+          name: store-windows
+          path: dist/hermod-windows.msixbundle
+          if-no-files-found: error
+
   release:
     name: Publish Linux CLI release
-    needs: [verify, linux]
+    needs: [verify, linux, windows_bundle]
     if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-22.04
     permissions:
@@ -77,3 +129,33 @@ jobs:
           body: |
             Both peers need the same IPv4 LAN or reachable IPv6, plus signaling access. See README.md / README.zh-CN.md for setup and migration.
             Linux: x64 / ARM64 static musl CLI.
+            Windows: HermodTransfer (x64 / ARM64) via Microsoft Store, ID 9PMPWN3HMR3M.
+
+  store:
+    name: Submit Windows update to Microsoft Store
+    needs: [release, windows_bundle]
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: windows-2025
+    timeout-minutes: 40
+    concurrency:
+      group: microsoft-store-submission
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: store-windows
+          path: store-package
+      - uses: microsoft/microsoft-store-apppublisher@15abd1c50fcc164b19cb240fb04ef3c49bf715a2 # v1.1
+        with:
+          version: v0.4.3
+      - name: Validate and submit the Store bundle
+        env:
+          AZURE_AD_TENANT_ID: ${{ secrets.AZURE_AD_TENANT_ID }}
+          AZURE_AD_APPLICATION_CLIENT_ID: ${{ secrets.AZURE_AD_APPLICATION_CLIENT_ID }}
+          AZURE_AD_APPLICATION_SECRET: ${{ secrets.AZURE_AD_APPLICATION_SECRET }}
+          SELLER_ID: ${{ secrets.SELLER_ID }}
+          MS_STORE_APP_ID: ${{ secrets.MS_STORE_APP_ID }}
+        run: python gui/scripts/submit-store.py store-package/hermod-windows.msixbundle

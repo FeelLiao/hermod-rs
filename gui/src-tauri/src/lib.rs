@@ -4,21 +4,22 @@ pub mod platform;
 use std::sync::Arc;
 
 use hermod_core::{contacts::Contacts, identity::Identity};
-use tauri::{Manager, WindowEvent};
+use tauri::Manager;
+#[cfg(desktop)]
+use tauri::WindowEvent;
 
 use crate::app::state::AppState;
 
 /// 应用装配：single-instance → 权限后端 → 数据目录 → 日志 → 身份/联系人 →
 /// 设置 → 插件 → 窗口事件。
 ///
-/// 状态边界（GUI_IMPLEMENTATION_PLAN.md §2.5）：Rust 侧是唯一状态拥有者；
+/// 状态边界：Rust 侧是唯一状态拥有者；
 /// 前端只通过命令/事件交互，绝不接触文件系统、设备私钥或 core。
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default();
 
-    #[cfg(mobile)]
-    // Android 平台插件：动态颜色、SAF、前台服务（阶段 4）。
+    #[cfg(target_os = "android")]
     let builder = builder.plugin(hermod_android_plugin::init());
 
     #[cfg(all(desktop, windows))]
@@ -29,7 +30,7 @@ pub fn run() {
         }
     }));
 
-    builder
+    let builder = builder
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let app = app.handle().clone();
@@ -50,11 +51,11 @@ pub fn run() {
             app.manage(AppState::new(data_dir, settings, identity, contacts, inbox));
 
             app::logs::install_subscriber(&app);
-            // Android 的系统颜色由 Kotlin 插件（DynamicColors）推送；
-            // Windows 由 WinRT UISettings 读取。
+            // Android requests native roles from Kotlin after WebView initialization.
             #[cfg(desktop)]
             platform::refresh_and_emit(&app)?;
 
+            #[cfg(desktop)]
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.show();
             }
@@ -84,31 +85,36 @@ pub fn run() {
             app::commands::get_logs,
             app::commands::clear_logs,
             app::commands::refresh_system_colors,
+            #[cfg(target_os = "android")]
+            app::commands::android_colors,
             #[cfg(windows)]
             app::commands::local_addresses,
-        ])
-        .on_window_event(|window, event| match event {
-            WindowEvent::CloseRequested { api, .. } => {
-                // 有任务时先确认；确认后取消并 destroy，否则保留窗口。
-                app::transfer::confirm_close(window);
-                api.prevent_close();
+        ]);
+
+    #[cfg(desktop)]
+    let builder = builder.on_window_event(|window, event| match event {
+        WindowEvent::CloseRequested { api, .. } => {
+            // 有任务时先确认；确认后取消并 destroy，否则保留窗口。
+            app::transfer::confirm_close(window);
+            api.prevent_close();
+        }
+        WindowEvent::Focused(true) | WindowEvent::ThemeChanged(_) => {
+            // 决策 §2.4：启动/聚焦/主题变化时刷新系统颜色并推送。
+            let app = window.app_handle();
+            let _ = platform::refresh_and_emit(app);
+        }
+        WindowEvent::DragDrop(drag_drop_event) => {
+            use tauri::DragDropEvent;
+            if let DragDropEvent::Drop { paths, .. } = drag_drop_event {
+                let _ = app::events::emit_send_file_dropped(
+                    window,
+                    paths.iter().map(|p| p.as_path()).take(1),
+                );
             }
-            WindowEvent::Focused(true) | WindowEvent::ThemeChanged(_) => {
-                // 决策 §2.4：启动/聚焦/主题变化时刷新系统颜色并推送。
-                let app = window.app_handle();
-                let _ = platform::refresh_and_emit(app);
-            }
-            WindowEvent::DragDrop(drag_drop_event) => {
-                use tauri::DragDropEvent;
-                if let DragDropEvent::Drop { paths, .. } = drag_drop_event {
-                    let _ = app::events::emit_send_file_dropped(
-                        window,
-                        paths.iter().map(|p| p.as_path()).take(1),
-                    );
-                }
-            }
-            _ => {}
-        })
+        }
+        _ => {}
+    });
+    builder
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

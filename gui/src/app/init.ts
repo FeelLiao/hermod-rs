@@ -18,9 +18,14 @@ export async function initBridge(): Promise<void> {
   if (started) return;
   started = true;
 
-  // Register before refreshing: the initial native event may predate the webview.
-  void events.systemColorsChanged(applySystemColors)
-    .then(() => commands.refreshSystemColors()).catch(() => {});
+  if (__HERMOD_PLATFORM__ === 'android') {
+    const { initAndroidColors } = await import('@/platform/androidColors');
+    initAndroidColors();
+  } else {
+    // Register before refreshing: the initial native event may predate the webview.
+    void events.systemColorsChanged(applySystemColors)
+      .then(() => commands.refreshSystemColors()).catch(() => {});
+  }
 
   // 2) 事件订阅（Rust 是权威，前端只做镜像）
   void events.transferState((state: TransferState) => {

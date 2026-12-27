@@ -6,6 +6,7 @@
 Hermod 是使用 Rust 编写的加密 P2P **IPv4 局域网 / IPv6** 文件传输工具。文件在设备之间直传，
 信令服务器只帮助双方建立连接，不中转文件。
 
+- **Windows 和 Android**：选择文件发送，用传输码或已配对设备接收，再从收件箱导出。
 - **Linux 命令行**：musl 静态可执行文件，适合终端和脚本；同一 CLI 也可在 Windows 从源码构建。
 - 唯一数据面协议为 **QUIC**（TLS 1.3，默认 BBR）；接收端自动跟随。
 - 支持文件、文本、取消、进度、服务器指纹信任与 SHA-256 校验。
@@ -13,11 +14,13 @@ Hermod 是使用 Rust 编写的加密 P2P **IPv4 局域网 / IPv6** 文件传输
 
 ## 下载哪个文件？
 
-打开 [GitHub Releases](https://github.com/FeelLiao/hermod-rs/releases/latest)，根据接收或发送设备自己的架构选择：
+按当前设备的系统和架构选择。微软商店需要单独审核，上架时间可能晚于 GitHub Release。
 
 | 设备 | 下载文件 |
 | --- | --- |
-| Linux 命令行 x64 / ARM64 | `hermod-linux-x64-musl` / `hermod-linux-arm64-musl` |
+| Windows x64 / ARM64 | [微软商店 HermodTransfer](https://apps.microsoft.com/detail/9PMPWN3HMR3M)，发布者 FeelLiao |
+| Android 15 及以上，ARM64 | [Android 工作流产物](https://github.com/FeelLiao/hermod-rs/actions/workflows/android.yml)，未签名 APK 需签名后安装 |
+| Linux 命令行 x64 / ARM64 | [GitHub Releases](https://github.com/FeelLiao/hermod-rs/releases/latest) 中的 `hermod-linux-x64-musl` / `hermod-linux-arm64-musl` |
 
 不再构建 macOS 或 Windows CLI 发布包。Release 上传两个 Linux CLI 程序，不上传证书、安装脚本、ZIP、deb、checksum、私钥、日志或调试符号。
 GitHub 自动提供的源码下载链接属于平台功能。
@@ -37,7 +40,13 @@ WSL NAT 通常没有可用 IPv6。支持镜像网络的 Windows 11 / WSL 可在 
 发送前的加密协商会预告文件名、类型和大小。当前 payload v3 直接使用 QUIC 流并校验 SHA-256，
 不再支持 HTTP 或 WireGuard 载荷。请双方使用升级后的客户端；协议版本不兼容时明确报错。
 
-## 安装
+## 第一次传文件
+
+1. 在「发送」页选择文件并开始发送，通过可信渠道把传输码告知对方。
+2. 对方在「接收」页输入传输码。若希望下次免输码，双方都要在开始前开启配对。
+3. 接收完成后从收件箱导出文件。下次先由发送方开始发送，接收方即可直接选择已配对的发送设备。
+
+**从 Flutter 版升级**：请先导出收件箱中的重要文件。新版不会自动导入旧设置或联系人，请重新核对服务器指纹，必要时重新配对。GUI 与 CLI 的配置和设备身份彼此独立。
 
 **Linux**：下载与 CPU 架构匹配的 musl CLI 可执行文件，然后按下方说明赋予执行权限和使用。源码构建需要 Rust 1.99 或更新版本以及本地 C/C++ 构建工具。
 
@@ -46,7 +55,7 @@ WSL NAT 通常没有可用 IPv6。支持镜像网络的 Windows 11 / WSL 可在 
 ### 前置条件
 
 - **Rust**：通过 [rustup](https://rustup.rs/) 安装。仓库在 `rust-toolchain.toml` 中固定使用 stable 工具链，要求 Rust 1.99 或更新版本。
-- **Windows**：安装带 MSVC 工具链和 Windows SDK 的 Visual Studio Build Tools。桌面 GUI 还需要 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)、Node.js 20.19+（或 22.12+）和 pnpm。
+- **Windows**：安装带 MSVC 和 Windows SDK 的 Visual Studio Build Tools。桌面 GUI 还需要 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。GUI 的 CI 使用 Node.js 24 和 pnpm 12。
 - **Linux**：编译 CLI 需要本地 C/C++ 构建工具（`cc`、`cmake`；构建静态 musl 可执行文件还需 `musl-tools`）。
 
 先克隆仓库：
@@ -77,18 +86,14 @@ Windows 生成 `target/release/hermod.exe`，Linux 生成 `target/release/hermod
 ./target/release/hermod --version
 ```
 
-当前源码版本输出 `hermod 0.5.0`。虽然不发布 Windows CLI 安装包，但可以在 Windows
+当前源码版本输出 `hermod 0.5.1`。虽然不发布 Windows CLI 安装包，但可以在 Windows
 本地从源码编译使用。Linux 还需要 `cc` 等本地链接器，仅安装 Rust 不够。
 
 ### 编译 Windows GUI
 
-桌面 GUI（`gui/`，Tauri 2 + Vue 3）是独立的 pnpm 工程，与 CLI 共用同一个 `core`：
-支持按传输码或已配对设备收发单个文件、收件箱导出、设备管理、服务器信任、网络/调优设置、
-内存诊断日志，以及跟随系统的强调色与明暗模式。产物是普通 `hermod-gui.exe`（无安装包、
-无自动更新）；目标机器需已安装 WebView2 Runtime。GUI 数据位于
-`%LOCALAPPDATA%\com.feelliao.hermod\`，与 CLI 的配置和设备身份相互独立。
+Tauri 2 + Vue 3 客户端与 CLI 共用 Rust 核心。Windows 可选择浅色、深色或跟随系统，设置日志等级、导出目录和 QUIC 参数。网络参数从下次传输生效。底栏显示本机网卡 IPv4、可用的公网 IPv6 和 Windows 设备 ID，可在设置中隐藏。WinRT 设备 ID **不能**用于 CLI 的 `rx --from` 配对接收。
 
-安装 [Node.js](https://nodejs.org/) 20.19+（或 22.12+）和 pnpm 后，在仓库根目录执行：
+在仓库根目录执行以下命令生成独立 EXE：
 
 ```powershell
 cd gui
@@ -99,12 +104,15 @@ pnpm tauri build --no-bundle   # 生成 src-tauri/target/release/hermod-gui.exe
 开发调试时在 `gui/` 下运行 `pnpm tauri dev`。`pnpm build:windows` 只构建前端；
 完整桌面可执行文件由 `pnpm tauri` 命令生成。
 
-Android APK 仅由 GitHub Actions（`.github/workflows/android.yml`）构建；本地前端检查可使用
-`pnpm build:android`。完整质量门禁、工具链细节与 CI 构建见[构建说明](APP_BUILD.md)。
+### Android GUI
+
+Android 使用 Material 3 Expressive 界面和系统动态配色，手机采用底部导航，宽屏切换为侧边导航。系统文件选择器选中的文件会先复制到应用缓存，请预留空间并在传输期间保持应用在前台。清除应用数据前请先导出重要收件。
+
+在 `gui/` 中执行 `pnpm typecheck`、`pnpm test` 和 `pnpm build:android` 检查前端。ARM64 APK 由独立的 [Android 工作流](.github/workflows/android.yml) 构建。
 
 ## CLI 设备配对与备注
 
-0.5.0 已支持设备命令。双方须选择同一个可信信令服务器；按 ID 呼叫需要更新后的 Rust server，
+双方须选择同一个可信信令服务器；按 ID 呼叫需要更新后的 Rust server，
 不能仅凭客户端版本就认定默认公共服务器已经升级。
 
 首次建立长期信任时，**双方都必须显式启用配对**：
@@ -235,7 +243,7 @@ hermod tx --help
 
 ## CLI 传输参数
 
-以下功能已在 0.5.0 实现。唯一数据面是 QUIC，接收端自动跟随，目前没有载荷限速器。
+唯一数据面是 QUIC，接收端自动跟随，目前没有载荷限速器。
 双方保持程序打开，直到摘要验证完成。调优仅用于本次调用：显式值覆盖内建默认，未输入项使用默认；
 不持久化，不从 YAML 读取。服务器信任配置仍独立持久化。
 
@@ -294,10 +302,12 @@ tx/rx 使用该服务器，不再支持本次传输的 `--server` 覆盖。CLI �
 - **发送时网页很卡**：上行跑满会挤占其他请求；当前没有载荷限速器，可考虑路由器 SQM/AQM 或外部流量整形。
 
 
-Actions 分为两个工作流：`CI` 负责分支推送和 PR 检查；`Build and release` 复用同一套检查，
-通过后才打包。推送 `master` 只检查，推送 `v*` 标签才发布 Release；手动运行只生成 Actions 构建产物，不发布。
 
-[构建与发布](APP_BUILD.md) · [core 架构说明](core/README.md) · [更新日志](CHANGELOG.md) · [隐私政策 / Privacy policy](PRIVACY.md) · [许可证](LICENSE)
+## 发布流程
+
+普通分支推送、PR 和手动构建都不发布。推送 `v*` 标签会运行 [Build and release](.github/workflows/build-release.yml)。检查、Windows 双架构打包和 Linux Release 成功后，工作流才会自动将 Windows 包提交微软商店审核。Android 单独构建。
+
+[Windows 商店打包与发布](gui/STORE.md) · [core 架构说明](core/README.md) · [更新日志](CHANGELOG.md) · [隐私政策 / Privacy policy](PRIVACY.md) · [许可证](LICENSE)
 
 项目灵感来自 [Magic Wormhole](https://github.com/magic-wormhole/magic-wormhole)。协议采用 CPace、
 经过认证的端点交换和传输加密；与旧 Go 实现共享原有信令及传输码格式，

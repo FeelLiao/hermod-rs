@@ -1,5 +1,4 @@
-//! Windows 平台原生代码：唯一允许 WinRT/Win32 `unsafe` 的模块
-//! （GUI_IMPLEMENTATION_PLAN.md §2.5 / §4.3）。
+//! Windows 平台原生代码：唯一允许 WinRT/Win32 `unsafe` 的模块。
 //!
 //! - `StoragePermissions`：fail-closed 的私有存储 DACL 后端；
 //!   策略判断复用 core 的 `windows_acl_policy`，FFI 只做 token/SID/DACL 搬运。

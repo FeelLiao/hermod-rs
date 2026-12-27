@@ -49,7 +49,7 @@ function formatDate(epochSeconds: number): string {
 }
 
 function onCodeEnter(event: KeyboardEvent): void {
-  if (desktop && !event.isComposing) void startReceive();
+  if (!event.isComposing) void startReceive();
 }
 
 async function startReceive(): Promise<void> {
@@ -112,25 +112,25 @@ async function confirmDelete(): Promise<void> {
 
 <template>
   <section class="h-page">
-    <AppPageHeader :title="t('nav.receive')" :description="desktop ? undefined : t('receive.subtitle')" :divider="!desktop" />
+    <AppPageHeader :title="t('nav.receive')" />
 
-    <AppCard v-if="!desktop || !busy">
+    <AppCard v-if="!busy">
       <template v-if="!desktop" #header>
-        <span class="h-card-heading">
-          <AppIcon name="download" :size="20" class="h-card-heading-icon" />
-          <span class="f-subtitle-2">{{ t("transfer.receiveTitle") }}</span>
-        </span>
+        <div class="flex items-center gap-3">
+          <span class="md-emblem grid size-14 shrink-0 place-items-center"><AppIcon name="download" :size="28" /></span>
+          <p class="text-sm text-neutral-foreground-2">{{ source ? t('transfer.startReceiveDevice') : t('mobile.receiveHint') }}</p>
+        </div>
       </template>
 
       <div class="flex flex-wrap items-end gap-3">
-        <label v-if="desktop && sources.length > 1" class="flex min-w-0 flex-col gap-1" :class="source ? 'flex-1' : 'w-48'">
+        <label v-if="sources.length > 1" class="flex min-w-0 flex-col gap-1" :class="!desktop ? 'w-full' : source ? 'flex-1' : 'w-48'">
           <span class="text-caption-1 text-neutral-foreground-2">{{ t('receive.source') }}</span>
           <AppSelect v-model="source" :options="sources" :aria-label="t('receive.source')" :disabled="submitting" />
         </label>
         <AppTextField
           v-if="!source"
           v-model="receiveCode"
-          class="min-w-[240px] flex-1"
+          :class="desktop ? 'min-w-[240px] flex-1' : 'w-full'"
           :label="t('transfer.yourCode')"
           :placeholder="t('transfer.codePlaceholder')"
           :disabled="busy || submitting"
@@ -139,6 +139,7 @@ async function confirmDelete(): Promise<void> {
         />
         <AppButton
           variant="primary"
+          :class="!desktop && 'w-full'"
           :disabled="busy || submitting || (!source && receiveCode.trim().length === 0)"
           @click="startReceive"
         >
@@ -150,7 +151,7 @@ async function confirmDelete(): Promise<void> {
       <div v-if="desktop && !source" class="mt-1 border-t border-neutral-stroke-2 pt-4">
         <PairOption v-model="pairReceive" :disabled="submitting" />
       </div>
-      <AppSwitch v-else-if="!desktop" v-model="pairReceive" :label="t('transfer.pairReceive')" :disabled="busy" />
+      <AppSwitch v-else-if="!desktop && !source" v-model="pairReceive" :label="t('transfer.pairOption')" :description="t('transfer.pairHint')" :disabled="submitting" />
     </AppCard>
 
     <Transition name="rise">

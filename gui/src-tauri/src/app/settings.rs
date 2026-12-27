@@ -1,6 +1,6 @@
 //! GUI 设置：版本化 JSON、原子替换；不读取 CLI 的 config.yaml，不迁移旧数据。
 //!
-//! 数据布局（GUI_IMPLEMENTATION_PLAN.md §2.3）：settings.json 含服务器信任与
+//! 数据布局：settings.json 含服务器信任与
 //! 偏好/调优；设备身份/联系人/收件箱由各自目录管理，恢复默认只重置本文件。
 
 use std::path::{Path, PathBuf};

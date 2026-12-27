@@ -200,21 +200,6 @@ const streamOptions = computed(() => [
   })),
 ]);
 
-const tuningRows = computed<{ label: string; value: string }[]>(() => {
-  const current = network.value;
-  if (!current) return [];
-  return [
-    { label: t("settings.fields.mtu"), value: current.mtu },
-    { label: t("settings.fields.chunk"), value: String(current.chunk) },
-    { label: t("settings.fields.window"), value: String(current.window) },
-    { label: t("settings.fields.udpBuffer"), value: String(current.udpBuffer) },
-    { label: t("settings.fields.sliceSize"), value: String(current.sliceSize) },
-    { label: t("settings.fields.prefetch"), value: String(current.prefetch) },
-    { label: t("settings.fields.keepaliveSecs"), value: String(current.keepaliveSecs) },
-    { label: t("settings.fields.idleTimeoutSecs"), value: String(current.idleTimeoutSecs) },
-  ];
-});
-
 async function savePreferences(patch: Partial<Settings>): Promise<boolean> {
   const current = settings.value;
   if (!current || writing.value) return false;
@@ -261,8 +246,8 @@ async function confirmReset(): Promise<void> {
     <AppPageHeader :title="t('settings.title')" />
 
     <section class="flex flex-col gap-3">
-      <h2 class="f-subtitle-2 m-0 text-neutral-foreground-1">{{ t("settings.basic") }}</h2>
-      <div class="flex flex-col gap-2">
+      <h2 class="md-section-title f-subtitle-2 m-0 text-neutral-foreground-1">{{ t("settings.basic") }}</h2>
+      <div class="md-settings-group flex flex-col gap-2">
         <SettingsCard icon="globe" :title="t('settings.language')" :desc="t('settings.languageDesc')">
           <AppSelect
             class="w-full"
@@ -330,8 +315,8 @@ async function confirmReset(): Promise<void> {
     </section>
 
     <section v-if="network" class="flex flex-col gap-3">
-      <h2 class="f-subtitle-2 m-0 text-neutral-foreground-1">{{ t("settings.advanced") }}</h2>
-      <div class="flex flex-col gap-2">
+      <h2 class="md-section-title f-subtitle-2 m-0 text-neutral-foreground-1">{{ t("settings.advanced") }}</h2>
+      <div class="md-settings-group flex flex-col gap-2">
         <SettingsCard
           icon="network"
           :title="t('settings.fields.ipFamily')"
@@ -396,22 +381,14 @@ async function confirmReset(): Promise<void> {
 
         <SettingsCard icon="settings" :title="t('settings.tuningTitle')" :desc="t('settings.tuningSubtitle')">
           <template #details>
-            <NetworkEditor v-if="desktop" :network="network" :disabled="writing" :save="saveNetwork" />
-            <div v-else class="grid grid-cols-[1fr_auto] gap-x-4 gap-y-2 @2xl:grid-cols-[1fr_auto_1fr_auto] @2xl:gap-x-8">
-              <template v-for="row in tuningRows" :key="row.label">
-                <span class="f-caption-1 text-neutral-foreground-2">{{ row.label }}</span>
-                <span class="h-mono text-caption-1 tabular-nums text-neutral-foreground-1">
-                  {{ row.value }}
-                </span>
-              </template>
-            </div>
+            <NetworkEditor :network="network" :disabled="writing" :save="saveNetwork" />
           </template>
         </SettingsCard>
       </div>
     </section>
 
     <section class="flex flex-col gap-3">
-      <h2 class="f-subtitle-2 m-0 text-neutral-foreground-1">{{ t("settings.resetGroup") }}</h2>
+      <h2 class="md-section-title f-subtitle-2 m-0 text-neutral-foreground-1">{{ t("settings.resetGroup") }}</h2>
       <SettingsCard icon="reset" :title="t('settings.reset')" :desc="t('settings.resetHint')">
         <AppButton variant="secondary" :disabled="writing || fetching" @click="requestReset">{{ t("settings.resetAction") }}</AppButton>
       </SettingsCard>

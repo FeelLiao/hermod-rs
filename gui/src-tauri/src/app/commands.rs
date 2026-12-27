@@ -1,10 +1,11 @@
-//! Tauri 命令：前端 → Rust 的全部入口（GUI_IMPLEMENTATION_PLAN.md §5.1）。
+//! Tauri 命令：前端 → Rust 的全部入口。
 //! 所有负载键名与 `src/bridge/types.ts` 一致（camelCase）。
 
 use std::path::PathBuf;
 
 use serde::Serialize;
 use tauri::{AppHandle, State, WebviewWindow};
+#[cfg(desktop)]
 use tauri_plugin_dialog::{DialogExt, FilePath};
 
 use hermod_core::contacts::{Contact, Contacts};
@@ -50,7 +51,7 @@ pub fn bootstrap(app: AppHandle, state: State<'_, AppState>) -> Result<Bootstrap
     let version = app.package_info().version.to_string();
     Ok(Bootstrap {
         version,
-        platform: "windows".into(),
+        platform: std::env::consts::OS.into(),
         settings: state
             .settings
             .lock()
@@ -178,6 +179,7 @@ pub async fn remove_device(
 // ---------- 文件 ----------
 
 /// 打开系统文件选择对话框；取消返回 None。
+#[cfg(desktop)]
 #[tauri::command]
 pub async fn pick_send_file(window: WebviewWindow) -> Result<Option<String>, String> {
     let (tx, rx) = tokio::sync::oneshot::channel();
@@ -193,11 +195,40 @@ pub async fn pick_send_file(window: WebviewWindow) -> Result<Option<String>, Str
         .transpose()
 }
 
+#[cfg(target_os = "android")]
+#[tauri::command]
+pub async fn pick_send_file(window: WebviewWindow) -> Result<Option<String>, String> {
+    hermod_android_plugin::pick_send_file(&window).await
+}
+
+#[cfg(target_os = "android")]
+fn check_staged_path(path: &str, state: &AppState) -> Result<(), String> {
+    // Tauri's Android data directory is Activity.dataDir. Kotlin stages each
+    // document in an isolated subdirectory of its private cache.
+    let root = state
+        .data_dir
+        .join("cache/hermod-send")
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    let file = std::fs::canonicalize(path).map_err(|e| e.to_string())?;
+    if file.parent().and_then(std::path::Path::parent) != Some(root.as_path()) {
+        return Err("select a document with the Android file picker".into());
+    }
+    Ok(())
+}
+
 // ---------- 传输 ----------
 
 /// 校验拖拽/选择路径（与选择流程共用）；返回 (name, size)。
 #[tauri::command]
-pub fn validate_send_file(path: String) -> Result<SendFileInfo, String> {
+pub fn validate_send_file(
+    path: String,
+    state: State<'_, AppState>,
+) -> Result<SendFileInfo, String> {
+    #[cfg(target_os = "android")]
+    check_staged_path(&path, &state)?;
+    #[cfg(not(target_os = "android"))]
+    let _ = state;
     let meta = std::fs::metadata(&path).map_err(|e| format!("stat file: {e}"))?;
     if !meta.is_file() {
         return Err("not a regular file".into());
@@ -229,6 +260,8 @@ pub async fn start_send(
     path: String,
     pair: bool,
 ) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    check_staged_path(&path, &state)?;
     if state.transfer.has_active() {
         return Err("another transfer is already active".into());
     }
@@ -329,6 +362,24 @@ pub fn list_inbox(state: State<'_, AppState>) -> Result<Vec<InboxEntry>, String>
     Ok(state.inbox.list())
 }
 
+#[cfg(target_os = "android")]
+#[tauri::command]
+pub async fn export_inbox_item(
+    window: WebviewWindow,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Option<String>, String> {
+    let entry = state
+        .inbox
+        .list()
+        .into_iter()
+        .find(|entry| entry.id == id)
+        .ok_or_else(|| "inbox entry not found".to_string())?;
+    let directory = get_settings(state)?.export_directory;
+    hermod_android_plugin::export(&window, &entry.stored_name, directory.as_deref()).await
+}
+
+#[cfg(desktop)]
 #[tauri::command]
 pub async fn export_inbox_item(
     window: WebviewWindow,
@@ -349,6 +400,13 @@ pub async fn export_inbox_item(
         .map(|path| Some(path.to_string_lossy().to_string()))
 }
 
+#[cfg(target_os = "android")]
+#[tauri::command]
+pub async fn pick_export_directory(window: WebviewWindow) -> Result<Option<String>, String> {
+    hermod_android_plugin::pick_export_directory(&window).await
+}
+
+#[cfg(desktop)]
 #[tauri::command]
 pub async fn pick_export_directory(window: WebviewWindow) -> Result<Option<PathBuf>, String> {
     let (tx, rx) = tokio::sync::oneshot::channel();
@@ -392,9 +450,26 @@ pub fn clear_logs(app: AppHandle) {
 
 // ---------- 系统颜色 ----------
 
+#[cfg(target_os = "android")]
+#[tauri::command]
+pub async fn android_colors(window: WebviewWindow) -> Result<serde_json::Value, String> {
+    hermod_android_plugin::colors(&window).await
+}
+
+#[cfg(desktop)]
 #[tauri::command]
 pub fn refresh_system_colors(app: AppHandle) -> Result<(), String> {
     crate::platform::refresh_and_emit(&app)
+}
+
+#[cfg(target_os = "android")]
+#[tauri::command]
+pub async fn refresh_system_colors(window: WebviewWindow) -> Result<(), String> {
+    use tauri::Emitter;
+    let palette = android_colors(window.clone()).await?;
+    window
+        .emit(events::SYSTEM_COLORS_CHANGED, palette)
+        .map_err(|e| e.to_string())
 }
 
 #[cfg(windows)]

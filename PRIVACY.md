@@ -4,7 +4,7 @@
 
 ## 简体中文
 
-更新及生效日期：2026 年 10 月 28 日。
+更新及生效日期：2026 年 12 月 27 日。
 
 本政策适用于 FeelLiao 发布的 HermodTransfer（Microsoft Store ID：`9PMPWN3HMR3M`），
 以及同一项目的 Hermod 桌面端、Android 端和命令行客户端。下文“应用”指这些客户端，
@@ -21,7 +21,8 @@
 
 - **发送和接收内容**：应用读取你选择的文件、输入的文本，或 CLI 接收的标准输入，并处理文件名、大小、内容类型和 SHA-256 摘要，用于传输、进度显示、完整性校验及保存。接收方会得到内容及传输所需的文件元数据。
 - **连接数据**：应用处理本机与对端的 IP 地址、端口、传输码、配对频道编号、协议和握手数据，用于找到对方、验证双方掌握相同传输码并建立连接。对端可以获知建立直连所需的网络地址；传输码不是实名身份认证。
-- **本地偏好及授权**：应用保存语言、主题、限速、协议、MTU、日志级别、信令服务器地址、信任指纹、默认接收位置等设置。位置可能是桌面文件路径或 Android 授权 URI。旧版本的界面本地存储可能保有限速及主题偏好。
+- **设备身份**：应用在本地保存配对密钥和联系人记录，按设备连接时使用公钥派生的标识进行路由。Windows 还读取发布者范围内的 WinRT 设备 ID 和网卡地址供界面显示。WinRT ID 不用于配对。隐藏底栏信息不会向对端隐藏网络地址。
+- **本地偏好及授权**：应用按平台保存语言、主题、网络参数、日志等级、信令服务器地址、信任指纹、导出路径或 Android 授权 URI。
 - **本地诊断**：启用日志时，应用可能记录连接地址、频道编号、文件名或路径、大小、进度及错误信息，用于排查问题。应用不会自动把这些日志发送给我们。
 - **你主动发送的反馈**：如果你通过邮件或 GitHub 联系我们，我们会收到你的邮箱地址或 GitHub 账号，以及你提供的问题描述和附件，用于回复、排错和处理隐私请求。请仅提供处理问题所需的信息。
 
@@ -46,14 +47,14 @@ Microsoft Store、操作系统、系统文件选择器、剪贴板或备份服�
 ### 4. 保存位置和保留期限
 
 - **已验证收件**：GUI 将收到的文件和对应文件名、大小、摘要保存在设备的应用私有收件箱，直到你删除或清除相应应用数据。另存副本或导出失败不会自动删除收件箱副本。CLI 将接收结果保存到你指定的位置；这些文件由你自行管理。
-- **临时数据**：未知长度的发送来源可能先缓存到应用私有目录，接收过程中也会写入临时文件。应用在任务结束时尝试清理临时数据；异常退出遗留的未完成数据在下次启动、成功取得存储锁后清理。清理不会删除已有校验收据的收件。
+- **临时数据**：CLI 发送标准输入前会先暂存内容。Android 将所选文件复制到应用缓存，副本可能保留到系统或用户清理缓存时。接收过程中会写入临时文件，异常退出可能留下未完成的文件。
 - **设置和授权**：配置、信任记录及默认位置保留在设备上，直到你修改或清除相应数据。Android 的持久化目录授权由系统保管。卸载或重置后的残留、备份和同步副本取决于相应平台，不能承诺安全擦除。
 - **日志和当前任务**：GUI 诊断日志保存在进程内存中，最多保留最近 500 条，退出进程后不再由该内存缓冲保存。当前任务状态主要保存在内存中。CLI 输出、终端历史、你保存的日志以及操作系统生成的诊断文件，由你和相应系统管理。
 - **联系记录**：我们仅在回复问题、处理请求及满足适用法律要求所必需的期间保留你主动提交的联系记录。你可以通过下方邮箱询问或请求删除。第三方信令服务的记录不由我们控制。
 
 ### 5. 安全措施及其边界
 
-信令连接采用 TLS 和服务器公钥指纹校验；双方使用基于传输码的密码协商，并通过 WireGuard 或 QUIC 加密传输。
+信令连接采用 TLS 和服务器公钥指纹校验；双方通过传输码或已保存的配对关系认证，使用 QUIC 加密传输。
 应用使用 SHA-256 检查传输完整性。这些措施保护传输过程，不能阻止已获授权的接收方使用收到的内容。
 “私有收件箱”指应用的数据目录，并不表示文件经过应用额外的静态加密。
 本地文件、缓存和设置依赖操作系统的权限和设备安全措施；请保护设备和传输码。
@@ -62,11 +63,10 @@ Microsoft Store、操作系统、系统文件选择器、剪贴板或备份服�
 
 Windows 版本以桌面程序运行；其网络及文件访问能力用于应用通信和你发起的文件操作。
 桌面 GUI 使用系统文件选择器；应用读写你选择的文件、导出位置及自身应用数据。
-点击“复制传输码”时，应用将该码写入系统剪贴板，不会持续读取剪贴板。剪贴板历史或跨设备同步由系统设置控制。
+点击复制时，应用会把所选传输码、设备 ID、地址等内容写入系统剪贴板，不会持续读取剪贴板。剪贴板历史或跨设备同步由系统设置控制。
 
 Android 使用系统 Storage Access Framework 授权读取选定文件、写入选定目录，不申请全盘文件访问权限。
-前台服务和保持唤醒权限用于继续传输，通知显示任务状态、进度及取消入口；
-系统要求时，局域网访问权限用于对端通信。你可在系统设置中管理通知和网络权限；拒绝相关权限可能影响传输。
+Android 清单声明通知和数据同步前台服务权限。本版不保证后台传输，请在传输期间保持应用在前台。
 选择默认导出目录会保存目录授权；在应用内清除默认目录仅停止使用该默认位置，
 不等于撤销系统保存的授权。需要彻底清除时，可使用系统提供的授权管理或清除应用数据功能，并先导出重要文件。
 应用不要求通讯录、麦克风、摄像头或精确位置权限来传输文件。
@@ -91,7 +91,7 @@ Android 使用系统 Storage Access Framework 授权读取选定文件、写入�
 
 ## English
 
-Updated and effective: October 28, 2026.
+Updated and effective: December 27, 2026.
 
 This policy covers HermodTransfer, published by FeelLiao (Microsoft Store ID:
 `9PMPWN3HMR3M`), and the same project's Hermod desktop, Android and command-line
@@ -112,7 +112,8 @@ selected content, filenames and network addresses can themselves be personal inf
 
 - **Content sent or received:** the app reads selected files, entered text or CLI standard input, and processes filenames, sizes, content types and SHA-256 digests to transfer, show progress, verify integrity and save data. The recipient receives the content and file metadata needed for the transfer.
 - **Connection data:** local and peer IP addresses, ports, transfer codes, pairing channel numbers, protocol choices and handshake data are processed to find a peer, verify possession of the same code and connect. Peers learn network addresses needed for direct communication. A transfer code does not verify a person's real-world identity.
-- **Local preferences and permissions:** language, theme, bandwidth, protocol, MTU, logging, signaling address, trusted fingerprints and default destination are stored locally. A destination may be a desktop path or an authorized Android URI. Older UI local storage may retain bandwidth and theme preferences.
+- **Device identity:** the app stores a local key pair and contact records for pairing. Device routing uses public-key identifiers. Windows also reads a publisher-scoped WinRT ID and adapter addresses for display. The WinRT ID is not used for pairing. Hiding the status bar details does not conceal network addresses from peers.
+- **Local preferences and permissions:** depending on platform, the app stores language, theme, network tuning, log level, trusted server and fingerprint, and an export path or authorized Android URI.
 - **Local diagnostics:** when enabled, logs may include network addresses, channel numbers, filenames or paths, sizes, progress and errors for troubleshooting. The app does not automatically send these logs to us.
 - **Feedback you send:** if you contact us by email or GitHub, we receive your email address or GitHub account and the description and attachments you provide, to respond, troubleshoot and handle privacy requests. Please provide only information needed to address the issue.
 
@@ -146,15 +147,14 @@ the [GitHub Privacy Statement](https://docs.github.com/en/site-policy/privacy-po
 ### 4. Storage and retention
 
 - **Verified receipts:** the GUI keeps received files and their names, sizes and digests in the device's private app inbox until you delete them or clear the corresponding app data. Exporting, or an export failure, does not automatically remove the inbox copy. CLI downloads are saved to your chosen destination and managed by you.
-- **Temporary data:** sources with unknown lengths may be staged in private storage; receiving also writes temporary files. The app attempts cleanup when the task ends. Incomplete data left by a crash is cleaned on the next startup after the storage lock is acquired. Cleanup preserves receipts with completed verification records.
+- **Temporary data:** the CLI stages standard input before sending. Android copies selected documents into the app cache; copies can remain until the system or user clears the cache. Receivers write temporary files. Crashes can leave unfinished files behind.
 - **Settings and authorizations:** configuration, trust records and destinations remain until changed or cleared. Android keeps persistent folder permissions in the system. Residual files, backups or synchronized copies after uninstall/reset depend on the platform; secure erasure is not promised.
 - **Logs and current tasks:** GUI diagnostic logs use an in-memory buffer of up to 500 recent entries, which is no longer retained by that buffer after process exit. Current task state is mainly held in memory. CLI output, terminal history, saved logs and OS-generated diagnostics are managed by you and the relevant systems.
 - **Contact records:** we retain correspondence you submit only as long as needed to answer questions, handle requests and meet applicable legal requirements. You can inquire or request deletion using the contact below. Third-party signaling records are outside our control.
 
 ### 5. Security and its limits
 
-Signaling uses TLS and server public-key fingerprint verification. Peers use
-password agreement based on the transfer code and WireGuard or QUIC encryption.
+Signaling uses TLS and server public-key fingerprint verification. Peers authenticate with a transfer code or a saved pairing and transfer data over QUIC.
 SHA-256 verifies transfer integrity. These measures protect transfers, but do not
 prevent an authorized recipient from using received content. A “private inbox” is
 an app data directory, not additional app-level encryption at rest. Local files,
@@ -166,15 +166,12 @@ Protect your device and transfer codes.
 On Windows, the app runs as a desktop program. Its network and file access capabilities
 support app communications and the file operations you initiate.
 Desktop GUI operations use native pickers and access your selected files, export
-locations and the app's own data. Choosing “Copy code” writes the code to the system
+locations and the app's own data. Copy actions write the selected code, ID, address or other value to the system
 clipboard; the app does not continuously read it. Clipboard history and cross-device
 sync are controlled by the system.
 
 Android uses the Storage Access Framework to access selected documents and folders,
-without requesting all-files access. A foreground service and wake lock support
-ongoing transfers; notifications show task status, progress and cancellation. Where
-required, local-network permission supports peer communication. System settings
-control notification and network permissions; denial can affect transfers. Choosing
+without requesting all-files access. The Android manifest declares notification and data-sync foreground service permissions. Keep the app in the foreground while transferring; this release does not guarantee background transfers. Choosing
 a default export folder saves a folder authorization. Clearing the default in the
 app stops using that destination but does not revoke the system's persisted grant.
 Use available system permission controls or clear app data to remove it, exporting

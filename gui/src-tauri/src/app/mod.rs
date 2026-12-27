@@ -1,4 +1,4 @@
-//! GUI 后端模块树（对应 GUI_IMPLEMENTATION_PLAN.md §3.1 的 src/app/*）。
+//! GUI 后端模块树。
 
 pub mod commands;
 pub mod devices;

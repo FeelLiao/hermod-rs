@@ -9,7 +9,7 @@ const detailsId = useId();
 </script>
 
 <template>
-  <div class="min-w-0 rounded-fluent-xl border border-neutral-stroke-2 bg-neutral-background-1">
+  <div class="md-setting min-w-0 rounded-fluent-xl border border-neutral-stroke-2 bg-neutral-background-1">
     <component
       :is="$slots.details ? 'button' : 'div'"
       :type="$slots.details ? 'button' : undefined"

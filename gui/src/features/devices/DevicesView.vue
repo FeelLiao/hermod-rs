@@ -18,7 +18,6 @@ import type { DeviceInfo } from "@/bridge/types";
 import { devicesStore } from "@/stores/devices";
 
 const { t } = useI18n();
-const desktop = __HERMOD_PLATFORM__ === "windows";
 
 const renamingId = ref<string | null>(null);
 const renameValue = ref("");
@@ -182,7 +181,7 @@ async function confirmRemove(): Promise<void> {
     </AppCard>
 
     <AppEmptyState v-else icon="devices" :title="t('devices.empty')" :message="t('devices.emptyHint')">
-      <AppButton v-if="desktop" @click="$router.push('/transfer')">
+      <AppButton @click="$router.push('/transfer')">
         <AppIcon name="send" />{{ t('transfer.sendTitle') }}
       </AppButton>
     </AppEmptyState>

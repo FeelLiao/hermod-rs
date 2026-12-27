@@ -9,5 +9,8 @@ const props = defineProps<{ value?: number | null; tone?: "accent" | "success" |
     :indeterminate="props.value == null"
     :value="props.value ?? undefined"
     :hide-label="true"
+    :color="props.tone === 'danger' ? 'error' : 'primary'"
+    variant="wavy"
+    :thickness="6"
   />
 </template>

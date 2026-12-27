@@ -2,6 +2,15 @@ export default {
   app: {
     slogan: "点对点加密文件传输",
   },
+  mobile: {
+    send: "发送",
+    tools: "应用工具",
+    choose: "选一个文件，分享传输码",
+    sendHint: "从手机或云端选择单个文件，文件将直接发送给对方。",
+    receiveHint: "输入对方分享的传输码，文件将保存到收件箱。",
+    preparing: "正在准备文件…",
+    privateStorage: "应用专属存储空间",
+  },
   common: {
     close: "关闭",
     cancel: "取消",

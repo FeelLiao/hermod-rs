@@ -53,7 +53,8 @@ async function copyValue(value: string): Promise<void> {
         <dt class="text-neutral-foreground-2">{{ t("about.license") }}</dt>
         <dd class="m-0 font-medium text-neutral-foreground-1">{{ t("about.licenseMit") }}</dd>
         <dt class="text-neutral-foreground-2">{{ t("about.dataDirectory") }}</dt>
-        <dd class="m-0 flex min-w-0 items-center gap-1.5">
+        <dd v-if="appStore.platform === 'android'" class="m-0">{{ t('mobile.privateStorage') }}</dd>
+        <dd v-else class="m-0 flex min-w-0 items-center gap-1.5">
           <span class="h-mono text-caption-1 min-w-0 select-all break-all text-neutral-foreground-1">
             {{ dataDirectory }}
           </span>

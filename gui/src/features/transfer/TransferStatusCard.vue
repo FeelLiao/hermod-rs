@@ -87,17 +87,17 @@ onBeforeUnmount(() => {
         <AppIcon :name="busy ? 'transfer' : transferStore.phase === 'failed' ? 'error' : transferStore.phase === 'cancelled' ? 'x' : 'success'" :size="20" />
         <span>{{ t(`transfer.status.${transferStore.phase}`) }}</span>
       </h2>
-      <span v-else class="h-card-heading">
-        <AppIcon name="transfer" :size="20" class="h-card-heading-icon" />
-        <span class="f-subtitle-2">{{ t("transfer.title") }}</span>
-      </span>
+      <h2 v-else class="flex min-w-0 items-center gap-2 text-lg font-medium" role="status">
+        <AppIcon :name="busy ? 'transfer' : phaseTone === 'success' ? 'success' : phaseTone === 'danger' ? 'error' : 'x'" :size="24" />
+        {{ t(`transfer.status.${transferStore.phase}`) }}
+      </h2>
     </template>
     <template #actions>
-      <AppBadge v-if="!desktop" :tone="phaseTone">{{ t(`transfer.status.${transferStore.phase}`) }}</AppBadge>
-      <AppButton v-else-if="busy" variant="secondary" @click="cancel">{{ t('transfer.cancel') }}</AppButton>
+      <AppBadge v-if="!desktop && showBytes && progressValue !== null" :tone="phaseTone">{{ progressValue }}%</AppBadge>
+      <AppButton v-else-if="desktop && busy" variant="secondary" @click="cancel">{{ t('transfer.cancel') }}</AppButton>
     </template>
 
-    <div v-if="desktop && transferStore.fileName && !transferStore.receipt" class="flex min-w-0 items-center gap-2 text-neutral-foreground-2">
+    <div v-if="transferStore.fileName && !transferStore.receipt" class="flex min-w-0 items-center gap-2 text-neutral-foreground-2">
       <AppIcon name="file" :size="20" />
       <span class="truncate" :title="transferStore.fileName">{{ transferStore.fileName }}</span>
     </div>
@@ -107,7 +107,7 @@ onBeforeUnmount(() => {
       class="flex flex-col items-center gap-3 rounded-fluent-lg bg-neutral-background-2 p-4 text-center"
     >
       <span class="f-caption-1 text-neutral-foreground-2">{{ t("transfer.yourCode") }}</span>
-      <code class="f-title-1 h-mono max-w-full select-all break-all text-brand-foreground-1">
+      <code class="f-title-1 h-mono max-w-full select-all break-all text-brand-foreground-1" :class="!desktop && 'md-code'">
         {{ transferStore.code }}
       </code>
       <AppButton variant="secondary" @click="copyCode">
@@ -127,7 +127,7 @@ onBeforeUnmount(() => {
 
     <div v-if="transferStore.receipt" class="h-notice h-notice--success" role="status">
       <AppIcon name="success" :size="16" class="h-notice-icon" />
-      <span class="min-w-0 [overflow-wrap:anywhere]">{{ t("transfer.receivedOk", { name: transferStore.receipt.fileName }) }}</span>
+      <span class="min-w-0 [overflow-wrap:anywhere]">{{ desktop ? t("transfer.receivedOk", { name: transferStore.receipt.fileName }) : `${transferStore.receipt.fileName} · ${formatBytes(transferStore.receipt.size)}` }}</span>
     </div>
 
     <div v-if="transferStore.error" class="h-notice h-notice--danger" role="alert">

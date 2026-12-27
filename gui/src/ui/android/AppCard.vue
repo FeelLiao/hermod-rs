@@ -1,29 +1,17 @@
 <script setup lang="ts">
-import { MCard } from "@m3ui-vue/m3ui-vue";
-
-withDefaults(
-  defineProps<{
-    title?: string;
-    variant?: "default" | "strong";
-    padded?: boolean;
-  }>(),
-  { variant: "default", padded: true },
-);
+withDefaults(defineProps<{
+  title?: string;
+  variant?: 'default' | 'strong';
+  padded?: boolean;
+}>(), { variant: 'default', padded: true });
 </script>
 
 <template>
-  <MCard>
-    <header
-      v-if="title || $slots.header || $slots.actions"
-      class="flex items-center justify-between gap-3 pb-3"
-    >
-      <slot name="header">
-        <span v-if="title" class="text-sm font-semibold">{{ title }}</span>
-      </slot>
-      <div v-if="$slots.actions" class="flex items-center gap-2">
-        <slot name="actions" />
-      </div>
+  <section class="md-card flex min-w-0 flex-col gap-4" :class="[padded && 'p-4', variant === 'strong' && 'md-tonal']">
+    <header v-if="title || $slots.header || $slots.actions" class="flex min-w-0 flex-wrap items-center justify-between gap-2">
+      <slot name="header"><h2 v-if="title" class="text-lg font-semibold">{{ title }}</h2></slot>
+      <div v-if="$slots.actions" class="flex max-w-full flex-wrap items-center gap-2"><slot name="actions" /></div>
     </header>
     <slot />
-  </MCard>
+  </section>
 </template>

@@ -2,6 +2,15 @@ export default {
   app: {
     slogan: "Peer-to-peer encrypted file transfer",
   },
+  mobile: {
+    send: "Send",
+    tools: "App tools",
+    choose: "Pick a file. Share a code.",
+    sendHint: "Choose one file from your phone or cloud storage to send directly to another device.",
+    receiveHint: "Enter the sender’s code to save the file to your inbox.",
+    preparing: "Preparing file…",
+    privateStorage: "App-private storage",
+  },
   common: {
     close: "Close",
     cancel: "Cancel",

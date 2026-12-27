@@ -7,7 +7,9 @@
 *.swp
 /hermod-go
 
-# Nested Go reference repo (has its own git history/remote)
+# Local artwork and plans; GUI build assets stay tracked.
+/icons/
+/STREAMING_TRANSFER_PLAN.md
 
 # 构建、签名和发布生成文件
 **/node_modules/

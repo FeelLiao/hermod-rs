@@ -284,5 +284,5 @@ require a Go server extension or introduce a separate device-management interfac
 ## See also
 
 - [English](../README.md) / [简体中文](../README.zh-CN.md) — user-facing setup and migration.
-- [Build and release guide](../APP_BUILD.md) — toolchains, packaging and CI gates.
+- [Build from source](../README.md#build-from-source) · [Windows Store packaging](../gui/STORE.md).
 - [CLI tuning and resource tradeoffs](../README.md#cli-transport-options).

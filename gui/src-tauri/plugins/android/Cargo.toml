@@ -1,7 +1,8 @@
 [package]
 name = "hermod-android-plugin"
+links = "hermod-android-plugin"
 description = "Hermod Android platform plugin: dynamic colors, SAF, foreground service"
-version = "0.5.0"
+version = "0.5.1"
 edition = "2024"
 rust-version = "1.99.0"
 license = "MIT"
@@ -9,7 +10,7 @@ publish = false
 
 [lib]
 name = "hermod_android_plugin"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-plugin = { version = "2", features = ["build"] }
@@ -18,8 +19,6 @@ tauri-plugin = { version = "2", features = ["build"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri = { version = "2", default-features = false }
-tauri-plugin = "2"
-thiserror = "2"
 
 # 独立 workspace：避免被根 hermod-rs workspace 目录树吸附。
 # lints 策略与 hermod-gui 一致。

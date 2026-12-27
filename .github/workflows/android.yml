@@ -48,8 +48,10 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Install NDK
-        run: sdkmanager "ndk;27.0.12077973" >/dev/null
+      - name: Install Android build tools
+        run: |
+          sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.0.12077973" >/dev/null
+          echo "NDK_HOME=$ANDROID_HOME/ndk/27.0.12077973" >> "$GITHUB_ENV"
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
@@ -64,9 +66,6 @@ jobs:
             gui/src-tauri/target
           key: android-${{ runner.os }}-${{ hashFiles('gui/src-tauri/Cargo.lock', 'core/Cargo.lock') }}
 
-      - name: Install Tauri CLI
-        run: cargo install tauri-cli --locked --version '^2'
-
       - name: Frontend dependencies
         working-directory: gui
         run: pnpm install --frozen-lockfile
@@ -79,36 +78,43 @@ jobs:
 
       - name: Initialize Android project
         working-directory: gui
-        env:
-          NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.0.12077973
-        run: pnpm tauri android init
-
-      - name: Frontend build (android)
-        working-directory: gui
-        run: pnpm build:android
+        run: |
+          pnpm tauri android init --ci --skip-targets-install
+          cp -R src-tauri/icons/android/. src-tauri/gen/android/app/src/main/res/
 
       - name: Build APK (arm64-v8a)
         working-directory: gui
+        run: pnpm tauri android build --ci --target aarch64 --apk
+
+      - name: Prepare APK and optionally sign with Android SDK
         env:
-          NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.0.12077973
           TAURI_ANDROID_KEYSTORE_FILE: ${{ secrets.TAURI_ANDROID_KEYSTORE_FILE }}
           TAURI_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.TAURI_ANDROID_KEYSTORE_PASSWORD }}
           TAURI_ANDROID_KEY_ALIAS: ${{ secrets.TAURI_ANDROID_KEY_ALIAS }}
           TAURI_ANDROID_KEY_PASSWORD: ${{ secrets.TAURI_ANDROID_KEY_PASSWORD }}
         run: |
-          if [ -n "$TAURI_ANDROID_KEYSTORE_FILE" ]; then
-            echo "$TAURI_ANDROID_KEYSTORE_FILE" | base64 -d > /tmp/hermod.keystore
-            pnpm tauri android build --target aarch64 --apk \
-              --config '{"bundle":{"android":{"keystorePath":"/tmp/hermod.keystore","keystorePassword":"'"$TAURI_ANDROID_KEYSTORE_PASSWORD"'","keyAlias":"'"$TAURI_ANDROID_KEY_ALIAS"'","keyPassword":"'"$TAURI_ANDROID_KEY_PASSWORD"'"}}}'
+          set -euo pipefail
+          shopt -s nullglob
+          apks=(gui/src-tauri/gen/android/app/build/outputs/apk/*/release/*.apk)
+          [[ ${#apks[@]} == 1 ]] || { echo 'Expected one release APK'; exit 1; }
+          if [[ -n "$TAURI_ANDROID_KEYSTORE_FILE" ]]; then
+            umask 077
+            key=$(mktemp)
+            trap 'rm -f "$key"' EXIT
+            printf '%s' "$TAURI_ANDROID_KEYSTORE_FILE" | base64 -d > "$key"
+            tools="$ANDROID_HOME/build-tools/36.0.0"
+            "$tools/zipalign" -P 16 -f 4 "${apks[0]}" "$RUNNER_TEMP/aligned.apk"
+            "$tools/apksigner" sign --ks "$key" --ks-key-alias "$TAURI_ANDROID_KEY_ALIAS" \
+              --ks-pass env:TAURI_ANDROID_KEYSTORE_PASSWORD --key-pass env:TAURI_ANDROID_KEY_PASSWORD \
+              --out hermod-arm64.apk "$RUNNER_TEMP/aligned.apk"
+            "$tools/apksigner" verify hermod-arm64.apk
           else
-            pnpm tauri android build --target aarch64 --apk
+            cp "${apks[0]}" hermod-arm64-unsigned.apk
           fi
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: hermod-arm64-v8a-apk
-          path: |
-            gui/src-tauri/gen/android/app/build/outputs/apk/universal/release/*.apk
-            gui/src-tauri/gen/android/app/build/outputs/apk/aarch64/release/*.apk
+          path: hermod-arm64*.apk
           if-no-files-found: error

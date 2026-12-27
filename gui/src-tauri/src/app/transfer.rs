@@ -1,6 +1,6 @@
 //! 传输管理器：同一时刻只允许一个发送或接收任务；取消立即丢弃临时数据。
 //!
-//! 决策（GUI_IMPLEMENTATION_PLAN.md §2.3 / §4.2）：
+//! 决策：
 //! - 发送：生成 3 词传输码（与 CLI 对齐）→ `sender_device_session`（普通发送
 //!   内部即 dual 降级）→ `orchestrate::serve_file`；
 //! - 接收：`receiver_session_with` / `receiver_pairing_session` /
@@ -540,7 +540,7 @@ impl ReceiveTask {
     }
 }
 
-/// 关闭确认：有进行中任务时先确认并取消，再退出（GUI_IMPLEMENTATION_PLAN.md §2.2）。
+/// 关闭确认：有进行中任务时先确认并取消，再退出。
 /// 调用方在 `CloseRequested` 里先 `api.prevent_close()`，由本函数决定最终 destroy。
 pub fn confirm_close(window: &tauri::Window) {
     let app = window.app_handle().clone();

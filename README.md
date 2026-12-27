@@ -6,6 +6,7 @@
 Hermod is an encrypted, peer-to-peer **IPv4 LAN / IPv6** transfer tool written in Rust. Files
 travel between your devices; the signaling server only helps them connect.
 
+- **Windows and Android:** send a file, receive by code or from a paired device, then export from the inbox.
 - **Linux CLI:** static musl binaries for terminals and automation. The same CLI also builds from source on Windows.
 - **One data-plane protocol:** QUIC (TLS 1.3, BBR by default); receivers follow the sender automatically.
 - Files, text, cancellation, progress, server fingerprint pinning and SHA-256 verification.
@@ -13,12 +14,13 @@ travel between your devices; the signaling server only helps them connect.
 
 ## Download
 
-Get programs from [GitHub Releases](https://github.com/FeelLiao/hermod-rs/releases/latest).
-Choose your device's CPU architecture, not the architecture of the sender.
+Choose the build for your device. Store certification is separate from GitHub releases.
 
 | Device | Files to download |
 | --- | --- |
-| Linux terminal x64 / ARM64 | `hermod-linux-x64-musl` / `hermod-linux-arm64-musl` |
+| Windows x64 / ARM64 | [HermodTransfer on Microsoft Store](https://apps.microsoft.com/detail/9PMPWN3HMR3M) · publisher FeelLiao |
+| Android 15+ ARM64 | [Android workflow artifacts](https://github.com/FeelLiao/hermod-rs/actions/workflows/android.yml) · unsigned APKs require signing before installation |
+| Linux terminal x64 / ARM64 | [GitHub Releases](https://github.com/FeelLiao/hermod-rs/releases/latest) · `hermod-linux-x64-musl` / `hermod-linux-arm64-musl` |
 
 There are no macOS or Windows CLI release builds. Release attachments contain the two Linux CLI programs. No certificates or installation scripts are published. GitHub also provides automatic source archives.
 
@@ -42,7 +44,13 @@ transfer. Current payload protocol v3 runs directly on QUIC streams and verifies
 SHA-256; HTTP and WireGuard payloads are no longer supported. Use upgraded clients
 on both devices; incompatible protocol versions fail explicitly.
 
-## Installation
+## Send your first file
+
+1. Open **Send**, choose a file and start the transfer. Share the code privately.
+2. On the other device, open **Receive** and enter the code. To pair, enable pairing on both devices before starting.
+3. Export the file from the inbox. Next time, start sending first, then select the paired sender on the receiving device.
+
+**Upgrading from Flutter:** export important inbox files first. The Tauri client does not automatically import old settings or contacts. Check your server pin and pair again if needed. CLI and GUI state are separate.
 
 **Linux:** download the musl CLI binary matching your CPU, then make it executable as shown below. Source builds require Rust 1.99 or newer and native C/C++ build tools.
 
@@ -51,7 +59,7 @@ on both devices; incompatible protocol versions fail explicitly.
 ### Prerequisites
 
 - **Rust**: install via [rustup](https://rustup.rs/). The repository pins the stable toolchain in `rust-toolchain.toml` and requires Rust 1.99 or newer.
-- **Windows**: Visual Studio Build Tools with the MSVC toolchain and Windows SDK. The desktop GUI also needs the [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/), Node.js 20.19+ (or 22.12+) and pnpm.
+- **Windows**: Visual Studio Build Tools with MSVC and Windows SDK, plus [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) for the GUI. GUI CI uses Node.js 24 and pnpm 12.
 - **Linux**: native C/C++ build tools (`cc`, `cmake`; `musl-tools` for static musl binaries) for the CLI.
 
 Clone the repository first:
@@ -82,22 +90,15 @@ Both client commands and `serve` use this same executable. Verify the binary you
 ./target/release/hermod --version
 ```
 
-This source version reports `hermod 0.5.0`. Windows CLI source builds are supported
+This source version reports `hermod 0.5.1`. Windows CLI source builds are supported
 for local use even though no Windows CLI release asset is published. Linux requires
 a native linker such as `cc`; Rust alone is not sufficient.
 
 ### Windows GUI
 
-The desktop GUI (`gui/`, Tauri 2 + Vue 3) is a separate pnpm project that depends on the
-same `core`: single-file send/receive by transfer code or paired device, inbox with
-export, device management, server trust, network/tuning settings, in-memory diagnostics
-log, and system accent/light-dark colors. It is a plain `hermod-gui.exe` (no installer,
-no auto-update); the WebView2 Runtime must already be present on the target machine.
-GUI data lives in `%LOCALAPPDATA%\com.feelliao.hermod\`, separate from the CLI's
-configuration and identity.
+The Tauri 2 + Vue 3 client shares the Rust core with the CLI. Windows settings include light, dark or system theme, log level, export folder and QUIC tuning. Network changes take effect on the next transfer. You can hide the local IPv4, global IPv6 and Windows device ID shown in the status bar. The WinRT ID is **not** the pairing ID for `rx --from`.
 
-Install [Node.js](https://nodejs.org/) 20.19+ (or 22.12+) and pnpm, then build from the
-repository root:
+For a standalone build, run from the repository root:
 
 ```powershell
 cd gui
@@ -108,13 +109,15 @@ pnpm tauri build --no-bundle   # produces src-tauri/target/release/hermod-gui.ex
 For development with hot reload, run `pnpm tauri dev` from `gui/` instead. `pnpm build:windows`
 only builds the frontend; the full desktop executable is produced by the `pnpm tauri` commands.
 
-The Android APK is built only in GitHub Actions (`.github/workflows/android.yml`); local
-frontend checks can use `pnpm build:android`. See [APP_BUILD.md](APP_BUILD.md) for the full
-quality gates, toolchain details and CI build.
+### Android GUI
+
+The Material 3 Expressive interface uses system colors, bottom navigation on phones and a navigation rail on wide screens. Android stages selected files in the app cache before sending. Allow enough free space and keep the app in the foreground during transfers. Export important files before clearing app data.
+
+From `gui/`, run `pnpm typecheck`, `pnpm test` and `pnpm build:android` for frontend checks. The [Android workflow](.github/workflows/android.yml) builds the ARM64 APK separately.
 
 ## CLI device pairing and remarks
 
-Device commands are available in 0.5.0. Both peers must select the same trusted
+Both peers must select the same trusted
 signaling server. ID calls require an updated Rust server; the built-in server's
 deployment version is not guaranteed by the client version.
 
@@ -260,7 +263,7 @@ hermod tx --help
 
 ## CLI transport options
 
-Available in 0.5.0. QUIC is the only data plane; receiving follows it automatically. There is no payload
+QUIC is the only data plane; receiving follows it automatically. There is no payload
 rate limiter. Keep both peers open until the digest verdict completes. Tuning applies
 only to this invocation: explicit values override built-in defaults, unspecified values
 use defaults. Tuning is neither persisted nor read from YAML. Server trust configuration
@@ -330,11 +333,12 @@ use global -4 or -6 to restrict its family. This is not a file relay.
   `tx` task, and matching active pairings on both ends. A device ID is not a password.
 - **Browsing slows while sending:** a saturated upload can queue browsing requests.
   Hermod has no payload rate limiter; consider router SQM/AQM or external traffic shaping.
-Actions are split: `CI` checks branch pushes and pull requests. `Build and release`
-reuses those checks before packaging; only a `v*` tag push publishes a Release.
-Manual builds produce Actions artifacts without publishing.
 
-[Build and release guide](APP_BUILD.md) · [Core architecture](core/README.md) ·
+## Releases
+
+Branch pushes, pull requests and manual builds do not publish. Pushing a `v*` tag runs [Build and release](.github/workflows/build-release.yml). After checks, Windows packaging and the Linux release succeed, the workflow submits the x64 and ARM64 bundle for Microsoft Store review. Android has its own workflow.
+
+[Windows Store packaging](gui/STORE.md) · [Core architecture](core/README.md) ·
 [Changelog](CHANGELOG.md) · [Privacy policy / 隐私政策](PRIVACY.md) · [License](LICENSE)
 
 Inspired by [Magic Wormhole](https://github.com/magic-wormhole/magic-wormhole).

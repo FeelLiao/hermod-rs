@@ -6,6 +6,25 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-27
+
+### Changed
+
+- Replace the Flutter client and bridge with Tauri 2 and Vue 3, sharing the Rust transfer core. Export important inbox files before upgrading; old GUI preferences and contacts are not imported automatically.
+- Windows uses Fluent controls, a collapsible sidebar, theme and log-level selectors, an optional status bar identity/address display, and a configurable inbox export folder. The displayed WinRT ID is not a pairing credential.
+- Android targets ARM64 devices running Android 15 or later. The Material 3 Expressive interface uses dynamic colors, adaptive navigation and the system document picker.
+- Restore x64 and ARM64 Store bundle validation and tag-triggered submission for HermodTransfer. Android APK artifacts are built separately. The payload protocol remains v3.
+
+### Added
+
+- Receive from a paired sender in the GUI and edit QUIC tuning with validation before the next transfer.
+- Record transfer and device failures in diagnostics; keep redirected CLI output free of terminal formatting.
+
+### Fixed
+
+- Retry transient signaling DNS failures, share address resolutions and refresh the built-in server fingerprint. Verify custom pins independently.
+- Refresh GUI logs as events arrive and align pairing switches with their complete labels and descriptions.
+
 ## [0.5.0] - 2026-11-13
 
 ### Device pairing

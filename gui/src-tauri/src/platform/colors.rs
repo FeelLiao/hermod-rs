@@ -1,6 +1,6 @@
 //! 系统颜色读取与语义 token 派生。
 //!
-//! 决策（GUI_IMPLEMENTATION_PLAN.md §2.4）：Windows 用 WinRT `UISettings`
+//! 决策：Windows 用 WinRT `UISettings`
 //! 读取 Accent/AccentLight1-3/AccentDark1-3/Background/Foreground；
 //! 不监听 `ColorValuesChanged`，启动/聚焦/主题变化时刷新。
 //! 系统未直接提供的语义角色由系统值确定性派生，不硬编码品牌色。

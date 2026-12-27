@@ -6,6 +6,13 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-27
+
+### Fixed
+
+- Use the Android SDK preinstalled on the Ubuntu runner and install only missing build components before building the ARM64 APK.
+- Update the CLI workspace to `serde_json` 1.0.157 for RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659, and move the Serde family off yanked 1.0.229 releases.
+
 ## [0.5.1] - 2026-12-27
 
 ### Changed

@@ -6,8 +6,8 @@ exclude = ["plugins/android"]
 [package]
 name = "hermod-gui"
 description = "Hermod desktop GUI (Tauri 2 + Vue 3)"
-# 版本跟随根 Cargo.toml 的 workspace version（当前 0.5.1）；根版本变更时同步更新。
-version = "0.5.1"
+# 版本跟随根 Cargo.toml 的 workspace version（当前 0.5.2）；根版本变更时同步更新。
+version = "0.5.2"
 edition = "2024"
 rust-version = "1.99.0"
 license = "MIT"

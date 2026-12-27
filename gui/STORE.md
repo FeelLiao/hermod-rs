@@ -4,7 +4,7 @@
 
 ## 发布前
 
-1. 同步根工作区、GUI、Android 插件、Tauri 配置、前端版本号和两个 Cargo 锁文件。`X.Y.Z` 对应商店版本 `(X+1).Y.Z.0`，例如 `0.5.1` 对应 `1.5.1.0`。新包须高于商店已有版本，仅改变标签名不会升级包版本。
+1. 同步根工作区、GUI、Android 插件、Tauri 配置、前端版本号和两个 Cargo 锁文件。`X.Y.Z` 对应商店版本 `(X+1).Y.Z.0`，例如 `0.5.2` 对应 `1.5.2.0`。新包须高于商店已有版本，仅改变标签名不会升级包版本。
 2. 在 GitHub Actions 手动运行 [Build and release](../.github/workflows/build-release.yml)，验证 x64、ARM64 和双架构 MSIXBundle。手动运行、普通分支推送和 PR 不会发布。
 3. 核对仓库 Secrets：`AZURE_AD_TENANT_ID`、`AZURE_AD_APPLICATION_CLIENT_ID`、`AZURE_AD_APPLICATION_SECRET`、`SELLER_ID`、`MS_STORE_APP_ID`。不要把值写入仓库。确认密钥和服务主体授权有效，Partner Center 没有待处理的提交。
 4. 在确认过的提交上创建并推送 `v*` 标签。检查和打包通过、GitHub Release 成功后，工作流自动提交 Windows 更新。商店包只作为 Actions 产物，不附加到 GitHub Release。已有草稿不会被自动删除。提交成功不代表审核通过，最终状态以 Partner Center 为准。

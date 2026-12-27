@@ -18,7 +18,7 @@ permissions:
   contents: read
 
 env:
-  APP_IDENTIFIER: com.feelliao.hermod
+  NDK_VERSION: '27.0.12077973'
 
 jobs:
   build-apk:
@@ -40,18 +40,31 @@ jobs:
           cache-dependency-path: gui/pnpm-lock.yaml
 
       - name: Setup Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 17
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android build tools
+      - name: Verify runner SDK and install missing Android components
+        shell: bash
         run: |
-          sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.0.12077973" >/dev/null
-          echo "NDK_HOME=$ANDROID_HOME/ndk/27.0.12077973" >> "$GITHUB_ENV"
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          manager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$manager" ]]; then manager=$(command -v sdkmanager); fi
+          ndk="$sdk/ndk/$NDK_VERSION"
+          components=()
+          [[ -f "$sdk/platforms/android-36/android.jar" ]] || components+=('platforms;android-36')
+          [[ -x "$sdk/build-tools/36.0.0/apksigner" ]] || components+=('build-tools;36.0.0')
+          [[ -x "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ]] || components+=("ndk;$NDK_VERSION")
+          if (( ${#components[@]} )); then
+            "$manager" --sdk_root="$sdk" --install "${components[@]}"
+          fi
+          test -f "$sdk/platforms/android-36/android.jar"
+          test -x "$sdk/build-tools/36.0.0/apksigner"
+          test -x "$sdk/build-tools/36.0.0/zipalign"
+          test -x "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/clang"
+          printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\nNDK_HOME=%s\nANDROID_NDK_HOME=%s\n' "$sdk" "$sdk" "$ndk" "$ndk" >> "$GITHUB_ENV"
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
@@ -84,7 +97,15 @@ jobs:
 
       - name: Build APK (arm64-v8a)
         working-directory: gui
-        run: pnpm tauri android build --ci --target aarch64 --apk
+        shell: bash
+        run: |
+          set -eo pipefail
+          if ! pnpm tauri android build --ci --target aarch64 --apk 2>&1 | tee "$RUNNER_TEMP/apk.log"; then
+            grep -E '^(error|e: |FAILURE:|> Could not |Execution failed)' "$RUNNER_TEMP/apk.log" | head -15 | while IFS= read -r line; do
+              echo "::error::${line//'%'/'%25'}"
+            done
+            exit 1
+          fi
 
       - name: Prepare APK and optionally sign with Android SDK
         env:

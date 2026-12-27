@@ -90,7 +90,7 @@ Both client commands and `serve` use this same executable. Verify the binary you
 ./target/release/hermod --version
 ```
 
-This source version reports `hermod 0.5.1`. Windows CLI source builds are supported
+This source version reports `hermod 0.5.2`. Windows CLI source builds are supported
 for local use even though no Windows CLI release asset is published. Linux requires
 a native linker such as `cc`; Rust alone is not sufficient.
 

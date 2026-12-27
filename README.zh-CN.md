@@ -86,7 +86,7 @@ Windows 生成 `target/release/hermod.exe`，Linux 生成 `target/release/hermod
 ./target/release/hermod --version
 ```
 
-当前源码版本输出 `hermod 0.5.1`。虽然不发布 Windows CLI 安装包，但可以在 Windows
+当前源码版本输出 `hermod 0.5.2`。虽然不发布 Windows CLI 安装包，但可以在 Windows
 本地从源码编译使用。Linux 还需要 `cc` 等本地链接器，仅安装 Rust 不够。
 
 ### 编译 Windows GUI

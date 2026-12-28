@@ -18,22 +18,33 @@ use hermod_core::identity::windows_acl_policy::{Ace, Principals};
 #[derive(Debug)]
 pub struct WindowsStoragePermissions {
     principals: Principals,
+    root: Option<std::path::PathBuf>,
 }
 
 impl WindowsStoragePermissions {
     pub fn new() -> io::Result<Self> {
-        let user = unsafe { current_user_sid()? };
-        // 普通 Win32 进程没有 AppContainer package SID。
-        Ok(Self {
-            principals: Principals::new(user, None)?,
-        })
+        let principals = current_principals()?;
+        let root = if principals.package().is_some() {
+            // Only trust the package's OS-provided LocalFolder, never a caller-supplied path.
+            let folder = windows::Storage::ApplicationData::Current()?
+                .LocalFolder()?
+                .Path()?;
+            use std::os::windows::ffi::OsStringExt;
+            let path = std::path::PathBuf::from(std::ffi::OsString::from_wide(&folder));
+            if !path.is_absolute() {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            Some(path)
+        } else {
+            None
+        };
+        Ok(Self { principals, root })
     }
 }
 
 impl StoragePermissions for WindowsStoragePermissions {
     fn private_storage_root(&self) -> io::Result<Option<std::path::PathBuf>> {
-        // 使用 Tauri 默认的 app_local_data_dir；不做重定位。
-        Ok(None)
+        Ok(self.root.clone())
     }
 
     fn initialize_private(&self, path: &Path, directory: bool) -> io::Result<()> {
@@ -68,8 +79,11 @@ impl StoragePermissions for WindowsStoragePermissions {
 }
 
 /// 安装进程级权限后端；必须在 Identity/Contacts 打开前调用。
-pub fn install_storage_permissions() -> io::Result<()> {
-    hermod_core::identity::install_storage_permissions(Arc::new(WindowsStoragePermissions::new()?))
+pub fn install_storage_permissions() -> io::Result<Option<std::path::PathBuf>> {
+    let storage = WindowsStoragePermissions::new()?;
+    let root = storage.private_storage_root()?;
+    hermod_core::identity::install_storage_permissions(Arc::new(storage))?;
+    Ok(root)
 }
 
 /// Publisher-scoped Windows ID for local display only. No protocol identity fallback.
@@ -188,8 +202,7 @@ pub fn read_system_colors() -> Result<(Rgba, Rgba, Rgba), String> {
 // ---------------------------------------------------------------------------
 
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, GetLastError, HANDLE, HLOCAL, LocalFree,
-    WIN32_ERROR,
+    CloseHandle, ERROR_SUCCESS, HANDLE, HLOCAL, LocalFree, WIN32_ERROR,
 };
 use windows::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
@@ -199,7 +212,8 @@ use windows::Win32::Security::{
     ACCESS_ALLOWED_ACE, ACL, ACL_SIZE_INFORMATION, AclSizeInformation, DACL_SECURITY_INFORMATION,
     GetAce, GetAclInformation, GetSecurityDescriptorControl, GetSecurityDescriptorDacl,
     GetTokenInformation, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
-    PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED, TOKEN_QUERY, TOKEN_USER, TokenUser,
+    PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED, TOKEN_APPCONTAINER_INFORMATION, TOKEN_QUERY,
+    TOKEN_USER, TokenAppContainerSid, TokenIsAppContainer, TokenUser,
 };
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::core::{BOOL, PCWSTR, PWSTR};
@@ -239,8 +253,9 @@ fn win32_result(code: WIN32_ERROR, context: &'static str) -> io::Result<()> {
     }
 }
 
-/// 当前进程令牌的用户 SID 字符串（fail-closed：任何失败都是 PermissionDenied）。
-unsafe fn current_user_sid() -> io::Result<String> {
+fn current_principals() -> io::Result<Principals> {
+    // SAFETY: The process token is opened once, queried synchronously and closed
+    // after the closure, including on error. SID pointers never outlive their buffer.
     unsafe {
         let mut token = HANDLE::default();
         OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).map_err(|e| {
@@ -250,41 +265,42 @@ unsafe fn current_user_sid() -> io::Result<String> {
             )
         })?;
         let result = (|| {
-            let mut needed = 0u32;
-            // 探测缓冲区大小；失败并填充 needed 是预期路径。
-            let _ = GetTokenInformation(token, TokenUser, None, 0, &mut needed);
-            if GetLastError() == ERROR_INSUFFICIENT_BUFFER && needed == 0 {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "GetTokenInformation probe failed",
-                ));
-            }
-            let mut buffer = vec![0u8; needed as usize];
-            GetTokenInformation(
-                token,
-                TokenUser,
-                Some(buffer.as_mut_ptr().cast()),
-                needed,
-                &mut needed,
-            )
-            .map_err(|e| {
-                io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    format!("GetTokenInformation: {e}"),
-                )
-            })?;
-            let user = buffer.as_ptr().cast::<TOKEN_USER>();
-            let sid = (*user).User.Sid;
-            let mut sid_string = PWSTR::null();
-            ConvertSidToStringSidW(sid, &mut sid_string).map_err(|e| {
-                io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    format!("ConvertSidToStringSidW: {e}"),
-                )
-            })?;
-            let value = pwstr_to_string(sid_string)?;
-            free_pwstr(sid_string);
-            Ok(value)
+            let query = |class, min: usize| -> io::Result<Vec<usize>> {
+                let mut len = 0;
+                let _ = GetTokenInformation(token, class, None, 0, &mut len);
+                if (len as usize) < min {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                // Pointer-aligned storage covers the fixed header and trailing SID.
+                let mut buf = vec![0usize; (len as usize).div_ceil(size_of::<usize>())];
+                GetTokenInformation(token, class, Some(buf.as_mut_ptr().cast()), len, &mut len)?;
+                Ok(buf)
+            };
+            let text = |sid: PSID| -> io::Result<String> {
+                if sid.0.is_null() {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                let mut s = PWSTR::null();
+                ConvertSidToStringSidW(sid, &mut s)?;
+                let result = pwstr_to_string(s);
+                free_pwstr(s);
+                result
+            };
+            let user = query(TokenUser, size_of::<TOKEN_USER>())?;
+            let user_sid = text((*user.as_ptr().cast::<TOKEN_USER>()).User.Sid)?;
+            let app = query(TokenIsAppContainer, size_of::<u32>())?;
+            let package = if app[0] != 0 {
+                let info = query(
+                    TokenAppContainerSid,
+                    size_of::<TOKEN_APPCONTAINER_INFORMATION>(),
+                )?;
+                Some(text(
+                    (*info.as_ptr().cast::<TOKEN_APPCONTAINER_INFORMATION>()).TokenAppContainer,
+                )?)
+            } else {
+                None
+            };
+            Principals::new(user_sid, package)
         })();
         let _ = CloseHandle(token);
         result
@@ -433,7 +449,18 @@ unsafe fn read_dacl(wide: &[u16]) -> io::Result<(String, bool, Vec<Ace>)> {
 }
 
 #[cfg(test)]
-mod network_tests {
+mod tests {
+    #[test]
+    fn storage_boundary_matches_token() {
+        use hermod_core::identity::StoragePermissions;
+        let backend = super::WindowsStoragePermissions::new().unwrap();
+        let root = backend.private_storage_root().unwrap();
+        assert_eq!(root.is_some(), backend.principals.package().is_some());
+        if let Some(root) = root {
+            assert!(root.is_absolute() && root.is_dir());
+        }
+    }
+
     #[test]
     fn filters_non_public_ipv6() {
         for ip in [

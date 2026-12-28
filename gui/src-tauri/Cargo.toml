@@ -6,8 +6,8 @@ exclude = ["plugins/android"]
 [package]
 name = "hermod-gui"
 description = "Hermod desktop GUI (Tauri 2 + Vue 3)"
-# 版本跟随根 Cargo.toml 的 workspace version（当前 0.5.2）；根版本变更时同步更新。
-version = "0.5.2"
+# 版本跟随根 Cargo.toml 的 workspace version（当前 0.5.3）；根版本变更时同步更新。
+version = "0.5.3"
 edition = "2024"
 rust-version = "1.99.0"
 license = "MIT"
@@ -33,7 +33,7 @@ getrandom = { version = "0.4", features = ["sys_rng"] }
 tokio = { version = "1.55.0", features = ["sync"] }
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.101", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Threading", "UI_ViewManagement", "Foundation", "System_Profile", "Storage_Streams", "Security_Cryptography", "Networking_Connectivity"] }
+windows = { version = "0.101", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Threading", "UI_ViewManagement", "Foundation", "System_Profile", "Storage_Streams", "Storage_Search", "Security_Cryptography", "Networking_Connectivity"] }
 
 # single-instance 是桌面端特性；Android/iOS 不构建。
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]

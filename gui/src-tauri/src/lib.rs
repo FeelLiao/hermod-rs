@@ -35,10 +35,15 @@ pub fn run() {
         .setup(|app| {
             let app = app.handle().clone();
             #[cfg(windows)]
-            platform::windows::install_storage_permissions()
-                .map_err(|e| format!("install storage permissions: {e}"))?;
-
+            let data_dir = match platform::windows::install_storage_permissions()? {
+                Some(root) => root.join("com.feelliao.hermod"),
+                None => app.path().app_local_data_dir()?,
+            };
+            #[cfg(not(windows))]
             let data_dir = app.path().app_local_data_dir()?;
+            // Resolve only the system-supplied app root. Never follow links inside device-state.
+            #[cfg(target_os = "android")]
+            let data_dir = data_dir.canonicalize()?;
             std::fs::create_dir_all(&data_dir)?;
 
             let settings =

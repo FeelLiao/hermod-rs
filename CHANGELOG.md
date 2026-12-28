@@ -6,6 +6,19 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.5.3] - 2026-12-28
+
+### Fixed
+
+- Fix Microsoft Store startup by using the package's LocalFolder and AppContainer SID for private storage checks. Standalone Windows builds retain their existing storage location.
+- Resolve Android's system-provided data directory before validating private files. Align ARM64 native library segments for 16 KiB pages.
+- Restore visible pairing switches, remove empty space below collapsed settings, and keep the launcher mark inside Android's adaptive icon safe area.
+
+### Changed
+
+- Refresh Android navigation, dynamic light/dark themes, selection sheets and touch feedback. Respect reduced motion.
+- Publish the signed Android ARM64 APK alongside the Linux x64 and ARM64 CLI binaries. Submit the Windows bundle separately to Microsoft Store.
+
 ## [0.5.2] - 2026-12-27
 
 ### Fixed

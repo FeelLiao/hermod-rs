@@ -7,7 +7,6 @@ import {
   AppDialog,
   AppIcon,
   AppPageHeader,
-  AppSegmented,
   AppSelect,
   AppTextField,
   toast,
@@ -19,6 +18,7 @@ import { applySettingsToStores, setLocale, settingsStore } from "@/stores/settin
 import SettingsCard from "./SettingsCard.vue";
 import NetworkEditor from "./NetworkEditor.vue";
 import DesktopPreferences from "./DesktopPreferences.vue";
+import MobileTheme from './MobileTheme.vue';
 
 type LocaleMode = "system" | AppLocale;
 
@@ -247,31 +247,22 @@ async function confirmReset(): Promise<void> {
 
     <section class="flex flex-col gap-3">
       <h2 class="md-section-title f-subtitle-2 m-0 text-neutral-foreground-1">{{ t("settings.basic") }}</h2>
+      <MobileTheme v-if="!desktop && settings" :theme="settings.theme" :disabled="writing" @change="theme => savePreferences({ theme })" />
       <div class="md-settings-group flex flex-col gap-2">
         <SettingsCard icon="globe" :title="t('settings.language')" :desc="t('settings.languageDesc')">
           <AppSelect
             class="w-full"
-            :class="!desktop && '@md:hidden!'"
             :model-value="localeMode"
             :options="localeOptions"
             :aria-label="t('settings.language')"
             :disabled="writing"
-            @update:model-value="onLocaleChange"
-          />
-          <AppSegmented
-            v-if="!desktop"
-            class="@max-md:hidden!"
-            :disabled="writing"
-            :model-value="localeMode"
-            :options="localeOptions"
-            :aria-label="t('settings.language')"
             @update:model-value="onLocaleChange"
           />
         </SettingsCard>
         <DesktopPreferences v-if="desktop && settings" :settings="settings" :disabled="writing" :save="savePreferences" />
         <SettingsCard icon="shield" :title="t('settings.trustTitle')" :desc="settings?.trust.server ?? t('settings.serverUrl')">
           <template #details>
-            <div class="flex flex-col gap-4">
+            <div class="md-trust-form flex flex-col gap-4">
               <div class="flex flex-col items-end gap-2 @md:flex-row">
                 <AppTextField
                   :model-value="serverUrl"
@@ -283,11 +274,12 @@ async function confirmReset(): Promise<void> {
                 />
                 <AppButton
                   variant="secondary"
+                  :aria-label="t(fetching ? 'settings.fetching' : 'settings.fetchFingerprint')"
                   :disabled="fetching || savingTrust || serverUrl.trim().length === 0"
                   @click="fetchFingerprint"
                 >
                   <AppIcon name="refresh" :class="fetching && 'motion-safe:animate-spin'" />
-                  {{ fetching ? t("settings.fetching") : t("settings.fetchFingerprint") }}
+                  <span :class="!desktop && 'sr-only'">{{ fetching ? t("settings.fetching") : t("settings.fetchFingerprint") }}</span>
                 </AppButton>
               </div>
               <AppTextField
@@ -389,10 +381,21 @@ async function confirmReset(): Promise<void> {
 
     <section class="flex flex-col gap-3">
       <h2 class="md-section-title f-subtitle-2 m-0 text-neutral-foreground-1">{{ t("settings.resetGroup") }}</h2>
-      <SettingsCard icon="reset" :title="t('settings.reset')" :desc="t('settings.resetHint')">
+      <SettingsCard v-if="desktop" icon="reset" :title="t('settings.reset')" :desc="t('settings.resetHint')">
         <AppButton variant="secondary" :disabled="writing || fetching" @click="requestReset">{{ t("settings.resetAction") }}</AppButton>
       </SettingsCard>
+      <button v-else type="button" class="md-reset" :disabled="writing || fetching" @click="requestReset">
+        <AppIcon name="reset" :size="24" />{{ t('settings.reset') }}
+      </button>
     </section>
+
+    <nav v-if="!desktop" :aria-label="t('mobile.tools')" class="md-settings-group flex flex-col">
+      <router-link v-for="item in (['diagnostics', 'about'] as const)" :key="item" :to="`/${item}`"
+        class="md-setting flex min-h-16 items-center gap-4 bg-neutral-background-1 px-4 text-neutral-foreground-1">
+        <AppIcon :name="item === 'about' ? 'info' : 'diagnostics'" :size="24" />
+        <span class="flex-1">{{ t(`nav.${item}`) }}</span><AppIcon name="chevron-right" />
+      </router-link>
+    </nav>
 
     <AppDialog
       :open="resetOpen"

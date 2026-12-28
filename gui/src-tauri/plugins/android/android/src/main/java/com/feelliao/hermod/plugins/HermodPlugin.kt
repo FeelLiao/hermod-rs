@@ -25,9 +25,13 @@ class HermodPlugin(private val activity: Activity) : Plugin(activity) {
         val context = invoke.activity ?: activity
         val dark = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
-        fun role(light: Int, night: Int) = "#%06X".format(context.getColor(if (dark) night else light) and 0xffffff)
+        fun palette(isDark: Boolean): JSObject {
+        fun role(light: Int, night: Int) = "#%06X".format(context.getColor(if (isDark) night else light) and 0xffffff)
         // Android 14+ exposes wallpaper-aware Material color roles directly in android.R.color.
-        val tokens = JSObject().apply {
+        return JSObject().apply {
+            put("secondaryContainer", role(android.R.color.system_secondary_container_light, android.R.color.system_secondary_container_dark))
+            put("onSecondaryContainer", role(android.R.color.system_on_secondary_container_light, android.R.color.system_on_secondary_container_dark))
+            put("error", role(android.R.color.system_error_light, android.R.color.system_error_dark))
             put("primary", role(android.R.color.system_primary_light, android.R.color.system_primary_dark))
             put("onPrimary", role(android.R.color.system_on_primary_light, android.R.color.system_on_primary_dark))
             put("primaryContainer", role(android.R.color.system_primary_container_light, android.R.color.system_primary_container_dark))
@@ -39,7 +43,11 @@ class HermodPlugin(private val activity: Activity) : Plugin(activity) {
             put("onSurfaceVariant", role(android.R.color.system_on_surface_variant_light, android.R.color.system_on_surface_variant_dark))
             put("outlineVariant", role(android.R.color.system_outline_variant_light, android.R.color.system_outline_variant_dark))
         }
-        invoke.resolve(JSObject().put("mode", if (dark) "dark" else "light").put("tokens", tokens))
+        }
+        val light = palette(false)
+        val night = palette(true)
+        invoke.resolve(JSObject().put("mode", if (dark) "dark" else "light")
+            .put("light", light).put("dark", night).put("tokens", if (dark) night else light))
     }
 
     private fun launch(invoke: Invoke, intent: Intent, callback: String) {

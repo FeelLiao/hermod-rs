@@ -17,7 +17,7 @@ export { default as AppIcon } from "../shared/Icon.vue";
 export { default as AppBadge } from "../shared/Badge.vue";
 export { default as AppDialog } from "../shared/Dialog.vue";
 export { default as AppSegmented } from "../shared/Segmented.vue";
-export { default as AppSelect } from "../shared/Select.vue";
+export { default as AppSelect } from "./AppSelect.vue";
 export { default as AppExpander } from "../shared/Expander.vue";
 export { default as AppToastHost } from "../shared/ToastHost.vue";
 export { default as AppPageHeader } from "./AppPageHeader.vue";

@@ -3,6 +3,7 @@
 param(
     [ValidateSet('x64','arm64')][string]$Architecture = 'x64',
     [switch]$Preview,
+    [uint16]$PreviewRevision = 0,
     [switch]$SkipBuild
 )
 $ErrorActionPreference = 'Stop'
@@ -26,6 +27,8 @@ if ($Version -notmatch '^\d{1,5}\.\d{1,5}\.\d{1,5}\.0$' -or ([version]$Version).
     ($Version.Split('.') | Where-Object { [int]$_ -gt 65535 })) {
     throw 'Use an increasing Store version Major.Minor.Build.0, Major >= 1; each field <= 65535.'
 }
+if ($Preview) { $Version = $Version -replace '\.0$', ".$PreviewRevision" }
+elseif ($PreviewRevision) { throw 'Revision is reserved for local previews only.' }
 $bin = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits/10/bin'
 $tool = Get-ChildItem "$bin/10.*/x64/makeappx.exe" | Sort-Object { [version]$_.Directory.Parent.Name } -Descending | Select-Object -First 1
 if (!$tool) { throw 'MakeAppx.exe not found. Install the Windows 10/11 SDK.' }

@@ -1,8 +1,17 @@
 name: android
 
-# Android APK 只在 CI 构建（arm64-v8a，minSdk 35 / targetSdk 36）；
-# 本地不要求安装 Android SDK/NDK。
+# Direct builds are unsigned; only the release workflow passes signing secrets.
 on:
+  workflow_call:
+    secrets:
+      ANDROID_KEYSTORE_BASE64:
+        required: true
+      ANDROID_KEYSTORE_PASSWORD:
+        required: true
+      ANDROID_KEY_ALIAS:
+        required: true
+      ANDROID_KEY_PASSWORD:
+        required: true
   workflow_dispatch:
   pull_request:
     paths:
@@ -107,28 +116,39 @@ jobs:
             exit 1
           fi
 
-      - name: Prepare APK and optionally sign with Android SDK
+      - name: Prepare APK and verify release signature
         env:
-          TAURI_ANDROID_KEYSTORE_FILE: ${{ secrets.TAURI_ANDROID_KEYSTORE_FILE }}
-          TAURI_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.TAURI_ANDROID_KEYSTORE_PASSWORD }}
-          TAURI_ANDROID_KEY_ALIAS: ${{ secrets.TAURI_ANDROID_KEY_ALIAS }}
-          TAURI_ANDROID_KEY_PASSWORD: ${{ secrets.TAURI_ANDROID_KEY_PASSWORD }}
+          TAURI_ANDROID_KEYSTORE_FILE: ${{ github.ref_type == 'tag' && secrets.ANDROID_KEYSTORE_BASE64 || '' }}
+          TAURI_ANDROID_KEYSTORE_PASSWORD: ${{ github.ref_type == 'tag' && secrets.ANDROID_KEYSTORE_PASSWORD || '' }}
+          TAURI_ANDROID_KEY_ALIAS: ${{ github.ref_type == 'tag' && secrets.ANDROID_KEY_ALIAS || '' }}
+          TAURI_ANDROID_KEY_PASSWORD: ${{ github.ref_type == 'tag' && secrets.ANDROID_KEY_PASSWORD || '' }}
         run: |
           set -euo pipefail
           shopt -s nullglob
           apks=(gui/src-tauri/gen/android/app/build/outputs/apk/*/release/*.apk)
           [[ ${#apks[@]} == 1 ]] || { echo 'Expected one release APK'; exit 1; }
-          if [[ -n "$TAURI_ANDROID_KEYSTORE_FILE" ]]; then
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_EVENT_NAME" == push ]]; then
+            for field in TAURI_ANDROID_KEYSTORE_FILE TAURI_ANDROID_KEYSTORE_PASSWORD TAURI_ANDROID_KEY_ALIAS TAURI_ANDROID_KEY_PASSWORD; do
+              [[ -n "${!field}" ]] || { echo "::error::Missing release secret for $field"; exit 1; }
+            done
             umask 077
             key=$(mktemp)
             trap 'rm -f "$key"' EXIT
             printf '%s' "$TAURI_ANDROID_KEYSTORE_FILE" | base64 -d > "$key"
-            tools="$ANDROID_HOME/build-tools/36.0.0"
             "$tools/zipalign" -P 16 -f 4 "${apks[0]}" "$RUNNER_TEMP/aligned.apk"
             "$tools/apksigner" sign --ks "$key" --ks-key-alias "$TAURI_ANDROID_KEY_ALIAS" \
               --ks-pass env:TAURI_ANDROID_KEYSTORE_PASSWORD --key-pass env:TAURI_ANDROID_KEY_PASSWORD \
               --out hermod-arm64.apk "$RUNNER_TEMP/aligned.apk"
             "$tools/apksigner" verify hermod-arm64.apk
+            "$tools/zipalign" -c -P 16 4 hermod-arm64.apk
+            "$tools/aapt" dump badging hermod-arm64.apk > "$RUNNER_TEMP/badging"
+            grep -F "package: name='com.feelliao.hermod'" "$RUNNER_TEMP/badging"
+            grep -F "versionName='${GITHUB_REF_NAME#v}'" "$RUNNER_TEMP/badging"
+            grep -F "native-code: 'arm64-v8a'" "$RUNNER_TEMP/badging"
+            if grep -q '^application-debuggable' "$RUNNER_TEMP/badging"; then exit 1; fi
+            unzip -p hermod-arm64.apk lib/arm64-v8a/libhermod_gui_lib.so > "$RUNNER_TEMP/libhermod.so"
+            readelf -lW "$RUNNER_TEMP/libhermod.so" | python3 -c 'import sys; sizes=[int(line.split()[-1], 0) for line in sys.stdin if line.strip().startswith("LOAD ")]; print("ELF alignments:", sizes); sys.exit(not sizes or min(sizes) < 16384)'
           else
             cp "${apks[0]}" hermod-arm64-unsigned.apk
           fi
@@ -136,6 +156,6 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: hermod-arm64-v8a-apk
+          name: ${{ github.ref_type == 'tag' && github.event_name == 'push' && 'release-android-arm64' || 'hermod-arm64-v8a-apk' }}
           path: hermod-arm64*.apk
           if-no-files-found: error

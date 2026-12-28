@@ -52,7 +52,7 @@ export const commands = {
   clearLogs: (): Promise<void> => invoke("clear_logs"),
 
   refreshSystemColors: (): Promise<void> => invoke("refresh_system_colors"),
-  androidColors: (): Promise<{mode: 'light' | 'dark'; tokens: Record<string, string>}> => invoke('android_colors'),
+  androidColors: (): Promise<{mode: 'light' | 'dark'; light: Record<string, string>; dark: Record<string, string>}> => invoke('android_colors'),
 
   localAddresses: (): Promise<{ ipv4: string | null; ipv6: string | null }> => invoke("local_addresses"),
 };

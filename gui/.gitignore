@@ -3,3 +3,7 @@ dist/
 
 src-tauri/target/
 src-tauri/gen/schemas/
+src-tauri/gen/android/
+src-tauri/plugins/android/android/.tauri/
+src-tauri/plugins/android/android/build/
+src-tauri/plugins/android/android/.gradle/

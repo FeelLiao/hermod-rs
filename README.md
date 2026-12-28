@@ -19,10 +19,10 @@ Choose the build for your device. Store certification is separate from GitHub re
 | Device | Files to download |
 | --- | --- |
 | Windows x64 / ARM64 | [HermodTransfer on Microsoft Store](https://apps.microsoft.com/detail/9PMPWN3HMR3M) · publisher FeelLiao |
-| Android 15+ ARM64 | [Android workflow artifacts](https://github.com/FeelLiao/hermod-rs/actions/workflows/android.yml) · unsigned APKs require signing before installation |
+| Android 15+ ARM64 | [Signed APK](https://github.com/FeelLiao/hermod-rs/releases/latest/download/hermod-arm64.apk) |
 | Linux terminal x64 / ARM64 | [GitHub Releases](https://github.com/FeelLiao/hermod-rs/releases/latest) · `hermod-linux-x64-musl` / `hermod-linux-arm64-musl` |
 
-There are no macOS or Windows CLI release builds. Release attachments contain the two Linux CLI programs. No certificates or installation scripts are published. GitHub also provides automatic source archives.
+There are no macOS or Windows CLI release builds. Release attachments contain the signed Android APK and two Linux CLI programs. No certificates or installation scripts are published. GitHub also provides automatic source archives.
 
 ## Before connecting
 
@@ -90,7 +90,7 @@ Both client commands and `serve` use this same executable. Verify the binary you
 ./target/release/hermod --version
 ```
 
-This source version reports `hermod 0.5.2`. Windows CLI source builds are supported
+This source version reports `hermod 0.5.3`. Windows CLI source builds are supported
 for local use even though no Windows CLI release asset is published. Linux requires
 a native linker such as `cc`; Rust alone is not sufficient.
 
@@ -336,7 +336,7 @@ use global -4 or -6 to restrict its family. This is not a file relay.
 
 ## Releases
 
-Branch pushes, pull requests and manual builds do not publish. Pushing a `v*` tag runs [Build and release](.github/workflows/build-release.yml). After checks, Windows packaging and the Linux release succeed, the workflow submits the x64 and ARM64 bundle for Microsoft Store review. Android has its own workflow.
+Branch pushes, pull requests and manual builds do not publish. Pushing a `v*` tag runs [Build and release](.github/workflows/build-release.yml). After checks, Windows packaging and the Android/Linux release succeed, the workflow submits the x64 and ARM64 bundle for Microsoft Store review. The release workflow also requires a verified, signed Android APK.
 
 [Windows Store packaging](gui/STORE.md) · [Core architecture](core/README.md) ·
 [Changelog](CHANGELOG.md) · [Privacy policy / 隐私政策](PRIVACY.md) · [License](LICENSE)

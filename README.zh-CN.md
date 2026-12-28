@@ -19,10 +19,10 @@ Hermod 是使用 Rust 编写的加密 P2P **IPv4 局域网 / IPv6** 文件传输
 | 设备 | 下载文件 |
 | --- | --- |
 | Windows x64 / ARM64 | [微软商店 HermodTransfer](https://apps.microsoft.com/detail/9PMPWN3HMR3M)，发布者 FeelLiao |
-| Android 15 及以上，ARM64 | [Android 工作流产物](https://github.com/FeelLiao/hermod-rs/actions/workflows/android.yml)，未签名 APK 需签名后安装 |
+| Android 15 及以上，ARM64 | [下载已签名的 APK](https://github.com/FeelLiao/hermod-rs/releases/latest/download/hermod-arm64.apk) |
 | Linux 命令行 x64 / ARM64 | [GitHub Releases](https://github.com/FeelLiao/hermod-rs/releases/latest) 中的 `hermod-linux-x64-musl` / `hermod-linux-arm64-musl` |
 
-不再构建 macOS 或 Windows CLI 发布包。Release 上传两个 Linux CLI 程序，不上传证书、安装脚本、ZIP、deb、checksum、私钥、日志或调试符号。
+不再构建 macOS 或 Windows CLI 发布包。Release 上传签名 Android APK 和两个 Linux CLI 程序，不上传证书、安装脚本、ZIP、deb、checksum、私钥、日志或调试符号。
 GitHub 自动提供的源码下载链接属于平台功能。
 
 ## 连接前先确认网络
@@ -86,7 +86,7 @@ Windows 生成 `target/release/hermod.exe`，Linux 生成 `target/release/hermod
 ./target/release/hermod --version
 ```
 
-当前源码版本输出 `hermod 0.5.2`。虽然不发布 Windows CLI 安装包，但可以在 Windows
+当前源码版本输出 `hermod 0.5.3`。虽然不发布 Windows CLI 安装包，但可以在 Windows
 本地从源码编译使用。Linux 还需要 `cc` 等本地链接器，仅安装 Rust 不够。
 
 ### 编译 Windows GUI
@@ -305,7 +305,7 @@ tx/rx 使用该服务器，不再支持本次传输的 `--server` 覆盖。CLI �
 
 ## 发布流程
 
-普通分支推送、PR 和手动构建都不发布。推送 `v*` 标签会运行 [Build and release](.github/workflows/build-release.yml)。检查、Windows 双架构打包和 Linux Release 成功后，工作流才会自动将 Windows 包提交微软商店审核。Android 单独构建。
+普通分支推送、PR 和手动构建都不发布。推送 `v*` 标签会运行 [Build and release](.github/workflows/build-release.yml)。检查、Windows 双架构打包和 Linux Release 成功后，工作流才会自动将 Windows 包提交微软商店审核。Android APK 通过签名校验后随 Linux CLI 一起发布。
 
 [Windows 商店打包与发布](gui/STORE.md) · [core 架构说明](core/README.md) · [更新日志](CHANGELOG.md) · [隐私政策 / Privacy policy](PRIVACY.md) · [许可证](LICENSE)
 

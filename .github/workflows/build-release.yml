@@ -107,9 +107,18 @@ jobs:
           path: dist/hermod-windows.msixbundle
           if-no-files-found: error
 
+  android:
+    needs: verify
+    uses: ./.github/workflows/android.yml
+    secrets:
+      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 || secrets.TAURI_ANDROID_KEYSTORE_FILE }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD || secrets.TAURI_ANDROID_KEYSTORE_PASSWORD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS || secrets.TAURI_ANDROID_KEY_ALIAS }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD || secrets.TAURI_ANDROID_KEY_PASSWORD }}
+
   release:
-    name: Publish Linux CLI release
-    needs: [verify, linux, windows_bundle]
+    name: Publish Android APK and Linux CLI
+    needs: [verify, linux, android, windows_bundle]
     if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-22.04
     permissions:
@@ -121,14 +130,23 @@ jobs:
           pattern: release-*
           path: artifacts
           merge-multiple: true
+      - name: Require all three public downloads
+        run: |
+          test -s artifacts/hermod-arm64.apk
+          test -s artifacts/hermod-linux-x64-musl
+          test -s artifacts/hermod-linux-arm64-musl
       - uses: softprops/action-gh-release@v2
         with:
-          files: artifacts/*
+          files: |
+            artifacts/hermod-arm64.apk
+            artifacts/hermod-linux-x64-musl
+            artifacts/hermod-linux-arm64-musl
           fail_on_unmatched_files: true
           generate_release_notes: true
           body: |
             Both peers need the same IPv4 LAN or reachable IPv6, plus signaling access. See README.md / README.zh-CN.md for setup and migration.
             Linux: x64 / ARM64 static musl CLI.
+            Android: signed ARM64 APK, Android 15 or newer. Back up inbox files before uninstalling a test build signed with another key.
             Windows: HermodTransfer (x64 / ARM64) via Microsoft Store, ID 9PMPWN3HMR3M.
 
   store:

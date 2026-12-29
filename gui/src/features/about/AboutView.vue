@@ -9,7 +9,7 @@ import aboutIcon from "@/assets/icon-128.png";
 const { t } = useI18n();
 
 const repository = "https://github.com/FeelLiao/hermod-rs";
-const dataDirectory = "%LOCALAPPDATA%\\com.feelliao.hermod\\";
+const dataDirectory = computed(() => appStore.dataDirectory ?? "");
 
 const versionText = computed(() => (appStore.version ? `v${appStore.version}` : "—"));
 const platformLabel = computed(() =>
@@ -45,7 +45,7 @@ async function copyValue(value: string): Promise<void> {
     </AppCard>
 
     <AppCard :title="t('about.appInfo')">
-      <dl class="f-body-1 m-0 grid grid-cols-[140px_minmax(0,1fr)] items-center gap-x-4 gap-y-3">
+      <dl class="f-body-1 m-0 grid grid-cols-[min(38%,140px)_minmax(0,1fr)] items-center gap-x-4 gap-y-3">
         <dt class="text-neutral-foreground-2">{{ t("about.version") }}</dt>
         <dd class="m-0 font-medium text-neutral-foreground-1">{{ versionText }}</dd>
         <dt class="text-neutral-foreground-2">{{ t("about.platform") }}</dt>
@@ -54,20 +54,21 @@ async function copyValue(value: string): Promise<void> {
         <dd class="m-0 font-medium text-neutral-foreground-1">{{ t("about.licenseMit") }}</dd>
         <dt class="text-neutral-foreground-2">{{ t("about.dataDirectory") }}</dt>
         <dd v-if="appStore.platform === 'android'" class="m-0">{{ t('mobile.privateStorage') }}</dd>
-        <dd v-else class="m-0 flex min-w-0 items-center gap-1.5">
+        <dd v-else-if="dataDirectory" class="m-0 flex min-w-0 items-center gap-1.5">
           <span class="h-mono text-caption-1 min-w-0 select-all break-all text-neutral-foreground-1">
             {{ dataDirectory }}
           </span>
           <button
             type="button"
             class="h-icon-btn"
-            :aria-label="t('common.copy')"
+            :aria-label="t('common.copy') + ' ' + t('about.dataDirectory')"
             :title="t('common.copy')"
             @click="copyValue(dataDirectory)"
           >
             <AppIcon name="copy" :size="16" />
           </button>
         </dd>
+        <dd v-else>{{ t('shell.unavailable') }}</dd>
       </dl>
     </AppCard>
 

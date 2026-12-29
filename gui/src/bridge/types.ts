@@ -62,12 +62,14 @@ export type TransferPhase =
   | "cancelled";
 
 export interface ReceiptPayload {
+  inboxId: string | null;
   fileName: string;
   size: number;
   sha256: string;
 }
 
 export interface TransferState {
+  direction: "send" | "receive" | null;
   phase: TransferPhase;
   code: string | null;
   file: string | null;
@@ -105,6 +107,7 @@ export interface SystemColors {
 
 export interface Bootstrap {
   version: string;
+  dataDirectory: string | null;
   platform: string;
   settings: Settings;
   deviceId: string | null;

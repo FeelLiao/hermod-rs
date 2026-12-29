@@ -1,114 +1,103 @@
-# Hermod
+<p align="center">
+  <img src="gui/src-tauri/icons/128x128.png" alt="" width="88" height="88">
+</p>
+<h1 align="center">Hermod</h1>
+<p align="center">
+  <strong>用一组传输码，在电脑和手机之间加密直传文件。</strong>
+</p>
+<p align="center">
+  <a href="https://github.com/FeelLiao/hermod-rs/releases/latest"><img src="https://img.shields.io/github/v/release/FeelLiao/hermod-rs?color=006c4c" alt="最新版本"></a>
+  <a href="https://github.com/FeelLiao/hermod-rs/actions/workflows/ci.yml"><img src="https://github.com/FeelLiao/hermod-rs/actions/workflows/ci.yml/badge.svg?branch=master" alt="持续集成状态"></a>
+  <a href="https://github.com/FeelLiao/hermod-rs/actions/workflows/android.yml"><img src="https://github.com/FeelLiao/hermod-rs/actions/workflows/android.yml/badge.svg?branch=master" alt="Android 构建状态"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/FeelLiao/hermod-rs" alt="MIT 许可证"></a>
+</p>
+<p align="center">
+  <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a>
+</p>
 
-[English](README.md) · [简体中文](README.zh-CN.md)
+Hermod 支持 Windows、Android 和 Linux 之间的点对点文件传输。无需注册账号或配置 VPN。Linux 命令行还可以发送文本、读取标准输入。
 
-**选一个文件，分享传输码，直接传到另一台设备。**
-Hermod 是使用 Rust 编写的加密 P2P **IPv4 局域网 / IPv6** 文件传输工具。文件在设备之间直传，
-信令服务器只帮助双方建立连接，不中转文件。
+[第一次传文件](#第一次传文件) · [常见问题](#常见问题) · [Linux 命令行](#命令行快速开始) · [自建服务器](#运行-rust-信令服务器) · [从源码编译](#从源码编译)
 
-- **Windows 和 Android**：选择文件发送，用传输码或已配对设备接收，再从收件箱导出。
-- **Linux 命令行**：musl 静态可执行文件，适合终端和脚本；同一 CLI 也可在 Windows 从源码构建。
-- 唯一数据面协议为 **QUIC**（TLS 1.3，默认 BBR）；接收端自动跟随。
-- 支持文件、文本、取消、进度、服务器指纹信任与 SHA-256 校验。
-- 传输在用户态完成，不需要配置 VPN、创建 TUN 网卡或使用管理员权限。
+## 下载
 
-## 下载哪个文件？
+| 平台 | 系统和架构 | 下载入口 |
+| --- | --- | --- |
+| Windows | Windows 10 版本 2004（内部版本 19041）及以上，x64 或 ARM64 | [![从微软商店获取 HermodTransfer](https://get.microsoft.com/images/zh-cn%20dark.svg)](https://apps.microsoft.com/detail/9PMPWN3HMR3M?hl=zh-CN) |
+| Android | Android 15 及以上，ARM64 | [下载已签名的 APK](https://github.com/FeelLiao/hermod-rs/releases/latest/download/hermod-arm64.apk) |
+| Linux 命令行 | x64 或 ARM64 | [下载 x64](https://github.com/FeelLiao/hermod-rs/releases/latest/download/hermod-linux-x64-musl) · [下载 ARM64](https://github.com/FeelLiao/hermod-rs/releases/latest/download/hermod-linux-arm64-musl) |
 
-按当前设备的系统和架构选择。微软商店需要单独审核，上架时间可能晚于 GitHub Release。
+在微软商店请认准 FeelLiao 发布的 [HermodTransfer](https://apps.microsoft.com/detail/9PMPWN3HMR3M?hl=zh-CN)。商店更新需要审核，可能晚于 [GitHub 发布](https://github.com/FeelLiao/hermod-rs/releases)。Windows 命令行可[从源码编译](#编译-cli-和服务器)。目前没有 macOS 发布包。
 
-| 设备 | 下载文件 |
-| --- | --- |
-| Windows x64 / ARM64 | [微软商店 HermodTransfer](https://apps.microsoft.com/detail/9PMPWN3HMR3M)，发布者 FeelLiao |
-| Android 15 及以上，ARM64 | [下载已签名的 APK](https://github.com/FeelLiao/hermod-rs/releases/latest/download/hermod-arm64.apk) |
-| Linux 命令行 x64 / ARM64 | [GitHub Releases](https://github.com/FeelLiao/hermod-rs/releases/latest) 中的 `hermod-linux-x64-musl` / `hermod-linux-arm64-musl` |
-
-不再构建 macOS 或 Windows CLI 发布包。Release 上传签名 Android APK 和两个 Linux CLI 程序，不上传证书、安装脚本、ZIP、deb、checksum、私钥、日志或调试符号。
-GitHub 自动提供的源码下载链接属于平台功能。
-
-## 连接前先确认网络
-
-**双方处于同一 IPv4 局域网，或具有可达的 IPv6，并允许对端 UDP 通信。**
-QUIC 支持私有 / 链路本地 IPv4 地址及纯 IPv4 网络。配对仍需连接所选信令服务器；
-本版不提供离线发现、互联网 IPv4 NAT 打洞或文件中转。
-有 IPv6 地址不代表路由器、防火墙一定放行。默认信令地址是
-`wss://oracle.stariverfeel.eu.org:4376`，已内置其 SPKI 指纹。传输码只在服务器成功分配频道后显示。
-
-WSL NAT 通常没有可用 IPv6。支持镜像网络的 Windows 11 / WSL 可在 Windows 用户目录的
-`.wslconfig` 中设置 `networkingMode=mirrored`，然后从 Windows 执行 `wsl --shutdown`。
-前提是 Windows 所在网络已经支持 IPv6；随意添加一个 IPv6 地址不能获得公网路由。
-
-发送前的加密协商会预告文件名、类型和大小。当前 payload v3 直接使用 QUIC 流并校验 SHA-256，
-不再支持 HTTP 或 WireGuard 载荷。请双方使用升级后的客户端；协议版本不兼容时明确报错。
+> **从 Flutter 版升级？** 卸载旧版前先导出收件箱中的重要文件。新版使用独立的设置和联系人，请重新核对服务器指纹并配对。Android 上两个版本可能同时存在。
 
 ## 第一次传文件
 
-1. 在「发送」页选择文件并开始发送，通过可信渠道把传输码告知对方。
-2. 对方在「接收」页输入传输码。若希望下次免输码，双方都要在开始前开启配对。
-3. 接收完成后从收件箱导出文件。下次先由发送方开始发送，接收方即可直接选择已配对的发送设备。
+让两台设备接入**同一个 IPv4 局域网**，或确保双方的 **IPv6 地址互通**。两端还需能访问同一个信令服务器，并允许设备间的 UDP 通信。第一次可以先试试家里的 Wi-Fi。
 
-**从 Flutter 版升级**：请先导出收件箱中的重要文件。新版不会自动导入旧设置或联系人，请重新核对服务器指纹，必要时重新配对。GUI 与 CLI 的配置和设备身份彼此独立。
+1. 发送方打开「发送」，选择一个文件，点击「生成传输码」。在 Windows 上也可以将文件拖到窗口中。
+2. 通过私密渠道把**完整传输码**发给对方。接收方打开「接收」，输入传输码，点击「开始接收」。
+3. 保持两端应用开启，等待校验完成。接收方在「接收」页的「收件箱」中点击「导出」，将副本保存到应用外。
 
-**Linux**：下载与 CPU 架构匹配的 musl CLI 可执行文件，然后按下方说明赋予执行权限和使用。源码构建需要 Rust 1.99 或更新版本以及本地 C/C++ 构建工具。
+**经常在同一对设备间传文件？** 双方在开始前打开「同时与对方配对」。下次先由发送方发起传输，再由接收方在「接收来源」里选择发送设备，就能免输码接收。配对后，对方也无法浏览你的文件。
 
-## 从源码编译
+![收发示例，左侧在 Windows 生成传输码，右侧在 Android 输入相同的传输码](docs/images/transfer-zh-CN.png)
 
-### 前置条件
+## 常见问题
 
-- **Rust**：通过 [rustup](https://rustup.rs/) 安装。仓库在 `rust-toolchain.toml` 中固定使用 stable 工具链，要求 Rust 1.99 或更新版本。
-- **Windows**：安装带 MSVC 和 Windows SDK 的 Visual Studio Build Tools。桌面 GUI 还需要 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。GUI 的 CI 使用 Node.js 24 和 pnpm 12。
-- **Linux**：编译 CLI 需要本地 C/C++ 构建工具（`cc`、`cmake`；构建静态 musl 可执行文件还需 `musl-tools`）。
+| 遇到的情况 | 建议操作 |
+| --- | --- |
+| 没有显示传输码 | 检查发送方能否连接信令服务器。服务器分配频道后才会显示传输码。 |
+| 输入传输码后无法传输 | 检查访客 Wi-Fi 是否隔离设备，防火墙是否放行 UDP，双方 IP 版本设置是否兼容。请将两端更新到兼容版本。Hermod 不提供公网 IPv4 NAT 打洞或文件中转。 |
+| 找不到已配对的设备 | 让对方先开始发送，确认双方都保留有效配对并使用同一服务器。若服务器不支持设备呼叫，可改用传输码。 |
+| 下载目录里找不到文件 | 在「接收」页找到「收件箱」，导出已校验的文件。导出后收件箱仍会保留原件。 |
+| Android 长时间停在准备文件 | 应用会先将选中的文件复制到缓存。检查剩余空间，传输期间保持应用在前台。 |
+| Android 17 及以上在同一 Wi-Fi 下连不上 | 首次收发时请允许本地网络访问。此前拒绝过的用户可以在系统设置中打开 Hermod 的「附近的设备」权限。 |
+| 发送时浏览网页很慢 | 上行带宽可能已被占满。可考虑路由器的 SQM/AQM 或外部流量整形。 |
 
-先克隆仓库：
+WSL 默认的 NAT 网络通常缺少可用的 IPv6。若 Windows 11 本身已能访问 IPv6 且 WSL 支持镜像网络，可在 Windows 用户目录的 `.wslconfig` 中将 `[wsl2]` 下的 `networkingMode` 设为 `mirrored`。保存 WSL 中的工作后，在 Windows 运行 `wsl --shutdown`。
 
-```sh
-git clone https://github.com/FeelLiao/hermod-rs.git
-cd hermod-rs
-```
+## 隐私与安全
 
-### 编译 CLI 和服务器
+- 任何掌握完整传输码的人都可以尝试连接。请只将传输码发给预期接收方。[反馈问题](https://github.com/FeelLiao/hermod-rs/issues)前，先隐去传输码、文件路径和设备地址。
+- 默认第三方信令服务器（`wss://oracle.stariverfeel.eu.org:4376`）协助两端建立连接，可以看到连接元数据。客户端已内置其 SPKI 指纹。你也可以[自建信令服务器](#运行-rust-信令服务器)。
+- 双方在加密协商中交换文件名、类型和大小。文件内容经 QUIC 和 TLS 1.3 在设备之间直传，并用 SHA-256 校验完整性。当前传输协议 v3 已替代旧版的 HTTP 和 WireGuard 传输。
 
-在仓库根目录执行：
+有关本地存储、连接信息和诊断日志的处理方式，请参阅[隐私政策](PRIVACY.md#简体中文)。
 
-```text
-cargo build -p hermod-cli --release --locked
-```
+## 命令行快速开始
 
-Windows 生成 `target/release/hermod.exe`，Linux 生成 `target/release/hermod`。
-客户端和 `serve` 使用同一个可执行程序。验证当前运行的版本：
-
-```powershell
-# Windows
-.\target\release\hermod.exe --version
-```
+在两台 Linux 设备上分别进入下载目录。以下以 x64 的 musl 静态可执行文件为例，ARM64 设备请将文件名换成 `hermod-linux-arm64-musl`。
 
 ```bash
-# Linux
-./target/release/hermod --version
+chmod +x hermod-linux-x64-musl
+./hermod-linux-x64-musl --version
 ```
 
-当前源码版本输出 `hermod 0.5.3`。虽然不发布 Windows CLI 安装包，但可以在 Windows
-本地从源码编译使用。Linux 还需要 `cc` 等本地链接器，仅安装 Rust 不够。
+发送端选择一个已有文件，运行后保持命令开启。
 
-### 编译 Windows GUI
-
-Tauri 2 + Vue 3 客户端与 CLI 共用 Rust 核心。Windows 可选择浅色、深色或跟随系统，设置日志等级、导出目录和 QUIC 参数。网络参数从下次传输生效。底栏显示本机网卡 IPv4、可用的公网 IPv6 和 Windows 设备 ID，可在设置中隐藏。WinRT 设备 ID **不能**用于 CLI 的 `rx --from` 配对接收。
-
-在仓库根目录执行以下命令生成独立 EXE：
-
-```powershell
-cd gui
-pnpm install --frozen-lockfile
-pnpm tauri build --no-bundle   # 生成 src-tauri/target/release/hermod-gui.exe
+```bash
+./hermod-linux-x64-musl tx ./archive.zip
 ```
 
-开发调试时在 `gui/` 下运行 `pnpm tauri dev`。`pnpm build:windows` 只构建前端；
-完整桌面可执行文件由 `pnpm tauri` 命令生成。
+接收端把 `CODE` 替换为发送端显示的完整传输码。
 
-### Android GUI
+```bash
+./hermod-linux-x64-musl rx CODE -d ./received
+```
 
-Android 使用 Material 3 Expressive 界面和系统动态配色，手机采用底部导航，宽屏切换为侧边导航。系统文件选择器选中的文件会先复制到应用缓存，请预留空间并在传输期间保持应用在前台。清除应用数据前请先导出重要收件。
+后续示例假设已将程序命名为 `hermod` 并加入 PATH。命令行和图形界面的设置、设备身份与联系人彼此独立。
 
-在 `gui/` 中执行 `pnpm typecheck`、`pnpm test` 和 `pnpm build:android` 检查前端。ARM64 APK 由独立的 [Android 工作流](.github/workflows/android.yml) 构建。
+```bash
+hermod tx 'Hello from Hermod'
+printf 'Read from stdin\n' | hermod tx -
+hermod -4 tx ./archive.zip --mtu 1280 --congestion bbr
+hermod rx CODE --streams 4 --output ./received
+hermod --help
+hermod tx --help
+```
+
+[设备配对](#cli-设备配对与备注) · [配置文件](#配置与私密文件) · [传输参数](#cli-传输参数)
 
 ## CLI 设备配对与备注
 
@@ -209,37 +198,20 @@ hermod -6 serve -p 4376 --verbose info
 删除服务端私钥会改变 SPKI 指纹，客户端必须重新建立信任。
 服务在启动时检查证书续期，正常续期复用现有密钥。
 
-读取启动时显示的指纹，并让每个客户端通过可信渠道核对后执行：
+### 切换信任的服务器
+
+通过独立的可信渠道核对服务启动时显示的指纹。确认一致后，在每个客户端用实际地址和指纹替换命令中的示例值。
 
 ```text
 hermod trust your-server.example.com:4376 --fingerprint HEX
 ```
 
+每份配置仅信任一个服务器。验证成功后，客户端会切换到新服务器并替换旧的信任记录。验证失败时保留原配置。`tx` 和 `rx` 使用已选择的服务器。
+
 注册证明只证明连接持有对应私钥，设备间的联系人信任仍由两端验证。
 设备路由状态只放内存，但服务器能观察 ID、呼叫关系和源地址。
 它不提供文件中转，也不能解决所有 NAT/防火墙可达性问题。本机集成测试不等于公网长期运行或负载认证；
 正式部署应配置进程守护，并安全备份私钥，不泄露到日志或仓库。
-
-## 命令行快速开始
-
-```bash
-chmod +x hermod-linux-x64-musl
-./hermod-linux-x64-musl tx ./archive.zip
-# 在另一端把 CODE 替换为完整传输码
-./hermod-linux-x64-musl rx CODE -d ./received
-```
-
-也可将程序安装为 `hermod`：
-
-```bash
-hermod tx 'Hello from Hermod'
-printf 'Read from stdin\n' | hermod tx -
-hermod -4 tx ./archive.zip --mtu 1280 --congestion bbr
-hermod rx CODE --streams 4 --output ./received
-hermod serve -p 4376
-hermod --help
-hermod tx --help
-```
 
 ## CLI 传输参数
 
@@ -275,12 +247,6 @@ keepalive/idle-timeout 用于 QUIC，idle-timeout 也用于 CLI 载荷无进展�
 最大设置为 2GiB，但不表示启动时立即分配这么多内存。单个 chunk × prefetch 队列预算约为
 1–256MiB，此外还有其他缓冲。应在实际链路上测量吞吐、延迟和内存，目前没有前后提速对照结论。
 
-**自建服务器信任**：从可信渠道取得服务器 SPKI SHA-256 指纹后，运行
-`hermod trust SERVER --fingerprint HEX`。仅从网络获取指纹本身不能证明服务器身份。
-每个客户端配置只保留**一个信任的服务器**。验证成功后同时替换旧信任并切换服务器，失败则保留原配置。
-tx/rx 使用该服务器，不再支持本次传输的 `--server` 覆盖。CLI 配置位于 `$XDG_CONFIG_HOME/hermod/config.yaml`，默认是
-`~/.config/hermod/config.yaml`。
-
 ## 从 0.3.x 迁移
 
 | 已删除参数 / 功能 | 替代方法 |
@@ -295,13 +261,67 @@ tx/rx 使用该服务器，不再支持本次传输的 `--server` 覆盖。CLI �
 
 `serve` 现为实际的信令/NAT 辅助服务，默认双栈监听，可用全局 -4/-6 限制地址族；它不提供文件中转。
 
-## 常见问题
+## 从源码编译
 
-- **传输码连不上**：检查双方 IPv4 局域网 / IPv6 路由、信令服务器、UDP 防火墙、完整传输码、客户端版本及 -4/-6 限制。
-- **设备 ID 连不上**：确认双方选择同一个已升级 Rust server、发送端正在运行 `tx`、双方保留匹配的 active 配对。设备 ID 不是密码。
-- **发送时网页很卡**：上行跑满会挤占其他请求；当前没有载荷限速器，可考虑路由器 SQM/AQM 或外部流量整形。
+通过 [rustup](https://rustup.rs/) 安装 Rust stable，版本至少为 1.99。命令行客户端和信令服务器使用同一个可执行程序。Tauri 2 和 Vue 3 图形界面与 CLI 共用 Rust 核心。
 
+| 编译目标 | 其他依赖 |
+| --- | --- |
+| Linux 命令行 | C/C++ 构建工具，包括 `cc` 和 CMake。静态 musl 构建还需要 `musl-tools`。 |
+| Windows | 带 MSVC 和 Windows SDK 的 Visual Studio Build Tools。桌面应用还需要 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。 |
+| 两个平台的图形界面 | Node.js 24 与 pnpm 12，和发布工作流保持一致 |
+| Android APK | JDK 17、Android SDK 和 NDK、Rust 编译目标 `aarch64-linux-android` |
 
+```sh
+git clone https://github.com/FeelLiao/hermod-rs.git
+cd hermod-rs
+```
+
+### 编译 CLI 和服务器
+
+在仓库根目录构建，然后按系统检查生成的可执行文件。
+
+```sh
+cargo build -p hermod-cli --release --locked
+# Linux
+./target/release/hermod --version
+```
+
+```powershell
+# Windows
+.\target\release\hermod.exe --version
+```
+
+### 编译 Windows GUI
+
+```powershell
+cd gui
+pnpm install --frozen-lockfile
+pnpm tauri build --no-bundle
+```
+
+生成的程序位于 `gui/src-tauri/target/release/hermod-gui.exe`。使用 `pnpm tauri dev` 开启热更新。`pnpm build:windows` 只构建前端。
+
+Windows 设置包括主题、日志等级、导出目录、QUIC 参数和底栏隐私。网络参数从下次传输开始生效。底栏里的 Windows 设备 ID 是 WinRT 标识。使用 `rx --from` 时，请从 `hermod device list` 查找配对 ID。
+
+### Android GUI
+
+Android 采用 Material 3 Expressive 和系统动态配色，手机使用底部导航，宽屏切换为侧边导航。在 `gui/` 中运行前端检查。
+
+```sh
+pnpm install --frozen-lockfile
+pnpm typecheck
+pnpm test
+pnpm build:android
+```
+
+要在本地生成 ARM64 APK，先按 [Android 工作流](.github/workflows/android.yml) 配置 SDK 和 NDK，然后在 `gui/` 下执行以下命令。Tauri 构建时会自动将 Hermod 启动图标复制到原生工程。本地生成的发布包需要签名后才能安装。
+
+```sh
+rustup target add aarch64-linux-android
+pnpm tauri android init --ci --skip-targets-install
+pnpm tauri android build --ci --target aarch64 --apk
+```
 
 ## 发布流程
 

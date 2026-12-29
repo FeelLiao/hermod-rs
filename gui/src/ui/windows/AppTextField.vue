@@ -21,8 +21,9 @@ onMounted(() => {
   if (props.autofocus) inputRef.value?.focus();
 });
 
-function onInput(event: Event): void {
-  model.value = (event.target as HTMLInputElement).value;
+// Enter and Escape belong to the IME while a name or transfer code is being composed.
+function onKey(event: KeyboardEvent) {
+  if (event.isComposing) event.stopPropagation();
 }
 </script>
 
@@ -33,14 +34,15 @@ function onInput(event: Event): void {
       ref="inputRef"
       class="field-input"
       type="text"
-      :value="model"
+      v-model="model"
       :placeholder="placeholder"
       :disabled="disabled"
       :aria-label="ariaLabel"
       :aria-describedby="error ? errorId : undefined"
       :aria-invalid="error ? 'true' : undefined"
+      autocomplete="off"
       spellcheck="false"
-      @input="onInput"
+      @keydown="onKey"
     />
     <span v-if="error" :id="errorId" class="field-error" role="alert">{{ error }}</span>
   </label>
@@ -62,7 +64,8 @@ function onInput(event: Event): void {
 
 .field-input {
   width: 100%;
-  height: 32px;
+  min-height: 32px;
+  min-width: 0;
   padding: 0 var(--spacingHorizontalM);
   border-radius: var(--borderRadiusMedium);
   border: 1px solid var(--colorNeutralStroke1);
@@ -78,11 +81,10 @@ function onInput(event: Event): void {
 
 .field--mono .field-input {
   font-family: var(--fontFamilyMonospace);
-  font-size: var(--fontSizeBase200);
 }
 
 .field-input::placeholder {
-  color: var(--colorNeutralForeground4);
+  color: var(--colorNeutralForeground3);
 }
 
 .field-input:hover:not(:disabled) {
@@ -115,5 +117,9 @@ function onInput(event: Event): void {
   font-size: var(--fontSizeBase200);
   line-height: var(--lineHeightBase200);
   color: var(--h-danger);
+}
+
+@media (forced-colors: active) {
+  .field-input:focus-visible { outline: 2px solid Highlight; }
 }
 </style>

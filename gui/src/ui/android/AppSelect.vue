@@ -15,6 +15,7 @@ const title = useId();
 const panel = ref<HTMLDialogElement>();
 const selected = computed(() => props.options.find(o => o.value === props.modelValue));
 const expanded = ref(false);
+const focused = ref(0);
 let start: {y:number; time:number} | null = null;
 let closing = false;
 const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -23,9 +24,24 @@ function show() {
   if (!dialog || dialog.open || props.disabled) return;
   dialog.showModal();
   expanded.value = true;
-  const current = dialog.querySelector<HTMLButtonElement>('[aria-checked=true]');
+  focusOption(props.options.findIndex(option => option.value === props.modelValue));
+}
+function focusOption(index: number) {
+  focused.value = Math.min(Math.max(index, 0), props.options.length - 1);
+  const current = panel.value?.querySelectorAll<HTMLButtonElement>('[role=option]')[focused.value];
   current?.focus({preventScroll: true});
   current?.scrollIntoView({block:'nearest'});
+}
+function onKey(event: KeyboardEvent) {
+  if (closing || event.altKey || event.ctrlKey || event.metaKey) return;
+  switch (event.key) {
+    case 'ArrowDown': focusOption(focused.value + 1); break;
+    case 'ArrowUp': focusOption(focused.value - 1); break;
+    case 'Home': focusOption(0); break;
+    case 'End': focusOption(props.options.length - 1); break;
+    default: return;
+  }
+  event.preventDefault();
 }
 async function dismiss() {
   const dialog = panel.value;
@@ -87,8 +103,9 @@ watch(() => props.disabled, disabled => { if (disabled) void dismiss(); });
             <h2 :id="title" class="text-xl font-semibold">{{ ariaLabel }}</h2>
             <button type="button" class="grid size-12 place-items-center rounded-full" :aria-label="t('common.cancel')" @click="dismiss"><Icon name="x" :size="22" /></button>
           </div>
-          <div class="min-h-0 overflow-y-auto overscroll-contain px-3" role="group" :aria-labelledby="title">
-            <button v-for="option in options" :key="option.value" type="button" role="radio" class="md-option" :aria-checked="modelValue === option.value" @click="choose(option.value)">
+          <div class="min-h-0 overflow-y-auto overscroll-contain px-3" role="listbox" :aria-labelledby="title" @keydown="onKey">
+            <button v-for="(option, index) in options" :key="option.value" type="button" role="option" class="md-option"
+              :tabindex="index === focused ? 0 : -1" :aria-selected="modelValue === option.value" @focus="focused = index" @click="choose(option.value)">
               <span class="min-w-0 flex-1 [overflow-wrap:anywhere]">{{ option.label }}</span>
               <Icon v-if="modelValue === option.value" name="check" :size="24" />
             </button>
@@ -114,7 +131,8 @@ watch(() => props.disabled, disabled => { if (disabled) void dismiss(); });
 .md-grip::before { content:''; width:36px; height:4px; background:var(--md-on-surface-variant); opacity:.45; border-radius:4px; }
 .md-option { display:flex; align-items:center; text-align:start; gap:16px; width:100%; min-height:56px; padding:10px 20px; font-size:16px; border-radius:20px; }
 .md-option:active { background:var(--md-surface-container); }
-.md-option[aria-checked=true] { background:var(--md-primary-container); color:var(--md-on-primary-container); font-weight:600; }
+.md-option[aria-selected=true] { background:var(--md-primary-container); color:var(--md-on-primary-container); font-weight:600; }
+.md-option:focus-visible { outline-offset:-3px; }
 @keyframes sheet-up { from { transform:translateY(100%); } to { transform:none; } }
 @keyframes dialog-in { from { transform:scale(.94); opacity:0; } }
 @media (min-width:720px) { .md-sheet { margin:auto; inset:0; width:420px; } .md-sheet[open] { animation-name:dialog-in; } .md-sheet-body { border-radius:28px; padding-top:12px; } .md-grip { display:none; } }

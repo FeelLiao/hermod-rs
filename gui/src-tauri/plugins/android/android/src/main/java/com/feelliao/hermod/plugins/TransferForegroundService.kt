@@ -38,7 +38,7 @@ class TransferForegroundService : Service() {
             manager.createNotificationChannel(channel)
         }
         val notification: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setSmallIcon(R.drawable.ic_stat_hermod)
             .setContentTitle(title)
             .setContentText(body)
             .setOngoing(true)
@@ -64,7 +64,7 @@ class TransferForegroundService : Service() {
         fun update(context: Context, body: String, progress: Int) {
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-                .setSmallIcon(android.R.drawable.stat_sys_download)
+                .setSmallIcon(R.drawable.ic_stat_hermod)
                 .setContentTitle("Hermod")
                 .setContentText(body)
                 .setOngoing(true)

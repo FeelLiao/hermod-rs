@@ -51,6 +51,8 @@
 .app-window .field--error .field-input:enabled { border-color: var(--h-danger); }
 .app-window .h-icon-btn { width: 40px; height: 40px; }
 .app-window .h-icon-btn::after { content: none; }
+.app-window footer > button { max-width: 30vw; }
+.app-window footer > a { min-height: 28px; align-content: center; }
 .win-rail {
   width: 56px;
   transition: width var(--durationGentle) var(--curveDecelerateMax);

@@ -4,7 +4,7 @@
 
 ## 简体中文
 
-更新及生效日期：2026 年 12 月 27 日。
+更新及生效日期：2026 年 12 月 29 日。
 
 本政策适用于 FeelLiao 发布的 HermodTransfer（Microsoft Store ID：`9PMPWN3HMR3M`），
 以及同一项目的 Hermod 桌面端、Android 端和命令行客户端。下文“应用”指这些客户端，
@@ -66,6 +66,7 @@ Windows 版本以桌面程序运行；其网络及文件访问能力用于应用
 点击复制时，应用会把所选传输码、设备 ID、地址等内容写入系统剪贴板，不会持续读取剪贴板。剪贴板历史或跨设备同步由系统设置控制。
 
 Android 使用系统 Storage Access Framework 授权读取选定文件、写入选定目录，不申请全盘文件访问权限。
+在 Android 17 及以上，首次发起发送或接收时，应用会请求本地网络访问权限，用于和局域网内的另一台设备直连。拒绝后仍可尝试通过可达的公网 IPv6 地址传输。可在系统设置中更改权限。
 Android 清单声明通知和数据同步前台服务权限。本版不保证后台传输，请在传输期间保持应用在前台。
 选择默认导出目录会保存目录授权；在应用内清除默认目录仅停止使用该默认位置，
 不等于撤销系统保存的授权。需要彻底清除时，可使用系统提供的授权管理或清除应用数据功能，并先导出重要文件。
@@ -91,7 +92,7 @@ Android 清单声明通知和数据同步前台服务权限。本版不保证后
 
 ## English
 
-Updated and effective: December 27, 2026.
+Updated and effective: December 29, 2026.
 
 This policy covers HermodTransfer, published by FeelLiao (Microsoft Store ID:
 `9PMPWN3HMR3M`), and the same project's Hermod desktop, Android and command-line
@@ -169,6 +170,11 @@ Desktop GUI operations use native pickers and access your selected files, export
 locations and the app's own data. Copy actions write the selected code, ID, address or other value to the system
 clipboard; the app does not continuously read it. Clipboard history and cross-device
 sync are controlled by the system.
+
+On Android 17 and later, Hermod requests local network access when you first start
+sending or receiving. This allows a direct connection to a peer on the LAN. If you
+decline, Hermod can still try a reachable public IPv6 address. You can change this
+permission in system settings.
 
 Android uses the Storage Access Framework to access selected documents and folders,
 without requesting all-files access. The Android manifest declares notification and data-sync foreground service permissions. Keep the app in the foreground while transferring; this release does not guarantee background transfers. Choosing

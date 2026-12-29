@@ -40,6 +40,17 @@ pub async fn colors<R: Runtime>(window: &WebviewWindow<R>) -> Result<Value, Stri
     call(window, "getDynamicColors", json!({})).await
 }
 
+/// Request local network access at transfer time. Public addresses still work after denial.
+pub async fn local_network<R: Runtime>(window: &WebviewWindow<R>) -> Result<bool, String> {
+    #[derive(Deserialize)]
+    struct Access {
+        granted: bool,
+    }
+    Ok(call::<_, Access>(window, "localNetwork", json!({}))
+        .await?
+        .granted)
+}
+
 #[derive(Deserialize)]
 struct Selection {
     // The native picker resolves with an empty object on user cancellation.

@@ -92,6 +92,8 @@ pub fn run() {
             app::commands::refresh_system_colors,
             #[cfg(target_os = "android")]
             app::commands::android_colors,
+            #[cfg(target_os = "android")]
+            app::commands::android_local_network,
             #[cfg(windows)]
             app::commands::local_addresses,
         ]);

@@ -47,6 +47,7 @@ withDefaults(
 
 .card-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--spacingHorizontalM);
@@ -64,6 +65,8 @@ withDefaults(
 
 .card-actions {
   display: flex;
+  flex-wrap: wrap;
+  max-width: 100%;
   align-items: center;
   gap: var(--spacingHorizontalS);
   flex-shrink: 0;

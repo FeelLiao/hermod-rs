@@ -11,6 +11,7 @@ import { settingsStore } from '@/stores/settings';
 import { appStore } from "@/stores/app";
 import { inboxStore } from "@/stores/inbox";
 import { transferStore } from "@/stores/transfer";
+import { activeTransferRoute } from "@/platform/transferNavigation";
 import { commands } from "@/bridge/commands";
 
 const { t } = useI18n();
@@ -21,9 +22,16 @@ const icons: Record<string, IconName> = {
   settings: "settings", about: "info", diagnostics: "diagnostics",
 };
 const key = "hermod.sidebar.collapsed";
-const expanded = ref(false);
-try { expanded.value = localStorage.getItem(key) === "0"; } catch { /* session only */ }
+const wide = window.matchMedia("(min-width: 960px)");
+const expanded = ref(wide.matches);
+function adaptSidebar() { expanded.value = wide.matches; }
+let preference: string | null = null;
+try { preference = localStorage.getItem(key); } catch { /* session only */ }
+if (preference === "0" || preference === "1") expanded.value = preference === "0";
+else wide.addEventListener("change", adaptSidebar);
+onBeforeUnmount(() => wide.removeEventListener("change", adaptSidebar));
 function toggleSidebar() {
+  wide.removeEventListener("change", adaptSidebar);
   expanded.value = !expanded.value;
   try { localStorage.setItem(key, expanded.value ? "0" : "1"); } catch { /* session only */ }
 }
@@ -48,11 +56,24 @@ onMounted(() => { if (rail.value) observer.observe(rail.value); });
 onBeforeUnmount(() => observer.disconnect());
 watch(index, alignIndicator, { flush: "post" });
 function resetScroll() { if (canvas.value) canvas.value.scrollTop = 0; }
+watch(activeTransferRoute, path => {
+  if (path === route.path) resetScroll();
+}, { flush: "post" });
 
 const tone = computed(() => ({
   idle: "bg-neutral-foreground-3", preparing: "bg-brand-background", waiting: "bg-brand-background",
   transferring: "bg-brand-background", completed: "bg-success", failed: "bg-danger", cancelled: "bg-warning",
 })[transferStore.phase]);
+const status = computed(() => {
+  if (transferStore.phase === "completed" && transferStore.direction) {
+    return t(transferStore.direction === "receive" ? "transfer.received" : "transfer.sent");
+  }
+  return t(`transfer.status.${transferStore.phase}`);
+});
+const taskLabel = computed(() => {
+  const action = t(transferStore.direction === "receive" ? "nav.receive" : "nav.transfer");
+  return `${action} · ${status.value}`;
+});
 const addresses = ref<Awaited<ReturnType<typeof commands.localAddresses>>>({ ipv4: null, ipv6: null });
 const showNetwork = computed(() => settingsStore.settings != null && !settingsStore.settings.hideNetwork);
 watch(showNetwork, visible => { if (visible) void refreshAddresses(); });
@@ -140,10 +161,19 @@ async function copyValue(value: string | null) {
         <span class="truncate font-mono">{{ field.value || '—' }}</span>
       </button>
       </template>
-      <span class="ml-auto flex min-w-0 items-center gap-2" role="status">
-        <span class="size-1.5 shrink-0 rounded-full" :class="tone" />
-        <span class="truncate">{{ t(`transfer.status.${transferStore.phase}`) }}</span>
-      </span>
+      <div class="ml-auto min-w-0" role="status">
+        <router-link v-if="activeTransferRoute" :to="activeTransferRoute" :title="taskLabel"
+          class="flex min-h-8 items-center gap-1.5 rounded-fluent-md px-2 text-brand-foreground-1 hover:bg-subtle-background-hover"
+          @click="resetScroll">
+          <AppIcon :name="transferStore.direction === 'receive' ? 'download' : 'send'" />
+          <span class="truncate">{{ taskLabel }}</span>
+          <AppIcon name="chevron-right" :size="12" />
+        </router-link>
+        <span v-else class="flex items-center gap-2">
+          <span class="size-1.5 shrink-0 rounded-full" :class="tone" />
+          <span class="truncate">{{ status }}</span>
+        </span>
+      </div>
       <router-link to="/receive" class="flex shrink-0 items-center gap-2 hover:text-neutral-foreground-1">
         <AppIcon name="inbox" /><span class="max-lg:sr-only">{{ t('shell.inboxCount', { count: inboxStore.items.length }) }}</span><span class="lg:hidden" aria-hidden="true">{{ inboxStore.items.length }}</span>
       </router-link>

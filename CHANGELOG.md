@@ -6,6 +6,20 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.5.4] - 2026-12-29
+
+### Fixed
+
+- Cancel a pending connection immediately and release the task slot if the selected file disappears before sending.
+- Distinguish sent files from files saved to the inbox. Refresh paired devices after a transfer and report the correct data directory for Microsoft Store installations.
+- Restore visible Android progress bars and sync the Hermod launcher artwork in local and CI builds. Request local network access at transfer time on Android 17 and later.
+
+### Changed
+
+- Use matching Send and Receive navigation, validate transfer codes inline, and let people export a received file directly from the completion card.
+- Improve keyboard navigation, screen reader labels, narrow layouts and dark mode. Expand the Windows sidebar by default when space allows.
+- Add Microsoft Store links, illustrated setup steps and troubleshooting to both READMEs.
+
 ## [0.5.3] - 2026-12-28
 
 ### Fixed

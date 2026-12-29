@@ -20,7 +20,9 @@ import type { InboxEntry } from "@/bridge/types";
 import { formatBytes } from "@/ui/shared/format";
 import { inboxStore } from "@/stores/inbox";
 import { devicesStore } from "@/stores/devices";
-import { isTransferBusy, isTransferFinished, transferStore } from "@/stores/transfer";
+import { isTransferBusy, resetTransfer, showTransferStatus, transferStore } from "@/stores/transfer";
+import { checkLocalNetwork } from "@/features/transfer/localNetwork";
+import { isTransferCode } from "./transferCode";
 import TransferStatusCard from "@/features/transfer/TransferStatusCard.vue";
 import PairOption from "@/features/transfer/PairOption.vue";
 
@@ -29,6 +31,9 @@ const desktop = __HERMOD_PLATFORM__ === "windows";
 const submitting = ref(false);
 
 const receiveCode = ref("");
+const invalidCode = ref(false);
+const exporting = ref<string | null>(null);
+const newestFirst = computed(() => [...inboxStore.items].reverse());
 const source = ref("");
 const sources = computed(() => [
   { value: '', label: t('transfer.yourCode') },
@@ -42,7 +47,11 @@ const pendingDelete = ref<InboxEntry | null>(null);
 const deleting = ref(false);
 
 const busy = computed(() => isTransferBusy(transferStore.phase));
-const showStatus = computed(() => busy.value || isTransferFinished(transferStore.phase));
+const showStatus = computed(() => showTransferStatus("receive"));
+watch([receiveCode, source], () => { invalidCode.value = false; });
+watch(() => transferStore.phase, phase => {
+  if (phase === "completed" && transferStore.direction === "receive") receiveCode.value = "";
+});
 
 function formatDate(epochSeconds: number): string {
   return new Date(epochSeconds * 1000).toLocaleString();
@@ -55,8 +64,13 @@ function onCodeEnter(event: KeyboardEvent): void {
 async function startReceive(): Promise<void> {
   const code = receiveCode.value.trim();
   if ((!code && !source.value) || busy.value || submitting.value) return;
+  if (!source.value && !isTransferCode(code)) {
+    invalidCode.value = true;
+    return;
+  }
   submitting.value = true;
   try {
+    await checkLocalNetwork();
     if (source.value) await commands.startReceiveDevice(source.value);
     else await commands.startReceiveCode(code, pairReceive.value);
   } catch (error) {
@@ -76,11 +90,15 @@ async function copySha(sha256: string): Promise<void> {
 }
 
 async function exportItem(id: string): Promise<void> {
+  if (exporting.value) return;
+  exporting.value = id;
   try {
     const path = await commands.exportInboxItem(id);
     if (path) toast.success(t("inbox.exported", { path }));
   } catch (error) {
     toast.error(t("inbox.exportFailed", { error: String(error) }));
+  } finally {
+    exporting.value = null;
   }
 }
 
@@ -100,6 +118,7 @@ async function confirmDelete(): Promise<void> {
   try {
     const removed = await commands.deleteInboxItem(target.id);
     if (!removed) throw new Error(t("inbox.notFound"));
+    if (transferStore.receipt?.inboxId === target.id) resetTransfer();
     pendingDelete.value = null;
     toast.success(t("inbox.deleted"));
   } catch (error) {
@@ -113,6 +132,17 @@ async function confirmDelete(): Promise<void> {
 <template>
   <section class="h-page">
     <AppPageHeader :title="t('nav.receive')" />
+
+    <Transition name="rise">
+      <TransferStatusCard v-if="showStatus">
+        <template #received="{ id }">
+          <AppButton variant="primary" class="self-end" :disabled="exporting !== null" @click="exportItem(id)">
+            <AppIcon name="download" :size="16" />
+            {{ t(exporting === id ? "inbox.exporting" : "inbox.export") }}
+          </AppButton>
+        </template>
+      </TransferStatusCard>
+    </Transition>
 
     <AppCard v-if="!busy">
       <template v-if="!desktop" #header>
@@ -130,9 +160,10 @@ async function confirmDelete(): Promise<void> {
         <AppTextField
           v-if="!source"
           v-model="receiveCode"
-          :class="desktop ? 'min-w-[240px] flex-1' : 'w-full'"
+          :class="desktop ? 'min-w-0 flex-[1_1_240px]' : 'w-full'"
           :label="t('transfer.yourCode')"
           :placeholder="t('transfer.codePlaceholder')"
+          :error="invalidCode ? t('transfer.invalidCode') : null"
           :disabled="busy || submitting"
           mono
           @keydown.enter="onCodeEnter"
@@ -154,10 +185,6 @@ async function confirmDelete(): Promise<void> {
       <AppSwitch v-else-if="!desktop && !source" v-model="pairReceive" :label="t('transfer.pairOption')" :description="t('transfer.pairHint')" :disabled="submitting" />
     </AppCard>
 
-    <Transition name="rise">
-      <TransferStatusCard v-if="showStatus" />
-    </Transition>
-
     <AppCard>
       <template #header>
         <span class="h-card-heading">
@@ -178,16 +205,16 @@ async function confirmDelete(): Promise<void> {
         class="-mx-4 -mb-4 flex list-none flex-col p-0"
       >
         <li
-          v-for="item in inboxStore.items"
+          v-for="item in newestFirst"
           :key="item.id"
-          class="flex items-center gap-3 border-b border-neutral-stroke-2 px-4 py-3 transition-colors duration-fluent-fast ease-fluent-linear last:border-b-0 hover:bg-subtle-background-hover"
+          class="flex flex-wrap items-center gap-3 border-b border-neutral-stroke-2 px-4 py-3 transition-colors duration-fluent-fast ease-fluent-linear last:border-b-0 hover:bg-subtle-background-hover"
         >
           <span
             class="flex h-8 w-8 shrink-0 items-center justify-center rounded-fluent-md bg-neutral-background-3 text-neutral-foreground-2"
           >
             <AppIcon name="file" :size="20" />
           </span>
-          <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+          <div class="flex min-w-0 flex-[1_1_160px] flex-col gap-0.5">
             <span class="f-body-1-strong truncate" :title="item.fileName">
               {{ item.fileName }}
             </span>
@@ -198,26 +225,27 @@ async function confirmDelete(): Promise<void> {
               type="button"
               class="h-mono text-caption-1 max-w-full self-start truncate border-none bg-transparent p-0 text-left text-neutral-foreground-3 hover:text-neutral-foreground-2 hover:underline"
               :title="item.sha256"
-              :aria-label="`${t('common.copy')} ${t('inbox.sha')}`"
+              :aria-label="`${t('common.copy')} ${t('inbox.sha')} · ${item.fileName}`"
               @click="copySha(item.sha256)"
             >
               {{ t("inbox.sha") }}: {{ item.sha256.slice(0, 20) }}…
             </button>
           </div>
-          <div class="flex shrink-0 items-center gap-2">
-            <button
-              type="button"
-              class="h-icon-btn"
-              :aria-label="t('inbox.export')"
-              :title="t('inbox.export')"
+          <div class="ml-auto flex shrink-0 items-center gap-2">
+            <AppButton
+              variant="secondary"
+              :disabled="exporting !== null"
+              :aria-label="`${t('inbox.export')} · ${item.fileName}`"
               @click="exportItem(item.id)"
             >
               <AppIcon name="download" :size="16" />
-            </button>
+              {{ t(exporting === item.id ? "inbox.exporting" : "inbox.export") }}
+            </AppButton>
             <button
               type="button"
               class="h-icon-btn is-danger"
-              :aria-label="t('inbox.delete')"
+              :aria-label="`${t('inbox.delete')} · ${item.fileName}`"
+              :disabled="exporting === item.id"
               :title="t('inbox.delete')"
               @click="requestDelete(item)"
             >

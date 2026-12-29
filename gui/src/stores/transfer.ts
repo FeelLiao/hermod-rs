@@ -1,8 +1,9 @@
 import { reactive } from "vue";
 
-import type { ReceiptPayload, TransferPhase } from "@/bridge/types";
+import type { ReceiptPayload, TransferPhase, TransferState } from "@/bridge/types";
 
 export interface TransferStore {
+  direction: TransferState["direction"];
   phase: TransferPhase;
   /** 传输码（发送侧 on_ready 后由 Rust 事件下发）。 */
   code: string | null;
@@ -17,6 +18,7 @@ export interface TransferStore {
 }
 
 export const transferStore = reactive<TransferStore>({
+  direction: null,
   phase: "idle",
   code: null,
   fileName: null,
@@ -41,7 +43,26 @@ export function isTransferFinished(phase: TransferPhase): boolean {
   return FINISHED_PHASES.includes(phase);
 }
 
+/** Snapshot and live events share the same fields. Rust omits empty optional fields. */
+export function applyTransferState(state: TransferState): void {
+  transferStore.direction = state.direction;
+  transferStore.phase = state.phase;
+  transferStore.code = state.code ?? null;
+  transferStore.fileName = state.file ?? null;
+  transferStore.bytes = state.bytes;
+  transferStore.total = state.total ?? null;
+  transferStore.speed = state.speed ?? null;
+  transferStore.error = state.error ?? null;
+  transferStore.receipt = state.receipt ?? null;
+}
+
+export function showTransferStatus(direction: NonNullable<TransferState["direction"]>): boolean {
+  return isTransferBusy(transferStore.phase) ||
+    (transferStore.direction === direction && isTransferFinished(transferStore.phase));
+}
+
 export function resetTransfer(): void {
+  transferStore.direction = null;
   transferStore.phase = "idle";
   transferStore.code = null;
   transferStore.fileName = null;

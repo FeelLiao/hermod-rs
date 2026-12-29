@@ -21,7 +21,8 @@ use hermod_core::session::SessionOptions;
 use hermod_core::transfer::TransferOffer;
 use hermod_core::{AbortHandle, TransportConnection};
 
-use super::events::{ReceiptPayload, TransferStatePayload};
+use super::events::{ReceiptPayload, TransferDirection, TransferStatePayload};
+use tokio::sync::Notify;
 
 const THROTTLE_MS: u64 = 100;
 
@@ -33,6 +34,7 @@ pub struct TaskSlot {
     pub generation: u64,
     pub state: StateSlot,
     pub cancelled: Arc<AtomicBool>,
+    cancel_setup: Arc<Notify>,
 }
 
 #[derive(Default)]
@@ -60,10 +62,13 @@ impl TransferManager {
             generation,
             state: Arc::new(Mutex::new(None)),
             cancelled: Arc::new(AtomicBool::new(false)),
+            cancel_setup: Arc::new(Notify::new()),
         };
+        let wake = slot.cancel_setup.clone();
         *inner = Some(RunningTask {
             generation,
-            abort: AbortHandle::new(|| {}),
+            // Keep a permit even if the user cancels before the session is polled.
+            abort: AbortHandle::new(move || wake.notify_one()),
             cancelled: slot.cancelled.clone(),
             state: slot.state.clone(),
         });
@@ -76,6 +81,9 @@ impl TransferManager {
             && let Some(task) = inner.as_mut()
             && task.generation == generation
         {
+            if task.cancelled.load(Ordering::Relaxed) {
+                abort.abort();
+            }
             task.abort = abort;
         }
     }
@@ -118,6 +126,7 @@ impl TransferManager {
                 .and_then(|task| task.state.lock().ok().and_then(|s| s.clone()))
         });
         last.unwrap_or(TransferStatePayload {
+            direction: None,
             phase: "idle".into(),
             code: None,
             file: None,
@@ -134,15 +143,17 @@ impl TransferManager {
 #[derive(Clone)]
 pub struct Reporter {
     app: AppHandle,
+    direction: TransferDirection,
     slot: StateSlot,
     throttle: Arc<AtomicU64>,
     started: Instant,
 }
 
 impl Reporter {
-    pub fn new(app: AppHandle, slot: StateSlot) -> Self {
+    pub fn new(app: AppHandle, slot: StateSlot, direction: TransferDirection) -> Self {
         Self {
             app,
+            direction,
             slot,
             throttle: Arc::new(AtomicU64::new(0)),
             started: Instant::now(),
@@ -177,6 +188,7 @@ impl Reporter {
         receipt: Option<ReceiptPayload>,
     ) -> TransferStatePayload {
         TransferStatePayload {
+            direction: Some(self.direction),
             phase: phase.into(),
             code,
             file,
@@ -188,7 +200,7 @@ impl Reporter {
         }
     }
 
-    fn finish_ok(&self, file_name: &str, size: u64, sha256: String) {
+    fn finish_ok(&self, file_name: &str, size: u64, sha256: String, inbox_id: Option<String>) {
         self.report(
             self.custom(
                 "completed",
@@ -198,6 +210,7 @@ impl Reporter {
                 Some(size),
                 None,
                 Some(ReceiptPayload {
+                    inbox_id,
                     file_name: file_name.to_string(),
                     size,
                     sha256,
@@ -216,11 +229,7 @@ impl Reporter {
                 file_name,
                 0,
                 None,
-                Some(if cancelled {
-                    "transfer cancelled".into()
-                } else {
-                    error
-                }),
+                (!cancelled).then_some(error),
                 None,
             ),
             true,
@@ -269,7 +278,11 @@ impl SendTask {
         let mut rng = rand_core::UnwrapErr(getrandom::SysRng);
         let (_channel, code) = hermod_core::crypto::wordlist::generate_transfer_code(&mut rng, 3);
 
-        let reporter = Reporter::new(self.app.clone(), self.slot.state.clone());
+        let reporter = Reporter::new(
+            self.app.clone(),
+            self.slot.state.clone(),
+            TransferDirection::Send,
+        );
         reporter.report(
             reporter.custom(
                 "preparing",
@@ -306,7 +319,7 @@ impl SendTask {
         let cancelled = self.slot.cancelled.clone();
         tauri::async_runtime::spawn(async move {
             let reporter = reporter;
-            let session = hermod_core::session::device::sender_device_session(
+            let setup = hermod_core::session::device::sender_device_session(
                 &self.config,
                 &code,
                 &options,
@@ -314,8 +327,16 @@ impl SendTask {
                 &self.contacts,
                 self.pair,
                 on_ready,
-            )
-            .await;
+            );
+            let session = tokio::select! {
+                biased;
+                _ = self.slot.cancel_setup.notified() => {
+                    reporter.finish_err(Some(file_name), true, String::new());
+                    manager.release(generation);
+                    return;
+                }
+                result = setup => result,
+            };
             match session {
                 Ok(mut session) => {
                     manager.set_abort(generation, session.conn.abort_handle());
@@ -347,7 +368,7 @@ impl SendTask {
                     .await;
                     match result {
                         Ok(outcome) => {
-                            reporter.finish_ok(&file_name, size, outcome.sha256);
+                            reporter.finish_ok(&file_name, size, outcome.sha256, None);
                         }
                         Err(error) => {
                             reporter.finish_err(
@@ -391,8 +412,45 @@ pub struct ReceiveTask {
 }
 
 impl ReceiveTask {
+    async fn connect(&self) -> Result<hermod_core::session::RxSession, String> {
+        if let Some(code) = self.code.as_deref() {
+            if self.pair {
+                hermod_core::session::device::receiver_pairing_session(
+                    &self.config,
+                    code,
+                    &self.options,
+                    &self.identity,
+                    &self.contacts,
+                )
+                .await
+            } else {
+                hermod_core::session::receiver_session_with(&self.config, code, &self.options).await
+            }
+        } else {
+            let id = self.device_id.as_deref().ok_or("no receive target")?;
+            let device = id.parse().map_err(|_| "invalid device id")?;
+            let pairing = self
+                .contacts
+                .lookup(device)
+                .map_err(|error| error.to_string())?;
+            hermod_core::session::receiver_device_session(
+                &self.config,
+                &pairing,
+                &self.options,
+                &self.identity,
+                &self.contacts,
+            )
+            .await
+        }
+        .map_err(|error| error.to_string())
+    }
+
     pub fn start(self) -> Result<(), String> {
-        let reporter = Reporter::new(self.app.clone(), self.slot.state.clone());
+        let reporter = Reporter::new(
+            self.app.clone(),
+            self.slot.state.clone(),
+            TransferDirection::Receive,
+        );
         reporter.report(
             reporter.custom("preparing", None, None, 0, None, None, None),
             true,
@@ -404,54 +462,15 @@ impl ReceiveTask {
         tauri::async_runtime::spawn(async move {
             let reporter = reporter;
             let options = self.options.clone();
-            let session = if let Some(code) = self.code.clone() {
-                if self.pair {
-                    hermod_core::session::device::receiver_pairing_session(
-                        &self.config,
-                        &code,
-                        &options,
-                        &self.identity,
-                        &self.contacts,
-                    )
-                    .await
-                } else {
-                    hermod_core::session::receiver_session_with(&self.config, &code, &options).await
+            let session = tokio::select! {
+                biased;
+                _ = self.slot.cancel_setup.notified() => {
+                    reporter.finish_err(None, true, String::new());
+                    manager.release(generation);
+                    return;
                 }
-            } else if let Some(device_id) = self.device_id.clone() {
-                let device: hermod_core::identity::DeviceId = match device_id.parse() {
-                    Ok(id) => id,
-                    Err(_) => {
-                        reporter.finish_err(None, false, "invalid device id".into());
-                        manager.release(generation);
-                        return;
-                    }
-                };
-                let pairing = match self.contacts.lookup(device) {
-                    Ok(pairing) => pairing,
-                    Err(error) => {
-                        reporter.finish_err(
-                            None,
-                            cancelled.load(Ordering::Relaxed),
-                            error.to_string(),
-                        );
-                        manager.release(generation);
-                        return;
-                    }
-                };
-                hermod_core::session::receiver_device_session(
-                    &self.config,
-                    &pairing,
-                    &options,
-                    &self.identity,
-                    &self.contacts,
-                )
-                .await
-            } else {
-                reporter.finish_err(None, false, "no receive target".into());
-                manager.release(generation);
-                return;
+                result = self.connect() => result,
             };
-
             match session {
                 Ok(mut session) => {
                     manager.set_abort(generation, session.conn.abort_handle());
@@ -512,9 +531,14 @@ impl ReceiveTask {
                                 .unwrap_or(&offer.name)
                                 .to_string();
                             match self.inbox.register(&receipt) {
-                                Ok(_) => {
+                                Ok(entry) => {
                                     let _ = super::events::emit_inbox_changed(&self.app);
-                                    reporter.finish_ok(&name, receipt.size, receipt.sha256);
+                                    reporter.finish_ok(
+                                        &name,
+                                        receipt.size,
+                                        receipt.sha256,
+                                        Some(entry.id),
+                                    );
                                 }
                                 Err(error) => {
                                     reporter.finish_err(Some(name), false, error);
@@ -531,7 +555,7 @@ impl ReceiveTask {
                     }
                 }
                 Err(error) => {
-                    reporter.finish_err(None, cancelled.load(Ordering::Relaxed), error.to_string());
+                    reporter.finish_err(None, cancelled.load(Ordering::Relaxed), error);
                 }
             }
             manager.release(generation);
@@ -590,4 +614,33 @@ pub fn confirm_close(window: &tauri::Window) {
                 let _ = window.destroy();
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cancellation_wakes_setup_and_does_not_affect_next_transfer() {
+        let manager = TransferManager::default();
+        let slot = manager.acquire().unwrap();
+        assert!(manager.cancel_active());
+        tokio::select! {
+            biased;
+            _ = slot.cancel_setup.notified() => {}
+            _ = std::future::ready(()) => panic!("setup would still be waiting"),
+        }
+        let aborted = Arc::new(AtomicBool::new(false));
+        let signal = aborted.clone();
+        manager.set_abort(
+            slot.generation,
+            AbortHandle::new(move || signal.store(true, Ordering::Relaxed)),
+        );
+        assert!(aborted.load(Ordering::Relaxed));
+        manager.release(slot.generation);
+        let next = manager.acquire().unwrap();
+        manager.release(slot.generation);
+        assert!(manager.has_active());
+        assert!(!next.cancelled.load(Ordering::Relaxed));
+    }
 }

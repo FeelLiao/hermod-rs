@@ -1,6 +1,6 @@
 {
   "build": {
-    "beforeBuildCommand": "pnpm build:android",
-    "beforeDevCommand": "pnpm exec cross-env VITE_PLATFORM=android vite"
+    "beforeBuildCommand": "node scripts/sync-android-icons.mjs && pnpm build:android",
+    "beforeDevCommand": "node scripts/sync-android-icons.mjs && pnpm exec cross-env VITE_PLATFORM=android vite"
   }
 }

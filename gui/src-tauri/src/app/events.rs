@@ -14,9 +14,17 @@ pub const DEVICES_CHANGED: &str = "devices-changed";
 pub const LOGS_CHANGED: &str = "logs-changed";
 pub const SEND_FILE_DROPPED: &str = "send-file-dropped";
 
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TransferDirection {
+    Send,
+    Receive,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TransferStatePayload {
+    pub direction: Option<TransferDirection>,
     /// idle | preparing | waiting | transferring | completed | failed | cancelled
     pub phase: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -37,6 +45,7 @@ pub struct TransferStatePayload {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReceiptPayload {
+    pub inbox_id: Option<String>,
     pub file_name: String,
     pub size: u64,
     pub sha256: String,

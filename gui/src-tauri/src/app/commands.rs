@@ -24,6 +24,7 @@ use super::{events, trust};
 #[serde(rename_all = "camelCase")]
 pub struct Bootstrap {
     pub version: String,
+    pub data_directory: Option<String>,
     pub platform: String,
     pub settings: Settings,
     pub device_id: Option<String>,
@@ -51,6 +52,7 @@ pub fn bootstrap(app: AppHandle, state: State<'_, AppState>) -> Result<Bootstrap
     let version = app.package_info().version.to_string();
     Ok(Bootstrap {
         version,
+        data_directory: cfg!(windows).then(|| state.data_dir.display().to_string()),
         platform: std::env::consts::OS.into(),
         settings: state
             .settings
@@ -197,6 +199,12 @@ pub async fn pick_send_file(window: WebviewWindow) -> Result<Option<String>, Str
 
 #[cfg(target_os = "android")]
 #[tauri::command]
+pub async fn android_local_network(window: WebviewWindow) -> Result<bool, String> {
+    hermod_android_plugin::local_network(&window).await
+}
+
+#[cfg(target_os = "android")]
+#[tauri::command]
 pub async fn pick_send_file(window: WebviewWindow) -> Result<Option<String>, String> {
     hermod_android_plugin::pick_send_file(&window).await
 }
@@ -281,7 +289,10 @@ pub async fn start_send(
         path: PathBuf::from(path),
         pair,
     };
+    // A file can disappear after selection but before the native task starts.
+    let generation = task.slot.generation;
     task.start()
+        .inspect_err(|_| state.transfer.release(generation))
 }
 
 #[tauri::command]

@@ -63,13 +63,16 @@ jobs:
           if [[ ! -x "$manager" ]]; then manager=$(command -v sdkmanager); fi
           ndk="$sdk/ndk/$NDK_VERSION"
           components=()
+          # The native plugin uses API 36 and the Tauri app uses API 37.
           [[ -f "$sdk/platforms/android-36/android.jar" ]] || components+=('platforms;android-36')
+          [[ -f "$sdk/platforms/android-37.0/android.jar" ]] || components+=('platforms;android-37.0')
           [[ -x "$sdk/build-tools/36.0.0/apksigner" ]] || components+=('build-tools;36.0.0')
           [[ -x "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ]] || components+=("ndk;$NDK_VERSION")
           if (( ${#components[@]} )); then
             "$manager" --sdk_root="$sdk" --install "${components[@]}"
           fi
           test -f "$sdk/platforms/android-36/android.jar"
+          test -f "$sdk/platforms/android-37.0/android.jar"
           test -x "$sdk/build-tools/36.0.0/apksigner"
           test -x "$sdk/build-tools/36.0.0/zipalign"
           test -x "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/clang"
@@ -100,9 +103,7 @@ jobs:
 
       - name: Initialize Android project
         working-directory: gui
-        run: |
-          pnpm tauri android init --ci --skip-targets-install
-          cp -R src-tauri/icons/android/. src-tauri/gen/android/app/src/main/res/
+        run: pnpm tauri android init --ci --skip-targets-install
 
       - name: Build APK (arm64-v8a)
         working-directory: gui
@@ -115,6 +116,13 @@ jobs:
             done
             exit 1
           fi
+
+      - name: Verify launcher resources after the Android build hook
+        working-directory: gui/src-tauri
+        run: |
+          for icon in icons/android/*/*; do
+            cmp "$icon" "gen/android/app/src/main/res/${icon#icons/android/}"
+          done
 
       - name: Prepare APK and verify release signature
         env:
@@ -146,6 +154,7 @@ jobs:
             grep -F "package: name='com.feelliao.hermod'" "$RUNNER_TEMP/badging"
             grep -F "versionName='${GITHUB_REF_NAME#v}'" "$RUNNER_TEMP/badging"
             grep -F "native-code: 'arm64-v8a'" "$RUNNER_TEMP/badging"
+            grep -F "uses-permission: name='android.permission.ACCESS_LOCAL_NETWORK'" "$RUNNER_TEMP/badging"
             if grep -q '^application-debuggable' "$RUNNER_TEMP/badging"; then exit 1; fi
             unzip -p hermod-arm64.apk lib/arm64-v8a/libhermod_gui_lib.so > "$RUNNER_TEMP/libhermod.so"
             readelf -lW "$RUNNER_TEMP/libhermod.so" | python3 -c 'import sys; sizes=[int(line.split()[-1], 0) for line in sys.stdin if line.strip().startswith("LOAD ")]; print("ELF alignments:", sizes); sys.exit(not sizes or min(sizes) < 16384)'

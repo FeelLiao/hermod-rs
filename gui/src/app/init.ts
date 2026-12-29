@@ -7,9 +7,11 @@ import { devicesStore } from "@/stores/devices";
 import { inboxStore } from "@/stores/inbox";
 import { logsStore } from "@/stores/logs";
 import { applySettingsToStores, settingsStore } from "@/stores/settings";
-import { transferStore } from "@/stores/transfer";
+import { applyTransferState, isTransferBusy, isTransferFinished, resetTransfer, transferStore } from "@/stores/transfer";
 import { applySystemColors } from "@/platform/colors";
-import type { TransferState } from "@/bridge/types";
+import { i18n } from "@/i18n";
+import { router } from "@/router";
+import { toast } from "@/ui/shared/toast";
 
 let started = false;
 
@@ -28,15 +30,20 @@ export async function initBridge(): Promise<void> {
   }
 
   // 2) 事件订阅（Rust 是权威，前端只做镜像）
-  void events.transferState((state: TransferState) => {
-    transferStore.phase = state.phase;
-    transferStore.code = state.code;
-    transferStore.fileName = state.file;
-    transferStore.bytes = state.bytes;
-    transferStore.total = state.total;
-    transferStore.speed = state.speed;
-    transferStore.error = state.error;
-    transferStore.receipt = state.receipt;
+  let receivedState = false;
+  await events.transferState(state => {
+    receivedState = true;
+    applyTransferState(state);
+    if (!isTransferFinished(state.phase)) return;
+    // Pairing may have succeeded even if the subsequent file transfer failed.
+    void refreshDevices().catch(() => toast.error(i18n.global.t("devices.refreshFailed")));
+    const receiving = state.direction === "receive";
+    if (router.currentRoute.value.path === (receiving ? "/receive" : "/transfer")) return;
+    if (state.phase === "completed") {
+      toast.success(i18n.global.t(receiving ? "transfer.received" : "transfer.sent"));
+    } else if (state.phase === "failed") {
+      toast.error(i18n.global.t("transfer.status.failed"));
+    }
   });
   void events.inboxChanged(refreshInbox);
   void events.devicesChanged(refreshDevices);
@@ -49,30 +56,35 @@ export async function initBridge(): Promise<void> {
   });
   void events.sendFileDropped(({ path }: { path: string }) => {
     // 拖拽路径进入与文件选择相同的校验流程。
+    if (isTransferBusy(transferStore.phase)) {
+      toast.warning(i18n.global.t("transfer.alreadyBusy"));
+      return;
+    }
     commands
       .validateSendFile(path)
       .then((info) => {
+        if (isTransferBusy(transferStore.phase)) return;
+        if (isTransferFinished(transferStore.phase)) resetTransfer();
         transferStore.pendingFile = { path, ...info };
+        void router.push("/transfer");
       })
       .catch((error: string) => {
-        transferStore.error = error;
+        toast.error(i18n.global.t("transfer.error", { error: String(error) }));
       });
   });
 
   // 3) bootstrap 快照
   const snapshot = await commands.bootstrap();
   appStore.version = snapshot.version;
+  appStore.dataDirectory = snapshot.dataDirectory;
   appStore.platform = snapshot.platform === "android" ? "android" : "windows";
   appStore.deviceId = snapshot.deviceId;
   applySettingsToStores(snapshot.settings);
   devicesStore.devices = snapshot.contacts;
   inboxStore.items = snapshot.inbox;
   logsStore.entries = snapshot.logs;
-  transferStore.phase = snapshot.transfer.phase;
-  transferStore.code = snapshot.transfer.code;
-  transferStore.fileName = snapshot.transfer.file;
-  transferStore.bytes = snapshot.transfer.bytes;
-  transferStore.total = snapshot.transfer.total;
+  if (!receivedState) applyTransferState(snapshot.transfer);
+  appStore.bootstrapped = true;
 }
 
 async function refreshInbox(): Promise<void> {

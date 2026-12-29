@@ -113,4 +113,14 @@ const descriptionId = useId();
   outline: var(--strokeWidthThick) solid var(--colorCompoundBrandStroke);
   outline-offset: 2px;
 }
+
+@media (forced-colors: active) {
+  .switch .switch-track { forced-color-adjust: none; border-color: ButtonText; background: Canvas; }
+  .switch .switch-thumb { background: ButtonText; }
+  .switch.is-on .switch-track { border-color: Highlight; background: Highlight; }
+  .switch.is-on .switch-thumb { background: HighlightText; }
+  .switch.is-disabled .switch-track { border-color: GrayText; background: Canvas; }
+  .switch.is-disabled .switch-thumb { background: GrayText; }
+  .switch input:focus-visible + .switch-track { outline-color: Highlight; }
+}
 </style>

@@ -59,7 +59,7 @@ onBeforeUnmount(() => {
               <AppIcon name="x" />
             </button>
           </div>
-          <button v-else key="pick" type="button" class="group flex flex-col items-center gap-3 rounded-fluent-md after:absolute after:inset-0 enabled:cursor-pointer" :disabled="disabled" @click="emit('pick')">
+          <button v-else key="pick" type="button" class="group flex flex-col items-center gap-3 rounded-fluent-md after:absolute after:inset-0 enabled:cursor-pointer" :aria-label="t('transfer.pickFile')" :disabled="disabled" @click="emit('pick')">
             <!-- Folded document lifts out of a folder on hover / drag. -->
             <svg viewBox="0 0 96 80" class="pointer-events-none h-20 w-24 text-brand-foreground-1" fill="none" aria-hidden="true">
               <path d="M12 63V23q0-5 5-5h21l8 8h33q5 0 5 5v32Z" fill="currentColor" fill-opacity=".23" />
@@ -72,6 +72,7 @@ onBeforeUnmount(() => {
               <path d="M48 63V47m-7 7 7-7 7 7" stroke="var(--colorNeutralBackground1)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />
             </svg>
             <span class="f-subtitle-2" aria-live="polite">{{ t(dragging ? 'transfer.releaseHint' : 'transfer.chooseHint') }}</span>
+            <span class="f-body-1 text-neutral-foreground-2">{{ t('transfer.readyHint') }}</span>
             <span class="inline-flex h-8 items-center gap-2 rounded-fluent-md bg-brand-background px-3 font-medium text-neutral-foreground-on-brand transition-colors group-hover:bg-brand-background-hover group-active:bg-brand-background-pressed group-disabled:bg-neutral-background-disabled group-disabled:text-neutral-foreground-disabled">
               <AppIcon name="folder" />{{ t('transfer.pickFile') }}
             </span>

@@ -6,7 +6,8 @@ import zhCN from "@/i18n/locales/zh-CN";
 import { formatBytes } from "@/ui/shared/format";
 import { navItems } from "@/ui/shared/nav";
 import type { TransferState } from "@/bridge/types";
-import { resetTransfer, transferStore } from "@/stores/transfer";
+import { applyTransferState, resetTransfer, showTransferStatus, transferStore } from "@/stores/transfer";
+import { isTransferCode } from "@/features/receive/transferCode";
 
 describe("formatBytes", () => {
   it("uses binary units and rounds to one decimal", () => {
@@ -45,6 +46,7 @@ describe("transferStore mirror", () => {
   it("reflects rust-driven state and resets cleanly", () => {
     resetTransfer();
     const state: TransferState = {
+      direction: "send",
       phase: "waiting",
       code: "58685-fact-lash-knee",
       file: "a.bin",
@@ -54,14 +56,27 @@ describe("transferStore mirror", () => {
       error: null,
       receipt: null,
     };
-    // 模拟 init.ts 中的镜像逻辑（与事件订阅同构）。
-    transferStore.phase = state.phase;
-    transferStore.code = state.code;
-    transferStore.fileName = state.file;
-    transferStore.total = state.total;
+    applyTransferState(state);
     expect(transferStore.code).toBe("58685-fact-lash-knee");
+    expect(showTransferStatus("receive")).toBe(true);
+    applyTransferState({ ...state, phase: "completed", code: null });
+    expect(showTransferStatus("receive")).toBe(false);
+    expect(showTransferStatus("send")).toBe(true);
+    applyTransferState({ ...state, phase: "completed", direction: "receive", code: null });
+    expect(showTransferStatus("receive")).toBe(true);
+    expect(showTransferStatus("send")).toBe(false);
     resetTransfer();
+    expect(transferStore.direction).toBeNull();
     expect(transferStore.phase).toBe("idle");
     expect(transferStore.code).toBeNull();
+  });
+});
+
+describe("transfer code input", () => {
+  it.each([" 58685-fact-lash-knee ", "0-one-two-three", "65535-one-two-three-four"])("accepts %s", code => {
+    expect(isTransferCode(code)).toBe(true);
+  });
+  it.each(["", "1-two", "1--two-three", "65536-one-two-three", "abc-one-two-three", "1-one two-three-four"])("rejects %s", code => {
+    expect(isTransferCode(code)).toBe(false);
   });
 });

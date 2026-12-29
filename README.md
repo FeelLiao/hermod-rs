@@ -1,119 +1,103 @@
-# Hermod
+<p align="center">
+  <img src="gui/src-tauri/icons/128x128.png" alt="" width="88" height="88">
+</p>
+<h1 align="center">Hermod</h1>
+<p align="center">
+  <strong>Send a file directly between your phone and computer with a short code.</strong>
+</p>
+<p align="center">
+  <a href="https://github.com/FeelLiao/hermod-rs/releases/latest"><img src="https://img.shields.io/github/v/release/FeelLiao/hermod-rs?color=006c4c" alt="Latest release"></a>
+  <a href="https://github.com/FeelLiao/hermod-rs/actions/workflows/ci.yml"><img src="https://github.com/FeelLiao/hermod-rs/actions/workflows/ci.yml/badge.svg?branch=master" alt="CI status"></a>
+  <a href="https://github.com/FeelLiao/hermod-rs/actions/workflows/android.yml"><img src="https://github.com/FeelLiao/hermod-rs/actions/workflows/android.yml/badge.svg?branch=master" alt="Android build status"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/FeelLiao/hermod-rs" alt="MIT license"></a>
+</p>
+<p align="center">
+  <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a>
+</p>
 
-[English](README.md) · [简体中文](README.zh-CN.md)
+Hermod connects Windows, Android and Linux devices for encrypted transfers. You can send a file without an account or a VPN. The Linux CLI also sends text and reads from standard input.
 
-**Send a file or text directly to another device with a short transfer code.**
-Hermod is an encrypted, peer-to-peer **IPv4 LAN / IPv6** transfer tool written in Rust. Files
-travel between your devices; the signaling server only helps them connect.
-
-- **Windows and Android:** send a file, receive by code or from a paired device, then export from the inbox.
-- **Linux CLI:** static musl binaries for terminals and automation. The same CLI also builds from source on Windows.
-- **One data-plane protocol:** QUIC (TLS 1.3, BBR by default); receivers follow the sender automatically.
-- Files, text, cancellation, progress, server fingerprint pinning and SHA-256 verification.
-- Runs in userspace: no VPN configuration, TUN interface or administrator privileges for transfers.
+[First transfer](#send-your-first-file) · [Troubleshooting](#troubleshooting) · [Linux CLI](#cli-quick-start) · [Self-hosting](#run-a-rust-signaling-server) · [Build from source](#build-from-source)
 
 ## Download
 
-Choose the build for your device. Store certification is separate from GitHub releases.
+| Platform | Requirements | Get Hermod |
+| --- | --- | --- |
+| Windows | Windows 10 build 19041 or later, x64 or ARM64 | [![Get HermodTransfer from Microsoft Store](https://get.microsoft.com/images/en-us%20dark.svg)](https://apps.microsoft.com/detail/9PMPWN3HMR3M) |
+| Android | Android 15 or later, ARM64 | [Download signed APK](https://github.com/FeelLiao/hermod-rs/releases/latest/download/hermod-arm64.apk) |
+| Linux CLI | x64 or ARM64 | [x64](https://github.com/FeelLiao/hermod-rs/releases/latest/download/hermod-linux-x64-musl) · [ARM64](https://github.com/FeelLiao/hermod-rs/releases/latest/download/hermod-linux-arm64-musl) |
 
-| Device | Files to download |
-| --- | --- |
-| Windows x64 / ARM64 | [HermodTransfer on Microsoft Store](https://apps.microsoft.com/detail/9PMPWN3HMR3M) · publisher FeelLiao |
-| Android 15+ ARM64 | [Signed APK](https://github.com/FeelLiao/hermod-rs/releases/latest/download/hermod-arm64.apk) |
-| Linux terminal x64 / ARM64 | [GitHub Releases](https://github.com/FeelLiao/hermod-rs/releases/latest) · `hermod-linux-x64-musl` / `hermod-linux-arm64-musl` |
+On Windows, look for [HermodTransfer by FeelLiao](https://apps.microsoft.com/detail/9PMPWN3HMR3M). Store review can delay updates after a [GitHub release](https://github.com/FeelLiao/hermod-rs/releases). Windows CLI users can [build from source](#cli-and-server). There is no macOS release.
 
-There are no macOS or Windows CLI release builds. Release attachments contain the signed Android APK and two Linux CLI programs. No certificates or installation scripts are published. GitHub also provides automatic source archives.
-
-## Before connecting
-
-**Use the same IPv4 LAN or reachable IPv6, and allow peer UDP traffic.**
-QUIC supports private/link-local IPv4 LAN addresses, including IPv4-only
-networks. Pairing still requires the selected signaling server; offline discovery,
-Internet IPv4 NAT traversal and file relays are not provided. A network address
-by itself does not guarantee that your router or firewall permits peer traffic.
-The default signaling server is `wss://oracle.stariverfeel.eu.org:4376`; its SPKI
-fingerprint is built in. A transfer code becomes usable after the server allocates it.
-
-WSL NAT commonly lacks usable IPv6. On supported Windows 11/WSL systems, enable
-`networkingMode=mirrored` in the Windows user profile's `.wslconfig`, then run
-`wsl --shutdown` from Windows. Your Windows network must already have IPv6. Assigning
-an arbitrary IPv6 address does not provide Internet routing.
-
-The encrypted pairing exchange announces filename, type and size before payload
-transfer. Current payload protocol v3 runs directly on QUIC streams and verifies
-SHA-256; HTTP and WireGuard payloads are no longer supported. Use upgraded clients
-on both devices; incompatible protocol versions fail explicitly.
+> **Upgrading from Flutter?** Export important inbox files before uninstalling the old app. The Tauri client has its own settings and contacts. Check the server fingerprint and pair again. Android users may see both apps installed.
 
 ## Send your first file
 
-1. Open **Send**, choose a file and start the transfer. Share the code privately.
-2. On the other device, open **Receive** and enter the code. To pair, enable pairing on both devices before starting.
-3. Export the file from the inbox. Next time, start sending first, then select the paired sender on the receiving device.
+Connect both devices to the **same IPv4 LAN** or use **mutually reachable IPv6**. Both must reach the same signaling server and allow direct UDP traffic. For a first test, try your home Wi-Fi.
 
-**Upgrading from Flutter:** export important inbox files first. The Tauri client does not automatically import old settings or contacts. Check your server pin and pair again if needed. CLI and GUI state are separate.
+1. On the sending device, open **Send**, choose one file and select **Generate code**. Windows also accepts a file dropped onto the window.
+2. Share the **complete code** privately with the intended recipient. On the other device, open **Receive**, enter the code and select **Receive**.
+3. Keep both apps open until verification finishes. On the receiving device, go to **Receive → Inbox** and choose **Export** to save a copy outside the app.
 
-**Linux:** download the musl CLI binary matching your CPU, then make it executable as shown below. Source builds require Rust 1.99 or newer and native C/C++ build tools.
+**Sending to the same device often?** Enable **Pair with this device** on both ends before starting. Next time, start sending first, then pick the sender under **Receive from**. Pairing never gives the other device access to browse your files.
 
-## Build from source
+![Example of sending a file from Windows and entering the matching code on Android](docs/images/transfer-en-US.png)
 
-### Prerequisites
+## Troubleshooting
 
-- **Rust**: install via [rustup](https://rustup.rs/). The repository pins the stable toolchain in `rust-toolchain.toml` and requires Rust 1.99 or newer.
-- **Windows**: Visual Studio Build Tools with MSVC and Windows SDK, plus [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) for the GUI. GUI CI uses Node.js 24 and pnpm 12.
-- **Linux**: native C/C++ build tools (`cc`, `cmake`; `musl-tools` for static musl binaries) for the CLI.
+| What happened | What to try |
+| --- | --- |
+| No code appears | Check that the sender can reach its signaling server. A code appears once the server assigns a channel. |
+| The code works but the transfer stalls | Check for guest Wi-Fi isolation, UDP firewall rules and matching IP family settings. Update both clients. Hermod has no file relay or public IPv4 NAT traversal. |
+| A paired device is unavailable | Start a send on the other device and check that both have an active pairing on the same server. Try a code if the server lacks device support. |
+| The file is missing from Downloads | Open **Receive → Inbox** and export the verified file. Export keeps the inbox copy. |
+| Android stalls while preparing a file | The picker copies the file into app cache. Check free space and keep Hermod in the foreground. |
+| Android 17 or later cannot connect on Wi-Fi | Allow Nearby devices for Hermod in Android settings. The app requests local network access when you start a transfer. |
+| Browsing slows while sending | A full upload queue can delay other requests. Consider router SQM/AQM or external traffic shaping. |
 
-Clone the repository first:
+WSL NAT often lacks IPv6. On supported Windows 11 systems with working IPv6, set `networkingMode=mirrored` under `[wsl2]` in your Windows user profile's `.wslconfig`. Save your work in WSL before running `wsl --shutdown` from Windows.
 
-```sh
-git clone https://github.com/FeelLiao/hermod-rs.git
-cd hermod-rs
-```
+## Privacy and security
 
-### CLI and server
+- Share a code only with someone you trust. Anyone with the complete code can try to connect. Remove codes, file paths and device addresses before [reporting a problem](https://github.com/FeelLiao/hermod-rs/issues).
+- The default third-party server (`wss://oracle.stariverfeel.eu.org:4376`) helps peers connect and can observe connection metadata. Its SPKI fingerprint is built in. You can [run your own server](#run-a-rust-signaling-server).
+- The peers exchange the filename, type and size in an encrypted handshake. File contents travel directly over QUIC with TLS 1.3 and SHA-256 integrity checks. Payload v3 replaces the old HTTP and WireGuard transports.
 
-From the repository root, with the Rust toolchain and native C/C++ tools installed:
+Read the [privacy policy](PRIVACY.md#english) for details about local storage, network metadata and diagnostic logs.
 
-```text
-cargo build -p hermod-cli --release --locked
-```
+## CLI quick start
 
-Windows produces `target/release/hermod.exe`; Linux produces `target/release/hermod`.
-Both client commands and `serve` use this same executable. Verify the binary you run:
-
-```powershell
-# Windows
-.\target\release\hermod.exe --version
-```
+On each Linux device, open a terminal in the download directory. For ARM64, substitute `hermod-linux-arm64-musl` for the x64 filename. These examples use the static musl binaries.
 
 ```bash
-# Linux
-./target/release/hermod --version
+chmod +x hermod-linux-x64-musl
+./hermod-linux-x64-musl --version
 ```
 
-This source version reports `hermod 0.5.3`. Windows CLI source builds are supported
-for local use even though no Windows CLI release asset is published. Linux requires
-a native linker such as `cc`; Rust alone is not sufficient.
+On the sender, choose an existing file and leave the command running.
 
-### Windows GUI
-
-The Tauri 2 + Vue 3 client shares the Rust core with the CLI. Windows settings include light, dark or system theme, log level, export folder and QUIC tuning. Network changes take effect on the next transfer. You can hide the local IPv4, global IPv6 and Windows device ID shown in the status bar. The WinRT ID is **not** the pairing ID for `rx --from`.
-
-For a standalone build, run from the repository root:
-
-```powershell
-cd gui
-pnpm install --frozen-lockfile
-pnpm tauri build --no-bundle   # produces src-tauri/target/release/hermod-gui.exe
+```bash
+./hermod-linux-x64-musl tx ./archive.zip
 ```
 
-For development with hot reload, run `pnpm tauri dev` from `gui/` instead. `pnpm build:windows`
-only builds the frontend; the full desktop executable is produced by the `pnpm tauri` commands.
+On the receiver, replace `CODE` with the complete code shown on the sender.
 
-### Android GUI
+```bash
+./hermod-linux-x64-musl rx CODE -d ./received
+```
 
-The Material 3 Expressive interface uses system colors, bottom navigation on phones and a navigation rail on wide screens. Android stages selected files in the app cache before sending. Allow enough free space and keep the app in the foreground during transfers. Export important files before clearing app data.
+The remaining examples assume the executable is available as `hermod` on your PATH. CLI and GUI settings, device identities and contacts are separate.
 
-From `gui/`, run `pnpm typecheck`, `pnpm test` and `pnpm build:android` for frontend checks. The [Android workflow](.github/workflows/android.yml) builds the ARM64 APK separately.
+```bash
+hermod tx 'Hello from Hermod'
+printf 'Read from stdin\n' | hermod tx -
+hermod -4 tx ./archive.zip --mtu 1280 --congestion bbr
+hermod rx CODE --streams 4 --output ./received
+hermod --help
+hermod tx --help
+```
+
+[Device pairing](#cli-device-pairing-and-remarks) · [Configuration](#configuration-and-private-files) · [Transport options](#cli-transport-options)
 
 ## CLI device pairing and remarks
 
@@ -227,11 +211,15 @@ Persistent deployments should use a fixed port and preserve the `server/` direct
 Deleting its private key changes the SPKI fingerprint and requires clients to trust it again.
 The server checks certificate renewal on startup and normally reuses the existing key.
 
-Read the startup fingerprint and verify it independently on each client:
+### Change the trusted server
+
+Verify the startup fingerprint through an independent channel. On each client, replace the example address and `HEX` with the verified values.
 
 ```text
 hermod trust your-server.example.com:4376 --fingerprint HEX
 ```
+
+Each client profile trusts one server. Successful verification selects the new server and replaces the previous trust record. Failed verification keeps the old configuration. Both `tx` and `rx` use the selected server.
 
 Device registration proves possession of a private key; paired-device trust is still
 checked end-to-end. Device routing state is in memory, while the server can observe
@@ -239,27 +227,6 @@ IDs, call relationships and source addresses. This service is not a file relay a
 not solve every NAT/firewall reachability problem. Local integration tests are not
 public-network endurance or load certification. Supervise a production process and
 back up its private keys without exposing them.
-
-## CLI quick start
-
-```bash
-chmod +x hermod-linux-x64-musl
-./hermod-linux-x64-musl tx ./archive.zip
-# On the receiver, replace CODE with the sender's complete code:
-./hermod-linux-x64-musl rx CODE -d ./received
-```
-
-Or install the binary as `hermod` and use:
-
-```bash
-hermod tx 'Hello from Hermod'
-printf 'Read from stdin\n' | hermod tx -
-hermod -4 tx ./archive.zip --mtu 1280 --congestion bbr
-hermod rx CODE --streams 4 --output ./received
-hermod serve -p 4376
-hermod --help
-hermod tx --help
-```
 
 ## CLI transport options
 
@@ -302,14 +269,6 @@ setting); this is not an up-front allocation. A chunk × prefetch queue alone bu
 about 1–256MiB, excluding other buffers. Measure throughput, latency and memory on
 your actual network; no before/after speedup has been established.
 
-**Custom server trust:** independently obtain the server's SHA-256 SPKI fingerprint,
-then use `hermod trust SERVER --fingerprint HEX` (see `hermod trust --help`). Fetching
-a fingerprint from the network alone is not identity verification. Each client profile
-keeps **one trusted server**. Successful verification replaces the old trust and selects
-the new server in one operation; failed verification retains the previous configuration.
-tx/rx use that selected server; there is no per-transfer `--server` override. CLI config
-is `$XDG_CONFIG_HOME/hermod/config.yaml`, or `~/.config/hermod/config.yaml` by default.
-
 ## Migrating from 0.3.x
 
 | Removed | Replacement |
@@ -325,14 +284,67 @@ is `$XDG_CONFIG_HOME/hermod/config.yaml`, or `~/.config/hermod/config.yaml` by d
 `serve` now runs the signaling/NAT helper service, with dual-stack listening by default;
 use global -4 or -6 to restrict its family. This is not a file relay.
 
-## Troubleshooting and development
+## Build from source
 
-- **Code cannot connect:** check both peers' IPv4 LAN/IPv6 routing, signaling reachability,
-  UDP firewall rules, complete code, client versions and any -4/-6 restriction.
-- **Device ID cannot connect:** check the updated Rust server, the sender's active
-  `tx` task, and matching active pairings on both ends. A device ID is not a password.
-- **Browsing slows while sending:** a saturated upload can queue browsing requests.
-  Hermod has no payload rate limiter; consider router SQM/AQM or external traffic shaping.
+Install [Rust 1.99 or newer](https://rustup.rs/) using the stable toolchain. The CLI and signaling server share one executable. The Tauri 2 and Vue 3 apps use the same Rust core.
+
+| Target | Additional dependencies |
+| --- | --- |
+| Linux CLI | C/C++ build tools including `cc` and CMake. Static musl builds need `musl-tools`. |
+| Windows | Visual Studio Build Tools with MSVC and Windows SDK. The desktop app requires [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). |
+| Both GUIs | Node.js 24 and pnpm 12, matching the release workflows |
+| Android APK | JDK 17, Android SDK and NDK, Rust target `aarch64-linux-android` |
+
+```sh
+git clone https://github.com/FeelLiao/hermod-rs.git
+cd hermod-rs
+```
+
+### CLI and server
+
+Run from the repository root and check the resulting executable.
+
+```sh
+cargo build -p hermod-cli --release --locked
+# Linux
+./target/release/hermod --version
+```
+
+```powershell
+# Windows
+.\target\release\hermod.exe --version
+```
+
+### Windows GUI
+
+```powershell
+cd gui
+pnpm install --frozen-lockfile
+pnpm tauri build --no-bundle
+```
+
+The executable is `gui/src-tauri/target/release/hermod-gui.exe`. Use `pnpm tauri dev` for hot reload. `pnpm build:windows` builds only the frontend.
+
+Settings include the theme, log level, export folder, QUIC tuning and status bar privacy. Network changes apply to the next transfer. The Windows device ID in the status bar is a WinRT identifier. For `rx --from`, use a pairing ID from `hermod device list`.
+
+### Android GUI
+
+The Material 3 Expressive interface uses system colors, bottom navigation on phones and a navigation rail on wide screens. From `gui/`, run these frontend checks.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm typecheck
+pnpm test
+pnpm build:android
+```
+
+For a local ARM64 APK, configure the SDK and NDK as in the [Android workflow](.github/workflows/android.yml), then run the following from `gui/`. The Tauri build hook copies Hermod's launcher icons into the generated project. Local release APKs need signing before installation.
+
+```sh
+rustup target add aarch64-linux-android
+pnpm tauri android init --ci --skip-targets-install
+pnpm tauri android build --ci --target aarch64 --apk
+```
 
 ## Releases
 

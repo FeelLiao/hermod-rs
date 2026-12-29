@@ -4,11 +4,15 @@ import android.app.Activity
 import android.content.Intent
 import android.content.res.Configuration
 import android.net.Uri
+import android.os.Build
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import androidx.activity.result.ActivityResult
+import app.tauri.PermissionState
 import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
+import app.tauri.annotation.Permission
+import app.tauri.annotation.PermissionCallback
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
@@ -17,9 +21,27 @@ import java.io.File
 import java.util.UUID
 import kotlin.concurrent.thread
 
+private const val LAN = "localNetwork"
+
 /** All file I/O runs off the activity thread. Only user-granted content URIs are opened. */
-@TauriPlugin
+@TauriPlugin(permissions = [Permission(alias = LAN, strings = ["android.permission.ACCESS_LOCAL_NETWORK"])])
 class HermodPlugin(private val activity: Activity) : Plugin(activity) {
+    @Command
+    fun localNetwork(invoke: Invoke) {
+        // Tauri remembers a denial as DENIED or PROMPT_WITH_RATIONALE. Only prompt once.
+        if (Build.VERSION.SDK_INT >= 37 && getPermissionState(LAN) == PermissionState.PROMPT) {
+            requestPermissionForAlias(LAN, invoke, "onLocalNetwork")
+        } else {
+            onLocalNetwork(invoke)
+        }
+    }
+
+    @PermissionCallback
+    fun onLocalNetwork(invoke: Invoke) {
+        val granted = Build.VERSION.SDK_INT < 37 || getPermissionState(LAN) == PermissionState.GRANTED
+        invoke.resolve(JSObject().put("granted", granted))
+    }
+
     @Command
     fun getDynamicColors(invoke: Invoke) {
         val context = invoke.activity ?: activity

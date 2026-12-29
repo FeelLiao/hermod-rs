@@ -30,15 +30,16 @@ const emit = defineEmits<{ click: [event: MouseEvent] }>();
   align-items: center;
   justify-content: center;
   gap: var(--spacingHorizontalS);
-  height: 32px;
-  padding: 0 var(--spacingHorizontalM);
+  min-height: 32px;
+  max-width: 100%;
+  padding: var(--spacingVerticalXS) var(--spacingHorizontalM);
   border-radius: var(--borderRadiusMedium);
   border: 1px solid transparent;
   font-family: var(--fontFamilyBase);
   font-size: var(--fontSizeBase300);
   line-height: var(--lineHeightBase300);
   font-weight: var(--fontWeightMedium);
-  white-space: nowrap;
+  overflow-wrap: anywhere;
   cursor: pointer;
   user-select: none;
   transition:
@@ -100,7 +101,7 @@ const emit = defineEmits<{ click: [event: MouseEvent] }>();
 }
 
 .btn--text {
-  padding: 0 var(--spacingHorizontalS);
+  padding-inline: var(--spacingHorizontalS);
   background: transparent;
   color: var(--colorNeutralForeground1);
 }

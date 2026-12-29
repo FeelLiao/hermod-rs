@@ -66,4 +66,13 @@ const indeterminate = computed(() => props.value == null);
     transform: translateX(360%);
   }
 }
+
+@media (forced-colors: active) {
+  .progress {
+    --progress-color: Highlight !important;
+    forced-color-adjust: none;
+    background: Canvas;
+    outline: 1px solid CanvasText;
+  }
+}
 </style>

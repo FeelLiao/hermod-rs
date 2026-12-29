@@ -112,6 +112,7 @@ watch(open, (visible, _, cleanup) => {
 <template>
   <button
     ref="trigger" type="button" role="combobox" aria-haspopup="listbox"
+    :title="options[selected]?.label ?? modelValue"
     :aria-label="ariaLabel" :aria-expanded="open" :aria-controls="open ? id : undefined"
     :aria-activedescendant="open ? `${id}-${active}` : undefined"
     :aria-disabled="disabled" :tabindex="disabled ? -1 : 0"
@@ -130,12 +131,12 @@ watch(open, (visible, _, cleanup) => {
           <li
             v-for="(option, i) in options" :id="`${id}-${i}`" :key="option.value"
             role="option" :aria-selected="selected === i"
-            class="relative flex h-8 cursor-pointer items-center rounded-fluent-md px-3 active:bg-subtle-background-pressed"
+            class="relative flex min-h-8 cursor-pointer items-center rounded-fluent-md px-3 py-1.5 active:bg-subtle-background-pressed"
             :class="active === i && 'bg-subtle-background-hover'"
             @pointermove="active = i" @click="choose(i)"
           >
             <span v-if="i === selected" aria-hidden="true" class="absolute left-0 h-4 w-[3px] rounded-full bg-compound-brand-stroke" />
-            <span class="truncate">{{ option.label }}</span>
+            <span class="min-w-0 [overflow-wrap:anywhere]">{{ option.label }}</span>
           </li>
         </ul>
       </Transition>

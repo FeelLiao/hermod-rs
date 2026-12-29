@@ -29,6 +29,7 @@ export const commands = {
   removeDevice: (id: string): Promise<boolean> => invoke("remove_device", { id }),
 
   pickSendFile: (): Promise<string | null> => invoke("pick_send_file"),
+  androidLocalNetwork: (): Promise<boolean> => invoke("android_local_network"),
   validateSendFile: (path: string): Promise<SendFileInfo> =>
     invoke("validate_send_file", { path }),
 

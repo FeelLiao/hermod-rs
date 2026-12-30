@@ -63,12 +63,16 @@ pub fn format_eta(seconds: f64) -> String {
     }
 }
 
-/// 未知总字节数的滚动进度条（rx 在收到响应头前不知道大小）。
+/// 流式归档没有预告长度，只展示累计压缩字节数和速率。
 pub fn spinner(quiet: bool) -> ProgressBar {
     if quiet || !crate::tty::stderr_is_tty() {
         return ProgressBar::hidden();
     }
     let pb = ProgressBar::new_spinner();
+    pb.set_style(
+        ProgressStyle::with_template("{spinner} {bytes} ({bytes_per_sec})")
+            .unwrap_or_else(|_| ProgressStyle::default_spinner()),
+    );
     pb.enable_steady_tick(Duration::from_millis(120));
     pb
 }
@@ -99,42 +103,6 @@ where
             }
             _ = &mut sleep => return Err("payload idle timeout"),
         }
-    }
-}
-
-/// 估算瞬时速率（字节/秒），用于滚动进度条（rx 不知道总大小）。
-pub struct Speed {
-    last_t: std::time::Instant,
-    last_n: u64,
-    rate: f64,
-}
-
-impl Speed {
-    /// 新建。
-    pub fn new() -> Self {
-        Self {
-            last_t: std::time::Instant::now(),
-            last_n: 0,
-            rate: 0.0,
-        }
-    }
-
-    /// 用累计字节数更新，返回当前估算速率（至少 200ms 更新一次）。
-    pub fn update(&mut self, n: u64) -> f64 {
-        let now = std::time::Instant::now();
-        let dt = now.duration_since(self.last_t).as_secs_f64();
-        if dt >= 0.2 {
-            self.rate = n.saturating_sub(self.last_n) as f64 / dt;
-            self.last_t = now;
-            self.last_n = n;
-        }
-        self.rate
-    }
-}
-
-impl Default for Speed {
-    fn default() -> Self {
-        Self::new()
     }
 }
 

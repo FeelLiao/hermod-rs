@@ -80,7 +80,7 @@ async fn run_text_chain(transport: TransportKind) {
     let offer = TransferOffer {
         kind: Kind::Text,
         name: "message.txt".into(),
-        size: TEXT.len() as u64,
+        size: Some(TEXT.len() as u64),
     };
     let (mut tx, mut rx) = establish_pair(&config, &code, transport, Some(offer)).await;
 
@@ -136,7 +136,7 @@ async fn run_file_chain(transport: TransportKind) {
     let offer = TransferOffer {
         kind: Kind::File,
         name: "report.bin".into(),
-        size: data.len() as u64,
+        size: Some(data.len() as u64),
     };
     let (_, code) = wordlist::generate_transfer_code(&mut rng, 3);
     let (mut tx, mut rx) = establish_pair(&config, &code, transport, Some(offer)).await;
@@ -194,7 +194,7 @@ async fn peer_cancel_quic() {
     let offer = TransferOffer {
         kind: Kind::File,
         name: "cancel.bin".into(),
-        size: data.len() as u64,
+        size: Some(data.len() as u64),
     };
     let (mut tx, mut rx) =
         establish_pair(&config, &code, TransportKind::Quic, Some(offer.clone())).await;

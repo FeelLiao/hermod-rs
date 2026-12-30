@@ -180,21 +180,32 @@ pub async fn remove_device(
 
 // ---------- 文件 ----------
 
-/// 打开系统文件选择对话框；取消返回 None。
+/// 打开系统文件多选对话框，取消返回空列表。
 #[cfg(desktop)]
 #[tauri::command]
-pub async fn pick_send_file(window: WebviewWindow) -> Result<Option<String>, String> {
+pub async fn pick_send_files(window: WebviewWindow) -> Result<Vec<String>, String> {
     let (tx, rx) = tokio::sync::oneshot::channel();
-    window.dialog().file().pick_file(move |file_path| {
-        let _ = tx.send(file_path);
+    window.dialog().file().pick_files(move |files| {
+        let _ = tx.send(files);
     });
     rx.await
-        .map_err(|_| "dialog dropped".to_string())?
-        .map(|path| match path {
-            FilePath::Url(url) => Ok(url.to_string()),
-            FilePath::Path(p) => Ok(p.to_string_lossy().into_owned()),
+        .map_err(|_| "dialog dropped")?
+        .unwrap_or_default()
+        .into_iter()
+        .map(|p| {
+            p.into_path()
+                .map(|p| p.to_string_lossy().into_owned())
+                .map_err(|e| e.to_string())
         })
-        .transpose()
+        .collect()
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+pub async fn pick_send_folder(window: WebviewWindow) -> Result<Option<String>, String> {
+    Ok(pick_export_directory(window)
+        .await?
+        .map(|p| p.to_string_lossy().into_owned()))
 }
 
 #[cfg(target_os = "android")]
@@ -205,8 +216,19 @@ pub async fn android_local_network(window: WebviewWindow) -> Result<bool, String
 
 #[cfg(target_os = "android")]
 #[tauri::command]
-pub async fn pick_send_file(window: WebviewWindow) -> Result<Option<String>, String> {
-    hermod_android_plugin::pick_send_file(&window).await
+pub async fn pick_send_files(window: WebviewWindow) -> Result<Vec<String>, String> {
+    hermod_android_plugin::pick_send_files(&window).await
+}
+#[cfg(target_os = "android")]
+#[tauri::command]
+pub async fn pick_send_folder(window: WebviewWindow) -> Result<Option<String>, String> {
+    hermod_android_plugin::pick_send_folder(&window).await
+}
+#[cfg(target_os = "android")]
+#[tauri::command]
+pub async fn cleanup_selection(window: WebviewWindow, paths: Vec<String>) -> Result<(), String> {
+    // The native picker only releases exact registered roots, including stale entries.
+    hermod_android_plugin::cleanup_selection(&window, paths).await
 }
 
 #[cfg(target_os = "android")]
@@ -237,8 +259,8 @@ pub fn validate_send_file(
     check_staged_path(&path, &state)?;
     #[cfg(not(target_os = "android"))]
     let _ = state;
-    let meta = std::fs::metadata(&path).map_err(|e| format!("stat file: {e}"))?;
-    if !meta.is_file() {
+    let meta = std::fs::symlink_metadata(&path).map_err(|e| format!("stat file: {e}"))?;
+    if !meta.is_file() && !meta.is_dir() {
         return Err("not a regular file".into());
     }
     let name = path
@@ -250,7 +272,11 @@ pub fn validate_send_file(
         .map_err(|e| format!("invalid filename: {e}"))?;
     Ok(SendFileInfo {
         name,
-        size: meta.len(),
+        // An Android placeholder of length zero may represent an unknown-size
+        // provider stream. Do not advertise 0 bytes before opening it.
+        size: (meta.is_file() && (!cfg!(target_os = "android") || meta.len() != 0))
+            .then_some(meta.len()),
+        directory: meta.is_dir(),
     })
 }
 
@@ -258,22 +284,36 @@ pub fn validate_send_file(
 #[serde(rename_all = "camelCase")]
 pub struct SendFileInfo {
     pub name: String,
-    pub size: u64,
+    pub size: Option<u64>,
+    pub directory: bool,
 }
 
 #[tauri::command]
 pub async fn start_send(
     app: AppHandle,
     state: State<'_, AppState>,
-    path: String,
+    paths: Vec<String>,
     pair: bool,
+    zstd_level: i32,
 ) -> Result<(), String> {
+    if paths.is_empty() {
+        return Err("choose files or a folder".into());
+    }
     #[cfg(target_os = "android")]
-    check_staged_path(&path, &state)?;
+    for path in &paths {
+        check_staged_path(path, &state)?;
+    }
+    let paths: Vec<_> = paths.into_iter().map(PathBuf::from).collect();
     if state.transfer.has_active() {
         return Err("another transfer is already active".into());
     }
     let (config, options) = state.transfer_snapshot(true)?;
+    #[cfg(target_os = "android")]
+    if paths.len() == 1 && paths[0].is_file() {
+        let window =
+            tauri::Manager::get_webview_window(&app, "main").ok_or("missing Android webview")?;
+        hermod_android_plugin::ensure_single_file(&window, &paths[0]).await?;
+    }
     let slot = state
         .transfer
         .acquire()
@@ -286,7 +326,8 @@ pub async fn start_send(
         options,
         identity: state.identity.clone(),
         contacts: state.contacts.clone(),
-        path: PathBuf::from(path),
+        paths,
+        zstd_level,
         pair,
     };
     // A file can disappear after selection but before the native task starts.
@@ -379,6 +420,7 @@ pub async fn export_inbox_item(
     window: WebviewWindow,
     state: State<'_, AppState>,
     id: String,
+    raw: bool,
 ) -> Result<Option<String>, String> {
     let entry = state
         .inbox
@@ -386,7 +428,18 @@ pub async fn export_inbox_item(
         .into_iter()
         .find(|entry| entry.id == id)
         .ok_or_else(|| "inbox entry not found".to_string())?;
-    let directory = get_settings(state)?.export_directory;
+    let directory = get_settings(state.clone())?.export_directory;
+    if entry.archive && !raw {
+        let cache = state.data_dir.join("cache/hermod-export");
+        std::fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
+        let temp = tempfile::tempdir_in(cache).map_err(|e| e.to_string())?;
+        let dest = temp.path().to_owned();
+        let inbox = state.inbox.clone();
+        let root = tauri::async_runtime::spawn_blocking(move || inbox.export(&id, &dest, false))
+            .await
+            .map_err(|e| e.to_string())??;
+        return hermod_android_plugin::export_folder(&window, &root, directory.as_deref()).await;
+    }
     hermod_android_plugin::export(&window, &entry.stored_name, directory.as_deref()).await
 }
 
@@ -396,6 +449,7 @@ pub async fn export_inbox_item(
     window: WebviewWindow,
     state: State<'_, AppState>,
     id: String,
+    raw: bool,
 ) -> Result<Option<String>, String> {
     let directory = get_settings(state.clone())?.export_directory;
     let dest = match directory {
@@ -405,9 +459,10 @@ pub async fn export_inbox_item(
             None => return Ok(None),
         },
     };
-    state
-        .inbox
-        .export(&id, &dest)
+    let inbox = state.inbox.clone();
+    tauri::async_runtime::spawn_blocking(move || inbox.export(&id, &dest, raw))
+        .await
+        .map_err(|e| e.to_string())?
         .map(|path| Some(path.to_string_lossy().to_string()))
 }
 

@@ -1,0 +1,7 @@
+Choose files or a folder, share a one-time code privately and enter it on the receiving device. No account is required. Pair devices you use often to receive from a known sender without retyping a code.
+
+Hermod transfers data over an encrypted peer-to-peer QUIC connection. Multiple files and folders are compressed as they are sent. Keep the received archive in your inbox and extract it when you choose a destination.
+
+Both devices need access to the same signaling server and a direct network route over a shared IPv4 LAN or reachable IPv6. You can run your own signaling server using the included command-line software. Keep Hermod open during transfers.
+
+This release supports ARM64 devices running Android 15 or later. Both devices need archive support for folder transfers.

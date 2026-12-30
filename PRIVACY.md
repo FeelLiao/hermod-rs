@@ -47,7 +47,8 @@ Microsoft Store、操作系统、系统文件选择器、剪贴板或备份服�
 ### 4. 保存位置和保留期限
 
 - **已验证收件**：GUI 将收到的文件和对应文件名、大小、摘要保存在设备的应用私有收件箱，直到你删除或清除相应应用数据。另存副本或导出失败不会自动删除收件箱副本。CLI 将接收结果保存到你指定的位置；这些文件由你自行管理。
-- **临时数据**：CLI 发送标准输入前会先暂存内容。Android 将所选文件复制到应用缓存，副本可能保留到系统或用户清理缓存时。接收过程中会写入临时文件，异常退出可能留下未完成的文件。
+- **文件夹与传输包**　选中的目录会递归发送，包括可读取的隐藏文件。接收端只保存压缩包。选择解包导出后才会还原文件和目录，原包继续保留。
+- **临时数据**　CLI 发送标准输入前会先暂存内容。Android 在私有缓存中保存选择项的名称和占位文件。单文件发送会缓存所选文件，批量发送按需读取，文档提供者无法报告长度时可能临时缓存当前文件。Android 解包导出时会先在应用缓存还原内容，再写入授权目录。接收和导出时均可能写入临时数据，异常退出可能留下未清理的内容。
 - **设置和授权**：配置、信任记录及默认位置保留在设备上，直到你修改或清除相应数据。Android 的持久化目录授权由系统保管。卸载或重置后的残留、备份和同步副本取决于相应平台，不能承诺安全擦除。
 - **日志和当前任务**：GUI 诊断日志保存在进程内存中，最多保留最近 500 条，退出进程后不再由该内存缓冲保存。当前任务状态主要保存在内存中。CLI 输出、终端历史、你保存的日志以及操作系统生成的诊断文件，由你和相应系统管理。
 - **联系记录**：我们仅在回复问题、处理请求及满足适用法律要求所必需的期间保留你主动提交的联系记录。你可以通过下方邮箱询问或请求删除。第三方信令服务的记录不由我们控制。
@@ -65,7 +66,7 @@ Windows 版本以桌面程序运行；其网络及文件访问能力用于应用
 桌面 GUI 使用系统文件选择器；应用读写你选择的文件、导出位置及自身应用数据。
 点击复制时，应用会把所选传输码、设备 ID、地址等内容写入系统剪贴板，不会持续读取剪贴板。剪贴板历史或跨设备同步由系统设置控制。
 
-Android 使用系统 Storage Access Framework 授权读取选定文件、写入选定目录，不申请全盘文件访问权限。
+Android 使用系统 Storage Access Framework 授权读取选定文件和文件夹、写入选定目录，不申请全盘文件访问权限。
 在 Android 17 及以上，首次发起发送或接收时，应用会请求本地网络访问权限，用于和局域网内的另一台设备直连。拒绝后仍可尝试通过可达的公网 IPv6 地址传输。可在系统设置中更改权限。
 Android 清单声明通知和数据同步前台服务权限。本版不保证后台传输，请在传输期间保持应用在前台。
 选择默认导出目录会保存目录授权；在应用内清除默认目录仅停止使用该默认位置，
@@ -148,7 +149,8 @@ the [GitHub Privacy Statement](https://docs.github.com/en/site-policy/privacy-po
 ### 4. Storage and retention
 
 - **Verified receipts:** the GUI keeps received files and their names, sizes and digests in the device's private app inbox until you delete them or clear the corresponding app data. Exporting, or an export failure, does not automatically remove the inbox copy. CLI downloads are saved to your chosen destination and managed by you.
-- **Temporary data:** the CLI stages standard input before sending. Android copies selected documents into the app cache; copies can remain until the system or user clears the cache. Receivers write temporary files. Crashes can leave unfinished files behind.
+- **Folders and archives** include readable hidden files under the selected folders. The receiver saves the archive and extracts its contents only on request. Export keeps the original archive.
+- **Temporary data** includes staged CLI standard input, temporary downloads and export files. Android keeps selection names and placeholders in private cache. It stages a single file before sending and reads batch members on demand, temporarily caching a member if its length is unavailable. When extracting on Android, the app restores the folder in private cache before copying it to the authorized destination. An interrupted process may leave temporary data behind.
 - **Settings and authorizations:** configuration, trust records and destinations remain until changed or cleared. Android keeps persistent folder permissions in the system. Residual files, backups or synchronized copies after uninstall/reset depend on the platform; secure erasure is not promised.
 - **Logs and current tasks:** GUI diagnostic logs use an in-memory buffer of up to 500 recent entries, which is no longer retained by that buffer after process exit. Current task state is mainly held in memory. CLI output, terminal history, saved logs and OS-generated diagnostics are managed by you and the relevant systems.
 - **Contact records:** we retain correspondence you submit only as long as needed to answer questions, handle requests and meet applicable legal requirements. You can inquire or request deletion using the contact below. Third-party signaling records are outside our control.

@@ -4,6 +4,7 @@
  * （Segoe Fluent Icons / Segoe MDL2 Assets 的码点在 Win10/Win11 间并不完全一致）。
  */
 export const icons = {
+  archive: '<path d="M4 8h16v11a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1Z"/><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M10 12h4"/>',
   theme: '<circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/>',
   transfer:
     '<path d="M4 8h14"/><path d="M15 5l3 3-3 3"/><path d="M20 16H6"/><path d="M9 13l-3 3 3 3"/>',

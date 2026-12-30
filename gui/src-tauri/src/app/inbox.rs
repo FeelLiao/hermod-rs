@@ -1,5 +1,5 @@
 //! 收件箱：inbox/ 目录 + inbox.json 索引。
-//! 已验证条目可删除（同时删除文件）；导出只复制不删除。
+//! 已验证条目可删除（同时删除文件）。复制或解包导出均保留原件。
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -16,6 +16,8 @@ const INDEX_NAME: &str = "inbox.json";
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct InboxEntry {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archive: bool,
     pub id: String,
     pub file_name: String,
     /// 相对 inbox 目录的文件名（safe_destination_path 已去重）。
@@ -95,6 +97,7 @@ impl Inbox {
     /// 已验证的接收结果登记进索引（文件已由 orchestrate::receive 落入 inbox/）。
     pub fn register(&self, receipt: &Receipt) -> Result<InboxEntry, String> {
         let entry = InboxEntry {
+            archive: receipt.kind == hermod_core::transfer::Kind::Archive,
             id: random_id(),
             file_name: receipt
                 .path
@@ -150,8 +153,8 @@ impl Inbox {
         Ok(true)
     }
 
-    /// 导出：复制到目标目录（覆盖同名文件）；只复制不删除。
-    pub fn export(&self, id: &str, dest_dir: &Path) -> Result<PathBuf, String> {
+    /// 普通文件和原包按原样复制，传输包仅在用户选择导出时解开。
+    pub fn export(&self, id: &str, dest_dir: &Path, raw: bool) -> Result<PathBuf, String> {
         let entries = self.list();
         let entry = entries
             .iter()
@@ -160,6 +163,10 @@ impl Inbox {
         let source = self.path_of(entry);
         if !source.exists() {
             return Err(format!("file missing: {}", source.display()));
+        }
+        if entry.archive && !raw {
+            return hermod_core::archive::export(&source, dest_dir)
+                .map_err(|e| format!("unpack archive: {e}"));
         }
         std::fs::create_dir_all(dest_dir).map_err(|e| format!("create dest: {e}"))?;
         let file_name = source
@@ -207,6 +214,68 @@ mod tests {
     }
 
     #[test]
+    fn old_index_and_ordinary_tar_zst_are_always_copied() {
+        let dir = tempfile::tempdir().unwrap();
+        let inbox = Inbox::open(dir.path()).unwrap();
+        let path = dir.path().join("data.tar.zst");
+        std::fs::write(&path, b"plain").unwrap();
+        let entry = inbox
+            .register(&Receipt {
+                path,
+                sha256: "abc".into(),
+                size: 5,
+                kind: hermod_core::transfer::Kind::File,
+            })
+            .unwrap();
+        let index = std::fs::read_to_string(dir.path().join(INDEX_NAME)).unwrap();
+        assert!(!index.contains("\"archive\""));
+        let inbox = Inbox::open(dir.path()).unwrap();
+        assert!(!inbox.list()[0].archive);
+        let path = inbox
+            .export(&entry.id, &dir.path().join("out"), false)
+            .unwrap();
+        assert_eq!(std::fs::read(path).unwrap(), b"plain");
+    }
+
+    #[tokio::test]
+    async fn archive_survives_restart_and_allows_separate_raw_and_unpacked_exports() {
+        use hermod_core::{archive, orchestrate::PayloadSource, transfer::Kind};
+        use tokio::io::AsyncReadExt;
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("photos");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("a"), b"123").unwrap();
+        let (offer, PayloadSource::Stream(mut stream)) = archive::prepare(vec![folder], 1).unwrap()
+        else {
+            panic!("expected an archive source")
+        };
+        let mut bytes = Vec::new();
+        stream.read_to_end(&mut bytes).await.unwrap();
+        let inbox_dir = dir.path().join("inbox");
+        let inbox = Inbox::open(&inbox_dir).unwrap();
+        let path = inbox_dir.join(&offer.name);
+        std::fs::write(&path, &bytes).unwrap();
+        let entry = inbox
+            .register(&Receipt {
+                path: path.clone(),
+                sha256: hermod_core::transfer::hash_bytes(&bytes),
+                size: bytes.len() as u64,
+                kind: Kind::Archive,
+            })
+            .unwrap();
+        let inbox = Inbox::open(&inbox_dir).unwrap();
+        assert!(inbox.list()[0].archive);
+        assert_eq!(inbox_dir.read_dir().unwrap().count(), 2);
+        let dest = dir.path().join("out");
+        let raw = inbox.export(&entry.id, &dest, true).unwrap();
+        assert_eq!(std::fs::read(raw).unwrap(), bytes);
+        assert!(!dest.join("photos").exists());
+        let root = inbox.export(&entry.id, &dest, false).unwrap();
+        assert_eq!(std::fs::read(root.join("a")).unwrap(), b"123");
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    }
+
+    #[test]
     fn register_list_remove_roundtrip() {
         let dir = temp_dir("roundtrip");
         let inbox = Inbox::open(&dir).unwrap();
@@ -240,10 +309,10 @@ mod tests {
         let entry = inbox.register(&receipt).unwrap();
         let dest = dir.join("out");
         std::fs::create_dir_all(&dest).unwrap();
-        let copied = inbox.export(&entry.id, &dest).unwrap();
+        let copied = inbox.export(&entry.id, &dest, false).unwrap();
         assert!(copied.exists());
         assert!(dir.join("a.txt").exists());
-        let copied2 = inbox.export(&entry.id, &dest).unwrap();
+        let copied2 = inbox.export(&entry.id, &dest, false).unwrap();
         assert_ne!(copied, copied2);
         assert!(copied2.exists());
         let _ = std::fs::remove_dir_all(&dir);

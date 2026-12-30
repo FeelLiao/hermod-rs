@@ -112,6 +112,7 @@ body:has(.md-shell) {
 .md-content .h-icon-btn.is-danger { color: var(--h-danger); }
 .md-content .md-action {
   min-height: 48px; max-width: 100%; height: auto; padding: 12px 20px;
+  gap: 6px;
   white-space: normal; font-size: 14px; line-height: 20px; font-weight: 600;
 }
 .md-action .h-icon { width: 20px; height: 20px; }

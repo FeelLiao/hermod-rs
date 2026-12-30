@@ -53,9 +53,7 @@ const progressValue = computed<number | null>(() => {
 });
 
 const showProgress = computed(() => busy.value || transferStore.phase === "completed");
-const showBytes = computed(
-  () => transferStore.phase === "transferring" && transferStore.total != null,
-);
+const showBytes = computed(() => transferStore.phase === "transferring");
 
 const copiedCode = ref(false);
 let copyResetTimer: ReturnType<typeof setTimeout> | null = null;
@@ -134,15 +132,22 @@ onBeforeUnmount(() => {
 
     <p v-if="showBytes" class="flex flex-wrap items-baseline gap-2 f-body-1 tnum m-0 text-neutral-foreground-2">
       <strong v-if="desktop && progressValue !== null" class="f-subtitle-1 mr-auto text-neutral-foreground-1">{{ progressValue }}%</strong>
-      {{ formatBytes(transferStore.bytes) }} / {{ formatBytes(transferStore.total ?? 0) }}
-      <template v-if="transferStore.speed"> · {{ formatBytes(transferStore.speed) }}/s</template>
+      <span>{{ formatBytes(transferStore.bytes) }}<template v-if="transferStore.total != null"> / {{ formatBytes(transferStore.total) }}</template></span>
+      <span v-if="transferStore.speed != null">· {{ formatBytes(transferStore.speed) }}/s</span>
+    </p>
+    <p v-if="showBytes && transferStore.total == null" class="text-caption-1 text-neutral-foreground-2">
+      {{ t(transferStore.direction === 'send' ? 'transfer.streamingSend' : 'transfer.streamingReceive') }}
     </p>
 
     <div v-if="transferStore.receipt" class="h-notice h-notice--success" role="status">
       <AppIcon name="success" :size="16" class="h-notice-icon" />
       <span class="min-w-0 [overflow-wrap:anywhere]">{{ transferStore.receipt.fileName }} · {{ formatBytes(transferStore.receipt.size) }}</span>
     </div>
-    <slot v-if="transferStore.receipt?.inboxId" name="received" :id="transferStore.receipt.inboxId" />
+    <p v-if="transferStore.direction === 'receive' && transferStore.receipt?.archive" class="text-body-1 text-neutral-foreground-2">
+      {{ t('inbox.archiveHint') }}
+    </p>
+    <slot v-if="transferStore.receipt?.inboxId" name="received" :id="transferStore.receipt.inboxId"
+      :archive="transferStore.receipt.archive" :fileName="transferStore.receipt.fileName" />
 
     <div v-if="transferStore.phase === 'failed' && transferStore.error" class="h-notice h-notice--danger" role="alert">
       <AppIcon name="error" :size="16" class="h-notice-icon" />

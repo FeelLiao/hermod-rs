@@ -62,6 +62,7 @@ fn help_and_version_are_successful_stdout() {
         &["--version"],
         &["tx", "--help"],
         &["rx", "--help"],
+        &["export", "--help"],
         &["serve", "--help"],
         &["trust", "--help"],
     ] {
@@ -77,6 +78,10 @@ fn help_and_version_are_successful_stdout() {
     let help = String::from_utf8(sandbox.run(&["rx", "--help"]).stdout).unwrap();
     assert!(help.contains("--output"));
     assert!(help.contains("[default: .]"));
+    let help = String::from_utf8(sandbox.run(&["tx", "--help"]).stdout).unwrap();
+    for flag in ["--files", "--text", "--zstd-level", "tar.zst"] {
+        assert!(help.contains(flag), "{help}");
+    }
 }
 #[test]
 fn invalid_arguments_fail_before_config_or_network() {
@@ -90,6 +95,20 @@ fn invalid_arguments_fail_before_config_or_network() {
         vec!["--ipv4", "trust", "localhost", "--ipv6"],
         vec!["--ipv6", "serve", "--ipv4"],
         vec!["tx"],
+        vec!["tx", "--files"],
+        vec!["tx", "--text", "a", "b"],
+        vec!["tx", "--text", "--files", "a"],
+        vec!["tx", "--text", "a", "--zstd-level", "1"],
+        vec!["tx", "-", "other"],
+        vec!["tx", "--files", "-"],
+        vec!["tx", "a", "b", "--zstd-level", "0"],
+        vec!["tx", "a", "b", "--zstd-level", "-6"],
+        vec!["tx", "a", "b", "--zstd-level", "10"],
+        vec!["export"],
+        vec!["export", "bundle.tar.zst", "extra"],
+        vec!["export", "bundle.tar.zst", "--streams", "auto"],
+        vec!["-4", "export", "bundle.tar.zst"],
+        vec!["export", "bundle.tar.zst", "--zstd-level", "1"],
         vec!["rx"],
         vec!["rx", "1-a-b-c", "--from", "Laptop"],
         vec!["rx", "--from", "Laptop", "--pair"],
@@ -130,6 +149,107 @@ fn invalid_arguments_fail_before_config_or_network() {
         );
         usage(output);
     }
+}
+
+#[test]
+fn missing_paths_never_send_text_in_file_mode() {
+    let sandbox = Sandbox::new();
+    sandbox.config(&format!("trust_version: 1\nserver_url: 'wss://127.0.0.1:1'\ntrusted_servers:\n  'wss://127.0.0.1:1': '{}'\n", "0".repeat(64)));
+    let existing = sandbox.0.join("first file.bin");
+    std::fs::write(&existing, b"first").unwrap();
+    let missing = sandbox.0.join("missing.bin");
+    for inputs in [
+        vec!["--files", missing.to_str().unwrap()],
+        vec![existing.to_str().unwrap(), missing.to_str().unwrap()],
+    ] {
+        let output = sandbox.run(&[&["tx", "--quiet"][..], &inputs].concat());
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        let message = String::from_utf8(output.stderr).unwrap();
+        assert!(message.contains("error:"), "{message}");
+        assert!(!message.contains("Transfer code:"), "{message}");
+        assert!(!sandbox.0.join("hermod/device-state").exists());
+    }
+    usage(sandbox.run(&["tx", existing.to_str().unwrap(), "--zstd-level", "1"]));
+}
+
+#[tokio::test]
+async fn export_extracts_a_real_stream_offline_and_keeps_the_original() {
+    use hermod_core::{archive, orchestrate::PayloadSource};
+    let sandbox = Sandbox::new();
+    sandbox.config("not: [valid yaml");
+    let first = sandbox.0.join("a file.txt");
+    let second = sandbox.0.join("另一份.txt");
+    std::fs::write(&first, b"first").unwrap();
+    std::fs::write(&second, b"second").unwrap();
+    let (_, source) = archive::prepare(vec![first, second], -4).unwrap();
+    let PayloadSource::Stream(mut source) = source else {
+        panic!("expected sequential archive")
+    };
+    let archive = sandbox.0.join("received archive.tar.zst");
+    let mut file = tokio::fs::File::create(&archive).await.unwrap();
+    let size = tokio::io::copy(&mut source, &mut file).await.unwrap();
+    file.sync_all().await.unwrap();
+    drop(file);
+    assert!(size > 0);
+    for quiet in [false, true] {
+        let destination = sandbox
+            .0
+            .join(if quiet { "quiet output" } else { "output" });
+        let mut command = sandbox.command();
+        command
+            .arg("export")
+            .arg(&archive)
+            .arg("-d")
+            .arg(&destination);
+        if quiet {
+            command.arg("--quiet");
+        }
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(output.stdout.is_empty());
+        assert_eq!(output.stderr.is_empty(), quiet);
+        let folder = destination
+            .read_dir()
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert_eq!(std::fs::read(folder.join("a file.txt")).unwrap(), b"first");
+        assert_eq!(std::fs::read(folder.join("另一份.txt")).unwrap(), b"second");
+        assert_eq!(archive.metadata().unwrap().len(), size);
+    }
+}
+
+#[test]
+fn export_is_offline_and_rejects_invalid_data_even_when_quiet() {
+    let sandbox = Sandbox::new();
+    sandbox.config("not: [valid yaml");
+    let archive = sandbox.0.join("bad.tar.zst");
+    std::fs::write(&archive, b"broken").unwrap();
+    let destination = sandbox.0.join("destination");
+    let output = sandbox
+        .command()
+        .args(["export", "--quiet"])
+        .arg(&archive)
+        .arg("-d")
+        .arg(&destination)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    let message = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        message.contains("error:") && !message.contains("yaml"),
+        "{message}"
+    );
+    assert_eq!(std::fs::read(archive).unwrap(), b"broken");
+    assert!(!destination.exists() || destination.read_dir().unwrap().next().is_none());
 }
 #[test]
 fn removed_options_are_not_accepted() {

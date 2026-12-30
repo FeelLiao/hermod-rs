@@ -518,7 +518,7 @@ mod tests {
         let offer = crate::transfer::TransferOffer {
             kind: crate::transfer::Kind::File,
             name: "empty.bin".into(),
-            size: 0,
+            size: Some(0),
         };
         let extended = attach_offer(endpoint, Some(&offer)).unwrap();
         assert_eq!(read_offer(&extended).unwrap(), Some(offer));

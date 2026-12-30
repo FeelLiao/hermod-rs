@@ -23,6 +23,7 @@ import { devicesStore } from "@/stores/devices";
 import { isTransferBusy, resetTransfer, showTransferStatus, transferStore } from "@/stores/transfer";
 import { checkLocalNetwork } from "@/features/transfer/localNetwork";
 import { isTransferCode } from "./transferCode";
+import ExportActions from "./ExportActions.vue";
 import TransferStatusCard from "@/features/transfer/TransferStatusCard.vue";
 import PairOption from "@/features/transfer/PairOption.vue";
 
@@ -32,7 +33,7 @@ const submitting = ref(false);
 
 const receiveCode = ref("");
 const invalidCode = ref(false);
-const exporting = ref<string | null>(null);
+const exporting = ref<{ id: string; raw: boolean } | null>(null);
 const newestFirst = computed(() => [...inboxStore.items].reverse());
 const source = ref("");
 const sources = computed(() => [
@@ -89,11 +90,11 @@ async function copySha(sha256: string): Promise<void> {
   }
 }
 
-async function exportItem(id: string): Promise<void> {
+async function exportItem(id: string, raw: boolean): Promise<void> {
   if (exporting.value) return;
-  exporting.value = id;
+  exporting.value = { id, raw };
   try {
-    const path = await commands.exportInboxItem(id);
+    const path = await commands.exportInboxItem(id, raw);
     if (path) toast.success(t("inbox.exported", { path }));
   } catch (error) {
     toast.error(t("inbox.exportFailed", { error: String(error) }));
@@ -135,11 +136,10 @@ async function confirmDelete(): Promise<void> {
 
     <Transition name="rise">
       <TransferStatusCard v-if="showStatus">
-        <template #received="{ id }">
-          <AppButton variant="primary" class="self-end" :disabled="exporting !== null" @click="exportItem(id)">
-            <AppIcon name="download" :size="16" />
-            {{ t(exporting === id ? "inbox.exporting" : "inbox.export") }}
-          </AppButton>
+        <template #received="{ id, archive, fileName }">
+          <div class="flex flex-wrap items-center justify-end gap-2">
+            <ExportActions :id="id" :archive="archive" :file-name="fileName" :exporting="exporting" primary @save="exportItem" />
+          </div>
         </template>
       </TransferStatusCard>
     </Transition>
@@ -212,14 +212,14 @@ async function confirmDelete(): Promise<void> {
           <span
             class="flex h-8 w-8 shrink-0 items-center justify-center rounded-fluent-md bg-neutral-background-3 text-neutral-foreground-2"
           >
-            <AppIcon name="file" :size="20" />
+            <AppIcon :name="item.archive ? 'archive' : 'file'" :size="20" />
           </span>
           <div class="flex min-w-0 flex-[1_1_160px] flex-col gap-0.5">
             <span class="f-body-1-strong truncate" :title="item.fileName">
               {{ item.fileName }}
             </span>
             <span class="f-caption-1 tnum text-neutral-foreground-2">
-              {{ formatBytes(item.size) }} · {{ formatDate(item.receivedAt) }}
+              <template v-if="item.archive">{{ t('inbox.archive') }} · </template>{{ formatBytes(item.size) }} · {{ formatDate(item.receivedAt) }}
             </span>
             <button
               type="button"
@@ -231,21 +231,13 @@ async function confirmDelete(): Promise<void> {
               {{ t("inbox.sha") }}: {{ item.sha256.slice(0, 20) }}…
             </button>
           </div>
-          <div class="ml-auto flex shrink-0 items-center gap-2">
-            <AppButton
-              variant="secondary"
-              :disabled="exporting !== null"
-              :aria-label="`${t('inbox.export')} · ${item.fileName}`"
-              @click="exportItem(item.id)"
-            >
-              <AppIcon name="download" :size="16" />
-              {{ t(exporting === item.id ? "inbox.exporting" : "inbox.export") }}
-            </AppButton>
+          <div class="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2">
+            <ExportActions :id="item.id" :archive="item.archive === true" :file-name="item.fileName" :exporting="exporting" @save="exportItem" />
             <button
               type="button"
               class="h-icon-btn is-danger"
               :aria-label="`${t('inbox.delete')} · ${item.fileName}`"
-              :disabled="exporting === item.id"
+              :disabled="exporting?.id === item.id"
               :title="t('inbox.delete')"
               @click="requestDelete(item)"
             >

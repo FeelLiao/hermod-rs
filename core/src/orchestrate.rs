@@ -9,6 +9,8 @@
 //!   32 字节会话前导 + `slice_index: u32`），发送端按索引 seek 源文件发送
 //!   切片；全部切片完成后控制流回裁决帧。接收端按偏移写盘 + 顺序读回切片
 //!   计算 SHA-256，不持有乱序重组内存，磁盘读回走页缓存。
+//! - **传输包**（多文件或目录）：不预告大小，按块使用一条双向流，发送端
+//!   最后写入 SHA-256、实际压缩字节数和 FIN，接收端验证后落盘并回执。
 //!
 //! 多流的意义（WiFi 抗丢包）：单流上一次丢包恢复会阻塞整条流的应用层交付，
 //! 多流把阻塞面限制在单个切片内，其余流继续灌满链路。
@@ -36,6 +38,8 @@ use sha2::{Digest, Sha256};
 
 /// 数据面模式：单流（v2 形状）。
 const MODE_SINGLE: u8 = 0x01;
+const MODE_ARCHIVE: u8 = 0x03;
+mod archive_stream;
 /// 数据面模式：多流切片。
 const MODE_MULTI: u8 = 0x02;
 /// 裁决状态：核算通过。
@@ -122,8 +126,8 @@ pub struct ServeOptions {
     pub kind: crate::transfer::Kind,
     /// 原始文件名（对端落盘时使用）。
     pub name: String,
-    /// 将写入载荷的精确字节数（与 offer 一致）。
-    pub size: u64,
+    /// 与 offer 一致，仅流式传输包省略精确字节数。
+    pub size: Option<u64>,
     /// 载荷来源（文件路径 / 顺序流）。
     pub source: PayloadSource,
     /// 进度回调：参数是**累计已发字节数**。
@@ -133,6 +137,8 @@ pub struct ServeOptions {
 /// 服务一条连接的结果：rx 裁决是否与本地一致。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServeOutcome {
+    /// Actual transmitted payload bytes, excluding framing.
+    pub size: u64,
     /// rx 提交的 SHA-256/大小是否与 tx 本地一致。
     pub verified: bool,
     /// tx 边发边算出的 SHA-256（十六进制小写）。
@@ -352,9 +358,13 @@ pub async fn serve_file<C>(
 where
     C: crate::transport::TransportConnection,
 {
-    if let Err(error) = crate::transfer::validate_filename(&opts.name) {
-        return Err(OrchestrateError::Protocol(error.to_string()));
+    TransferOffer {
+        kind: opts.kind,
+        name: opts.name.clone(),
+        size: opts.size,
     }
+    .validate()
+    .map_err(OrchestrateError::Protocol)?;
     let tuning = conn.transfer_tuning();
     tuning.validate().map_err(OrchestrateError::Protocol)?;
     let summary = Summary::new("tx", conn);
@@ -364,10 +374,11 @@ where
         .map_err(|e| OrchestrateError::Transport(e.to_string()))?;
     let mut first = [0u8; 1];
     stream.read_exact(&mut first).await.map_err(classify_io)?;
-    match first[0] {
-        MODE_SINGLE => serve_single(summary, stream, opts, tuning).await,
-        MODE_MULTI => serve_multi(conn, summary, stream, opts).await,
-        other => Err(OrchestrateError::Protocol(format!(
+    match (first[0], opts.size) {
+        (MODE_SINGLE, Some(size)) => serve_single(summary, stream, opts, tuning, size).await,
+        (MODE_MULTI, Some(size)) => serve_multi(conn, summary, stream, opts, size).await,
+        (MODE_ARCHIVE, None) => archive_stream::send(summary, stream, opts).await,
+        (other, _) => Err(OrchestrateError::Protocol(format!(
             "unexpected data-plane mode {other:#04x}"
         ))),
     }
@@ -380,6 +391,7 @@ async fn serve_single<S>(
     mut stream: S,
     mut opts: ServeOptions,
     tuning: ConnectionTuning,
+    size: u64,
 ) -> Result<ServeOutcome, OrchestrateError>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send,
@@ -398,7 +410,7 @@ where
     };
     let mut hasher = Sha256::new();
     let mut written: u64 = 0;
-    let mut remaining = opts.size;
+    let mut remaining = size;
     while remaining > 0 {
         let want = (tuning.chunk.max(1) as u64).min(remaining) as usize;
         let mut buf = vec![0u8; want];
@@ -423,9 +435,10 @@ where
     let local_sha = hex(&local_sha_bytes);
 
     // 3) 读裁决：status(1) + sha256(32) + size(8)
-    let verified = read_verdict(&mut stream, &local_sha_bytes, opts.size).await?;
+    let verified = read_verdict(&mut stream, &local_sha_bytes, size).await?;
     summary.finish("single", 1, written);
     Ok(ServeOutcome {
+        size,
         verified,
         sha256: local_sha,
     })
@@ -461,6 +474,7 @@ async fn serve_multi<C>(
     summary: Summary,
     mut control: C::Stream,
     mut opts: ServeOptions,
+    size: u64,
 ) -> Result<ServeOutcome, OrchestrateError>
 where
     C: crate::transport::TransportConnection,
@@ -471,7 +485,7 @@ where
     control.read_exact(&mut plan).await.map_err(classify_io)?;
     let slice_size = u64::from_le_bytes(plan[0..8].try_into().unwrap());
     let slice_count = u64::from(u32::from_le_bytes(plan[8..12].try_into().unwrap()));
-    validate_plan(opts.size, slice_size, slice_count)?;
+    validate_plan(size, slice_size, slice_count)?;
     // 2) 源必须可 seek（对端能力标志保证了这一点；防御性再查一次）
     let path = match std::mem::replace(
         &mut opts.source,
@@ -484,7 +498,7 @@ where
     };
 
     // 3) 本地哈希：独立任务顺序读源文件（与发送并行；页缓存让二次读很便宜）
-    let hash_task = hash_file(path.clone(), opts.size, tuning);
+    let hash_task = hash_file(path.clone(), size, tuning);
 
     // 4) 逐个接受切片流，按对端的索引 seek 发送对应切片
     let sent = Arc::new(AtomicU64::new(0));
@@ -517,7 +531,7 @@ where
                 }
                 accepted += 1;
                 let offset = index * slice_size;
-                let len = (opts.size - offset).min(slice_size);
+                let len = (size - offset).min(slice_size);
                 let (path2, sent2) = (path.clone(), sent.clone());
                 tasks.push(
                     async move { serve_slice(path2, stream, offset, len, sent2, tuning).await },
@@ -540,9 +554,10 @@ where
     // 5) 本地核算与发送并行；任一失败会释放另一侧 future。
     let (_, local_sha_bytes) = tokio::try_join!(sending, hash_task)?;
     let local_sha = hex(&local_sha_bytes);
-    let verified = read_verdict(&mut control, &local_sha_bytes, opts.size).await?;
-    summary.finish("multi", slice_count as usize, opts.size);
+    let verified = read_verdict(&mut control, &local_sha_bytes, size).await?;
+    summary.finish("multi", slice_count as usize, size);
     Ok(ServeOutcome {
+        size,
         verified,
         sha256: local_sha,
     })
@@ -657,7 +672,7 @@ impl SliceDone {
 /// 读半边进预读流水线；写半边留给裁决帧。
 async fn fetch_single<S>(
     stream: S,
-    offer: &TransferOffer,
+    size: u64,
     temp: &std::path::Path,
     mut progress: Option<&mut (dyn FnMut(u64) + Send)>,
     tuning: ConnectionTuning,
@@ -673,12 +688,12 @@ where
         .map_err(classify_io)?;
     let mut dest = open_temp_rw(temp).await?;
     let (read_half, mut write_half) = tokio::io::split(control);
-    let mut body = prefetch(read_half.take(offer.size), tuning);
+    let mut body = prefetch(read_half.take(size), tuning);
 
-    // 2) 精确读 offer.size 字节，边读边写、边算 SHA-256
+    // 2) 精确读 size 字节，边读边写、边算 SHA-256
     let mut hasher = Sha256::new();
     let mut received: u64 = 0;
-    let mut remaining = offer.size;
+    let mut remaining = size;
     while remaining > 0 {
         let want = (tuning.chunk.max(1) as u64).min(remaining) as usize;
         let mut buf = vec![0u8; want];
@@ -709,7 +724,7 @@ where
     verdict[33..41].copy_from_slice(&received.to_le_bytes());
     write_half.write_all(&verdict).await.map_err(classify_io)?;
     write_half.shutdown().await.map_err(classify_io)?;
-    Ok((hex(&local_sha_bytes), received == offer.size))
+    Ok((hex(&local_sha_bytes), received == size))
 }
 
 /// rx：多流切片模式。控制流发计划，按切片开流收字节、按偏移写盘，
@@ -717,7 +732,7 @@ where
 async fn fetch_multi<C>(
     conn: &mut C,
     mut control: C::Stream,
-    offer: &TransferOffer,
+    size: u64,
     temp: &std::path::Path,
     mut progress: Option<&mut (dyn FnMut(u64) + Send)>,
     tuning: ConnectionTuning,
@@ -726,7 +741,7 @@ where
     C: crate::transport::TransportConnection,
 {
     let streams = tuning.streams.unwrap_or(MAX_STREAMS);
-    let (slice_size, slice_count) = slice_plan(offer.size, tuning.slice_size);
+    let (slice_size, slice_count) = slice_plan(size, tuning.slice_size);
     // 1) 控制流：模式 + 计划
     control
         .write_all(&[MODE_MULTI])
@@ -738,7 +753,7 @@ where
     control.write_all(&plan).await.map_err(classify_io)?;
 
     // 2) 数据流任务：按切片逐条开流（索引即任务划分，流间互不等待）
-    let size = offer.size;
+
     let received = Arc::new(AtomicU64::new(0));
     let done = Arc::new(SliceDone::new(slice_count));
     let mut tasks = FuturesUnordered::new();
@@ -812,7 +827,7 @@ where
     control.shutdown().await.map_err(classify_io)?;
     Ok((
         hex(&local_sha_bytes),
-        received.load(Ordering::Relaxed) == offer.size,
+        received.load(Ordering::Relaxed) == size,
     ))
 }
 
@@ -923,7 +938,7 @@ where
         ServeOptions {
             kind: crate::transfer::Kind::File,
             name,
-            size,
+            size: Some(size),
             source: PayloadSource::File(path.to_path_buf()),
             progress,
         },
@@ -952,7 +967,7 @@ where
         ServeOptions {
             kind: crate::transfer::Kind::Text,
             name: "message.txt".to_string(),
-            size: bytes.len() as u64,
+            size: Some(bytes.len() as u64),
             source: PayloadSource::Stream(Box::new(std::io::Cursor::new(bytes))),
             progress,
         },
@@ -981,9 +996,7 @@ where
     let mut tuning = conn.transfer_tuning();
     tuning.validate().map_err(OrchestrateError::Protocol)?;
     let offer = options.offer.ok_or_else(|| {
-        OrchestrateError::Protocol(
-            "payload size unknown (the sender never announced a transfer offer)".into(),
-        )
+        OrchestrateError::Protocol("the sender never announced a transfer offer".into())
     })?;
     offer.validate().map_err(OrchestrateError::Protocol)?;
     std::fs::create_dir_all(dest_dir).map_err(classify_io)?;
@@ -1004,13 +1017,17 @@ where
     let guard = TempGuard(temp.clone());
 
     let summary = Summary::new("rx", conn);
+    let Some(size) = offer.size else {
+        return archive_stream::receive(conn, summary, offer, guard, dest_dir, options.progress)
+            .await;
+    };
     let rtt = conn.rtt().await;
     let streams = resolve_streams(
         tuning,
         options.profile,
         conn.peer_addr(),
         rtt,
-        offer.size,
+        size,
         options.peer_multi_stream,
     );
     tuning.streams = Some(streams);
@@ -1020,9 +1037,9 @@ where
         .await
         .map_err(|e| OrchestrateError::Transport(e.to_string()))?;
     let (sha256, verified) = if use_multi {
-        fetch_multi(conn, stream, offer, &temp, options.progress, tuning).await?
+        fetch_multi(conn, stream, size, &temp, options.progress, tuning).await?
     } else {
-        fetch_single(stream, offer, &temp, options.progress, tuning).await?
+        fetch_single(stream, size, &temp, options.progress, tuning).await?
     };
     // 落盘完整后 sync（Windows 的 FlushFileBuffers 需要写访问 → 读+写句柄）
     let file = open_temp_rw(&temp).await?;
@@ -1035,7 +1052,7 @@ where
             temp.display()
         );
         crate::log_error!(
-            expected = offer.size,
+            expected = size,
             name = %offer.name,
             "Received payload failed verification"
         );
@@ -1051,16 +1068,12 @@ where
         "verified, renaming"
     );
     std::fs::rename(&temp, &final_path).map_err(classify_io)?;
-    std::mem::forget(guard);
-    summary.finish(
-        if use_multi { "multi" } else { "single" },
-        streams,
-        offer.size,
-    );
+    drop(guard);
+    summary.finish(if use_multi { "multi" } else { "single" }, streams, size);
     Ok(Receipt {
         path: final_path,
         sha256,
-        size: offer.size,
+        size,
         kind: offer.kind,
     })
 }

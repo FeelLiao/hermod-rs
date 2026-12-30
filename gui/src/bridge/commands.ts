@@ -28,13 +28,15 @@ export const commands = {
     invoke("rename_device", { id, name }),
   removeDevice: (id: string): Promise<boolean> => invoke("remove_device", { id }),
 
-  pickSendFile: (): Promise<string | null> => invoke("pick_send_file"),
+  pickSendFiles: (): Promise<string[]> => invoke("pick_send_files"),
+  pickSendFolder: (): Promise<string | null> => invoke("pick_send_folder"),
+  cleanupSelection: (paths: string[]): Promise<void> => invoke("cleanup_selection", { paths }),
   androidLocalNetwork: (): Promise<boolean> => invoke("android_local_network"),
   validateSendFile: (path: string): Promise<SendFileInfo> =>
     invoke("validate_send_file", { path }),
 
-  startSend: (path: string, pair: boolean): Promise<void> =>
-    invoke("start_send", { path, pair }),
+  startSend: (paths: string[], pair: boolean, zstdLevel: number): Promise<void> =>
+    invoke("start_send", { paths, pair, zstdLevel }),
   startReceiveCode: (code: string, pair: boolean): Promise<void> =>
     invoke("start_receive_code", { code, pair }),
   startReceiveDevice: (id: string): Promise<void> =>
@@ -44,8 +46,8 @@ export const commands = {
 
   listInbox: (): Promise<InboxEntry[]> => invoke("list_inbox"),
   pickExportDirectory: (): Promise<string | null> => invoke("pick_export_directory"),
-  exportInboxItem: (id: string): Promise<string | null> =>
-    invoke("export_inbox_item", { id }),
+  exportInboxItem: (id: string, raw: boolean): Promise<string | null> =>
+    invoke("export_inbox_item", { id, raw }),
   deleteInboxItem: (id: string): Promise<boolean> =>
     invoke("delete_inbox_item", { id }),
 

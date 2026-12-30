@@ -100,7 +100,7 @@ async fn full_chain_through_real_server() {
     let offer = TransferOffer {
         kind: Kind::File,
         name: "payload.bin".into(),
-        size: data.len() as u64,
+        size: Some(data.len() as u64),
     };
 
     // 双方会话选项：回环 UDP，发送端带 offer + 文件路径源（多流能力）

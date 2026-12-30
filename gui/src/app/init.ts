@@ -7,7 +7,8 @@ import { devicesStore } from "@/stores/devices";
 import { inboxStore } from "@/stores/inbox";
 import { logsStore } from "@/stores/logs";
 import { applySettingsToStores, settingsStore } from "@/stores/settings";
-import { applyTransferState, isTransferBusy, isTransferFinished, resetTransfer, transferStore } from "@/stores/transfer";
+import { applyTransferState, isTransferFinished } from "@/stores/transfer";
+import { addItems } from "@/features/transfer/selection";
 import { applySystemColors } from "@/platform/colors";
 import { i18n } from "@/i18n";
 import { router } from "@/router";
@@ -54,23 +55,8 @@ export async function initBridge(): Promise<void> {
     scheduled = true;
     window.setTimeout(() => { scheduled = false; void refreshLogs(); }, 100);
   });
-  void events.sendFileDropped(({ path }: { path: string }) => {
-    // 拖拽路径进入与文件选择相同的校验流程。
-    if (isTransferBusy(transferStore.phase)) {
-      toast.warning(i18n.global.t("transfer.alreadyBusy"));
-      return;
-    }
-    commands
-      .validateSendFile(path)
-      .then((info) => {
-        if (isTransferBusy(transferStore.phase)) return;
-        if (isTransferFinished(transferStore.phase)) resetTransfer();
-        transferStore.pendingFile = { path, ...info };
-        void router.push("/transfer");
-      })
-      .catch((error: string) => {
-        toast.error(i18n.global.t("transfer.error", { error: String(error) }));
-      });
+  void events.sendFileDropped(async ({ paths }) => {
+    if (await addItems(paths)) void router.push("/transfer");
   });
 
   // 3) bootstrap 快照

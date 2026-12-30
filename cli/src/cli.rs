@@ -53,7 +53,7 @@ pub enum Verbosity {
 #[command(
     name = "hermod",
     version,
-    about = "Private LAN / peer-to-peer QUIC file and text transfer"
+    about = "Transfer files, directories and text over peer-to-peer QUIC"
 )]
 pub struct Cli {
     #[command(subcommand)]
@@ -95,10 +95,12 @@ pub struct Cli {
 }
 #[derive(Subcommand, Debug)]
 pub enum Command {
-    #[command(about = "Send a file, text, or stdin")]
+    #[command(about = "Send files, directories, text, or stdin")]
     Tx(TxArgs),
-    #[command(about = "Receive using a transfer code or a paired device")]
+    #[command(about = "Receive by code or device and save archives without extracting them")]
     Rx(RxArgs),
+    #[command(about = "Extract a received tar.zst archive offline, keeping the original")]
+    Export(ExportArgs),
     #[command(about = "Fetch and pin a signaling server's SPKI fingerprint")]
     Trust(TrustArgs),
     #[command(about = "Start the signaling and NAT helper service")]
@@ -244,9 +246,31 @@ impl Cli {
                 }
                 args.resolved_port()?;
             }
-            Command::Trust(_) | Command::Device(_) => {
+            Command::Trust(_) | Command::Device(_) | Command::Export(_) => {
                 if self.network.explicit() {
                     return Err("data-plane options are only valid with tx/rx".into());
+                }
+                if matches!(self.cmd, Command::Export(_)) && (self.ipv4 || self.ipv6) {
+                    return Err("export is offline and does not accept -4 or -6".into());
+                }
+            }
+        }
+        if let Command::Tx(tx) = &self.cmd {
+            if tx.text && tx.input.len() != 1 {
+                return Err("--text expects one argument. Quote text containing spaces".into());
+            }
+            if !tx.text
+                && (tx.files || tx.zstd_level.is_some() || tx.input.len() > 1)
+                && tx.input.iter().any(|arg| arg == "-")
+            {
+                return Err("use '-' alone for stdin, or './-' for a file named '-'".into());
+            }
+            if let Some(level) = tx.zstd_level {
+                hermod_core::archive::validate_level(level).map_err(|e| e.to_string())?;
+                if let [input] = tx.input.as_slice()
+                    && !std::path::Path::new(input).is_dir()
+                {
+                    return Err("--zstd-level requires a directory or multiple paths".into());
                 }
             }
         }
@@ -297,13 +321,38 @@ fn parse_size_usize(text: &str) -> Result<usize, String> {
 }
 #[derive(Args, Debug)]
 pub struct TxArgs {
-    #[arg(help = "File path, text, or - for stdin")]
-    pub input: String,
+    #[arg(required = true, num_args = 1.., help = "One file, text, or - for stdin. Multiple paths or a directory stream as tar.zst")]
+    pub input: Vec<String>,
+    #[arg(
+        long,
+        conflicts_with = "text",
+        help = "Require paths and fail if a file is missing"
+    )]
+    pub files: bool,
+    #[arg(
+        long,
+        conflicts_with = "zstd_level",
+        help = "Send one literal string even if it names a file or directory"
+    )]
+    pub text: bool,
+    #[arg(
+        long,
+        allow_negative_numbers = true,
+        help = "Compression level for tar.zst archives (-5 to -1, 1 to 9, default 1)"
+    )]
+    pub zstd_level: Option<i32>,
     #[arg(
         long,
         help = "Explicitly pair devices; the receiver must also pass --pair"
     )]
     pub pair: bool,
+}
+#[derive(Args, Debug)]
+pub struct ExportArgs {
+    #[arg(help = "Received tar.zst archive")]
+    pub archive: std::path::PathBuf,
+    #[arg(short = 'd', long, default_value = ".", help = "Destination directory")]
+    pub output: std::path::PathBuf,
 }
 #[derive(Args, Debug)]
 pub struct RxArgs {

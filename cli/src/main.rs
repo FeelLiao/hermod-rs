@@ -1,5 +1,7 @@
 //! Hermod CLI 入口 —— `hermod-core` 的薄封装（D17）。
 
+#[cfg(test)]
+mod archive_loopback;
 mod cli;
 mod device;
 mod progress;
@@ -77,8 +79,7 @@ async fn run_cli() -> std::process::ExitCode {
         .with_level(true)
         .init();
 
-    // Ctrl+C 取消：连接建立后 tx/rx 会把中止句柄放进这个槽；
-    // 收到 Ctrl+C 时取出并 abort()，驱动会 RST 掉连接，对端立即结束。
+    // Ctrl+C 取消：tx/rx 登记连接中止句柄，export 登记本地解包的取消标志。
     let abort_slot: util::AbortSlot = std::sync::Arc::new(std::sync::Mutex::new(None));
     let slot_for_ctrl = abort_slot.clone();
     let result = tokio::select! {
@@ -122,6 +123,7 @@ async fn run(
     match args.cmd {
         cli::Command::Tx(a) => tx::run(a, args.network.options(false, family)?, abort_slot).await,
         cli::Command::Rx(a) => rx::run(a, args.network.options(true, family)?, abort_slot).await,
+        cli::Command::Export(a) => rx::export(a, abort_slot).await,
         cli::Command::Trust(a) => trust::run(a, family).await,
         cli::Command::Device(a) => device::run(a),
         // serve 不用全局 abort 槽：服务器常驻，Ctrl+C 由 main 的全局处理器结束进程。

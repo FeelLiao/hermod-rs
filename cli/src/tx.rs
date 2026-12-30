@@ -1,15 +1,15 @@
-//! `hermod tx`：生成传输码，把文件 / 文本 / stdin 经隧道发给 rx。
+//! `hermod tx`：经同一会话发送文件、流式归档、文本或 stdin。
 
 use crate::cli::TxArgs;
 use crate::{progress, util, verbosity};
 use hermod_core::TransportConnection;
-use hermod_core::config;
 use hermod_core::crypto::wordlist;
 use hermod_core::orchestrate;
-use hermod_core::orchestrate::ServeOptions;
+use hermod_core::orchestrate::{PayloadSource, ServeOptions};
 use hermod_core::session;
-use hermod_core::transfer::{self, Kind};
+use hermod_core::transfer::{self, Kind, TransferOffer};
 use hermod_core::transport::NetworkStatsHandle;
+use hermod_core::{archive, config};
 use std::io::Seek;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -18,6 +18,69 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(660);
+
+#[derive(Debug, PartialEq)]
+enum Input {
+    Paths(Vec<PathBuf>),
+    Text(String),
+    Stdin,
+}
+
+fn input(args: &TxArgs, piped: bool) -> std::io::Result<Input> {
+    if let [value] = args.input.as_slice() {
+        if args.text {
+            return Ok(Input::Text(value.clone()));
+        }
+        if !args.files && args.zstd_level.is_none() {
+            if value == "-" || (value.is_empty() && piped) {
+                return Ok(Input::Stdin);
+            }
+            // A single literal may contain characters that cannot occur in a path.
+            // Preserve errors on inaccessible paths and broken links.
+            match std::fs::symlink_metadata(value) {
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::NotFound
+                            | std::io::ErrorKind::InvalidFilename
+                            | std::io::ErrorKind::InvalidInput
+                            | std::io::ErrorKind::NotADirectory
+                    ) =>
+                {
+                    return Ok(Input::Text(value.clone()));
+                }
+                Err(e) => return Err(e),
+                Ok(_) => {}
+            }
+        }
+    }
+    Ok(Input::Paths(args.input.iter().map(PathBuf::from).collect()))
+}
+
+fn prepare_paths(
+    paths: Vec<PathBuf>,
+    level: i32,
+) -> std::io::Result<(TransferOffer, PayloadSource)> {
+    if let [path] = paths.as_slice() {
+        let metadata = std::fs::metadata(path).map_err(|e| {
+            std::io::Error::new(e.kind(), format!("cannot open {}: {e}", path.display()))
+        })?;
+        if metadata.is_file() {
+            let name = path.file_name().and_then(|s| s.to_str()).ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid file name")
+            })?;
+            return Ok((
+                TransferOffer {
+                    kind: Kind::File,
+                    name: name.into(),
+                    size: Some(metadata.len()),
+                },
+                PayloadSource::File(path.clone()),
+            ));
+        }
+    }
+    archive::prepare(paths, level)
+}
 
 /// 执行 `tx`。
 pub async fn run(
@@ -30,31 +93,21 @@ pub async fn run(
     // 0) 先确认 server 已信任，避免打印一个用不了的传输码
     hermod_core::session::expected_spki(&cfg).map_err(util::boxed)?;
 
-    // 先准备输入并确定大小；文件源用路径（可 seek，支持多流切片），
-    // 顺序源（stdin/文本）保留流形状走单流。
-    let (kind, name) = transfer::classify_input(&args.input, crate::tty::stdin_is_piped());
     let mut staged = None;
-    let source: orchestrate::PayloadSource;
-    let size;
-    let name = match kind {
-        Kind::File => {
-            let path = PathBuf::from(&args.input);
-            let metadata = tokio::fs::metadata(&path).await?;
-            if !metadata.is_file() {
-                return Err("Select a regular file".into());
-            }
-            size = metadata.len();
-            source = orchestrate::PayloadSource::File(path);
-            name
+    let (offer, source) = match input(&args, crate::tty::stdin_is_piped())? {
+        Input::Paths(paths) => {
+            let level = args.zstd_level.unwrap_or(archive::DEFAULT_LEVEL);
+            tokio::task::spawn_blocking(move || prepare_paths(paths, level)).await??
         }
-        Kind::Text => {
-            size = args.input.len() as u64;
-            source = orchestrate::PayloadSource::Stream(Box::new(std::io::Cursor::new(
-                args.input.into_bytes(),
-            )));
-            "message.txt".into()
-        }
-        Kind::Stream => {
+        Input::Text(text) => (
+            TransferOffer {
+                kind: Kind::Text,
+                name: "message.txt".into(),
+                size: Some(text.len() as u64),
+            },
+            PayloadSource::Stream(Box::new(std::io::Cursor::new(text.into_bytes()))),
+        ),
+        Input::Stdin => {
             // 临时文件守卫随阻塞任务的返回值移动；取消后返回值被丢弃也能清理。
             let (temporary, file, length) =
                 tokio::task::spawn_blocking(|| -> std::io::Result<_> {
@@ -92,16 +145,21 @@ pub async fn run(
                 })
                 .await??;
             staged = Some(temporary);
-            size = length;
-            source = orchestrate::PayloadSource::Stream(Box::new(tokio::fs::File::from_std(file)));
-            "stdin.bin".into()
+            (
+                TransferOffer {
+                    kind: Kind::Stream,
+                    name: "stdin.bin".into(),
+                    size: Some(length),
+                },
+                PayloadSource::Stream(Box::new(tokio::fs::File::from_std(file))),
+            )
         }
     };
-    let offer = transfer::TransferOffer { kind, name, size };
+    let size = offer.size;
     offer.validate()?;
     opts.offer = Some(offer.clone());
     // 可 seek 的文件源经 bundle 声明，接收端才可能选择多流切片模式。
-    opts.multi_stream_capable = matches!(&source, orchestrate::PayloadSource::File(_));
+    opts.multi_stream_capable = matches!(&source, PayloadSource::File(_));
     let mut rng = rand_core::UnwrapErr(getrandom::SysRng);
     let (_, code) = wordlist::generate_transfer_code(&mut rng, 3);
     let device_dir = config::dir();
@@ -131,12 +189,13 @@ pub async fn run(
     }
     verbosity::status("Establishing P2P connection...");
     let net = tx.conn.network_stats();
-    let pb = if net.is_some() {
-        progress::bar_net(size, verbosity::is_quiet())
-    } else {
-        progress::bar(size, verbosity::is_quiet())
+    let quiet = verbosity::is_quiet();
+    let pb = match size {
+        None => progress::spinner(quiet),
+        Some(size) if net.is_some() => progress::bar_net(size, quiet),
+        Some(size) => progress::bar(size, quiet),
     };
-    let _net = spawn_net_progress(&pb, net, size);
+    let _net = size.map(|total| spawn_net_progress(&pb, net, total));
     let (tick_tx, tick_rx) = mpsc::channel(1);
     let sent = Arc::new(AtomicU64::new(0));
     let pb2 = pb.clone();
@@ -152,7 +211,7 @@ pub async fn run(
         orchestrate::serve_file(
             &mut tx.conn,
             ServeOptions {
-                kind,
+                kind: offer.kind,
                 name: offer.name,
                 size,
                 source,
@@ -165,7 +224,7 @@ pub async fn run(
     )
     .await?;
     pb.finish_and_clear();
-    finish_and_shutdown(&mut tx, out.verified, size, &out.sha256).await?;
+    finish_and_shutdown(&mut tx, out.verified, out.size, &out.sha256).await?;
     drop(staged);
     Ok(())
 }
@@ -272,5 +331,79 @@ where
             sent.load(Ordering::Relaxed)
         )
         .into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cli::{Cli, Command};
+    use clap::Parser;
+
+    fn parse(values: &[&str]) -> TxArgs {
+        let cli = Cli::try_parse_from(["hermod", "tx"].into_iter().chain(values.iter().copied()))
+            .unwrap();
+        cli.validate().unwrap();
+        assert!(!cli.ipv4 && !cli.ipv6);
+        let Command::Tx(args) = cli.cmd else { panic!() };
+        args
+    }
+
+    #[test]
+    fn explicit_input_modes_disambiguate_literals_and_paths() {
+        let dir = env!("CARGO_MANIFEST_DIR");
+        assert_eq!(input(&parse(&["-"]), false).unwrap(), Input::Stdin);
+        assert_eq!(input(&parse(&[""]), true).unwrap(), Input::Stdin);
+        for literal in ["-", dir, ""] {
+            assert_eq!(
+                input(&parse(&["--text", literal]), true).unwrap(),
+                Input::Text(literal.into())
+            );
+        }
+        let missing = "a missing file.txt";
+        assert_eq!(
+            input(&parse(&[missing]), false).unwrap(),
+            Input::Text(missing.into())
+        );
+        assert_eq!(
+            input(&parse(&["--files", missing]), false).unwrap(),
+            Input::Paths(vec![missing.into()])
+        );
+        assert_eq!(
+            input(&parse(&[dir, missing]), false).unwrap(),
+            Input::Paths(vec![dir.into(), missing.into()])
+        );
+    }
+
+    #[test]
+    fn regular_file_keeps_known_size_and_seekable_source() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let (offer, source) = prepare_paths(vec![path.clone()], archive::DEFAULT_LEVEL).unwrap();
+        assert_eq!(offer.kind, Kind::File);
+        assert_eq!(offer.size, Some(path.metadata().unwrap().len()));
+        assert_eq!(offer.name, "Cargo.toml");
+        assert!(matches!(source, PayloadSource::File(p) if p == path));
+    }
+
+    #[test]
+    fn directories_and_multiple_files_use_unknown_size_archives() {
+        let dir = env!("CARGO_MANIFEST_DIR");
+        for level in ["-5", "-4", "-1", "1", "9"] {
+            let args = parse(&[dir, "--zstd-level", level, "--pair"]);
+            assert_eq!(args.zstd_level, Some(level.parse().unwrap()));
+            assert!(args.pair);
+            assert_eq!(input(&args, false).unwrap(), Input::Paths(vec![dir.into()]));
+        }
+        let root = PathBuf::from(dir);
+        for paths in [
+            vec![root.join("src")],
+            vec![root.join("Cargo.toml"), root.join("src/main.rs")],
+        ] {
+            let (offer, source) = prepare_paths(paths, archive::DEFAULT_LEVEL).unwrap();
+            assert_eq!(offer.kind, Kind::Archive);
+            assert!(offer.name.ends_with(".tar.zst"));
+            assert_eq!(offer.size, None);
+            assert!(!matches!(source, PayloadSource::File(_)));
+        }
     }
 }

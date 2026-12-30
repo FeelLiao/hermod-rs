@@ -3,7 +3,7 @@
 </p>
 <h1 align="center">Hermod</h1>
 <p align="center">
-  <strong>Send a file directly between your phone and computer with a short code.</strong>
+  <strong>Send files and folders directly between your phone and computer with a short code.</strong>
 </p>
 <p align="center">
   <a href="https://github.com/FeelLiao/hermod-rs/releases/latest"><img src="https://img.shields.io/github/v/release/FeelLiao/hermod-rs?color=006c4c" alt="Latest release"></a>
@@ -15,7 +15,7 @@
   <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a>
 </p>
 
-Hermod connects Windows, Android and Linux devices for encrypted transfers. You can send a file without an account or a VPN. The Linux CLI also sends text and reads from standard input.
+Hermod connects Windows, Android and Linux devices for encrypted transfers. You can send files and folders without an account or a VPN. The Linux CLI also sends text and reads from standard input.
 
 [First transfer](#send-your-first-file) · [Troubleshooting](#troubleshooting) · [Linux CLI](#cli-quick-start) · [Self-hosting](#run-a-rust-signaling-server) · [Build from source](#build-from-source)
 
@@ -35,9 +35,9 @@ On Windows, look for [HermodTransfer by FeelLiao](https://apps.microsoft.com/det
 
 Connect both devices to the **same IPv4 LAN** or use **mutually reachable IPv6**. Both must reach the same signaling server and allow direct UDP traffic. For a first test, try your home Wi-Fi.
 
-1. On the sending device, open **Send**, choose one file and select **Generate code**. Windows also accepts a file dropped onto the window.
+1. On the sending device, open **Send**, add files or folders and select **Generate code**. On Windows you can also drop several files and folders onto the window.
 2. Share the **complete code** privately with the intended recipient. On the other device, open **Receive**, enter the code and select **Receive**.
-3. Keep both apps open until verification finishes. On the receiving device, go to **Receive → Inbox** and choose **Export** to save a copy outside the app.
+3. Keep both apps open until verification finishes. In **Receive → Inbox**, choose **Export** for a file or **Extract to folder** or **Save archive** for a package. Each action keeps the original in the inbox.
 
 **Sending to the same device often?** Enable **Pair with this device** on both ends before starting. Next time, start sending first, then pick the sender under **Receive from**. Pairing never gives the other device access to browse your files.
 
@@ -51,7 +51,7 @@ Connect both devices to the **same IPv4 LAN** or use **mutually reachable IPv6**
 | The code works but the transfer stalls | Check for guest Wi-Fi isolation, UDP firewall rules and matching IP family settings. Update both clients. Hermod has no file relay or public IPv4 NAT traversal. |
 | A paired device is unavailable | Start a send on the other device and check that both have an active pairing on the same server. Try a code if the server lacks device support. |
 | The file is missing from Downloads | Open **Receive → Inbox** and export the verified file. Export keeps the inbox copy. |
-| Android stalls while preparing a file | The picker copies the file into app cache. Check free space and keep Hermod in the foreground. |
+| Android stalls while preparing a file | A single file or an archive member with an unknown size may need temporary space. Check free space and keep Hermod in the foreground. |
 | Android 17 or later cannot connect on Wi-Fi | Allow Nearby devices for Hermod in Android settings. The app requests local network access when you start a transfer. |
 | Browsing slows while sending | A full upload queue can delay other requests. Consider router SQM/AQM or external traffic shaping. |
 
@@ -98,6 +98,22 @@ hermod tx --help
 ```
 
 [Device pairing](#cli-device-pairing-and-remarks) · [Configuration](#configuration-and-private-files) · [Transport options](#cli-transport-options)
+
+## Multiple files and folders
+
+**Both peers need a version with archive support.** Single files still announce their exact size. For multiple files or any folder, Hermod builds and compresses a tar archive as it sends it over a single QUIC stream. Transfer can start without a full size scan or a temporary archive. Review the selected folders for hidden files before sending.
+
+```bash
+# Choose one command on the sender
+hermod tx ./photos
+hermod tx ./report.pdf ./notes.txt ./photos --zstd-level -3
+
+# Save the archive on the receiver, then extract it offline using its actual name
+hermod rx CODE -d ./received
+hermod export ./received/photos.tar.zst -d ./downloads
+```
+
+Zstd defaults to **level 1** for speed. The CLI accepts `-5` through `-1` and `1` through `9`. The GUI offers six presets. Archives always use one stream and show bytes transferred. Extraction preserves empty directories, adds a number if the destination folder exists and keeps the original package. Use `--files` to require paths or `--text` to send a literal string.
 
 ## CLI device pairing and remarks
 

@@ -1,0 +1,1 @@
+Send multiple files and folders with one code. Adjustable Zstd compression runs during transfer. Choose when to extract an archive or save it intact. Updated launcher and themed icons.

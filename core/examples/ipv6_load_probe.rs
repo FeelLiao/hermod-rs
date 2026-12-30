@@ -24,7 +24,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let offer = TransferOffer {
         kind: Kind::File,
         name: "probe.bin".into(),
-        size,
+        size: Some(size),
     };
     // 落盘到私有临时目录（netem 限速下磁盘不构成瓶颈；探测主要看网络时延）。
     let dir = std::env::temp_dir().join(format!("hermod-probe-{}", std::process::id()));
@@ -33,7 +33,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let options = ServeOptions {
         kind: Kind::File,
         name: offer.name.clone(),
-        size,
+        size: Some(size),
         source: PayloadSource::Stream(Box::new(std::io::Cursor::new(vec![0x5a; size as usize]))),
         progress: None,
     };

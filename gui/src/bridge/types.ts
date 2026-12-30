@@ -44,6 +44,7 @@ export interface DeviceInfo {
 }
 
 export interface InboxEntry {
+  archive?: boolean;
   id: string;
   fileName: string;
   storedName: string;
@@ -62,6 +63,7 @@ export type TransferPhase =
   | "cancelled";
 
 export interface ReceiptPayload {
+  archive: boolean;
   inboxId: string | null;
   fileName: string;
   size: number;
@@ -82,7 +84,8 @@ export interface TransferState {
 
 export interface SendFileInfo {
   name: string;
-  size: number;
+  size: number | null;
+  directory: boolean;
 }
 
 export interface ColorTokens {

@@ -30,6 +30,9 @@ serde-saphyr = { version = "2.1.1", default-features = false, features = ["seria
 sha2 = "0.11"
 socket2 = "0.6"
 subtle = "2"
+tar = { version = "0.4.46", default-features = false }
+zstd = { version = "0.13", default-features = false }
+tempfile = "3"
 thiserror = "2"
 tracing = "0.1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "io-util", "sync", "fs"] }
@@ -46,7 +49,7 @@ rcgen = { version = "0.14", default-features = false, features = ["ring"] }
 # 与 Tunn::new 同类型）。不要再加不同版本的 x25519-dalek 直接依赖。
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["process"] }
+rustix = { version = "1", features = ["process", "fs"] }
 
 [lints]
 workspace = true

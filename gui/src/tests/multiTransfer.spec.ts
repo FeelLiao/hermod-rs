@@ -1,0 +1,198 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createSSRApp, h } from "vue";
+import { renderToString } from "vue/server-renderer";
+import { invoke } from "@tauri-apps/api/core";
+import { commands } from "@/bridge/commands";
+import { i18n } from "@/i18n";
+import { resetTransfer, transferStore } from "@/stores/transfer";
+import { inboxStore } from "@/stores/inbox";
+import { clearToasts, toastState } from "@/ui/shared/toast";
+import { addItems, archive, clearSelection, compressionLevels, removeItem, selection, startSend } from "@/features/transfer/selection";
+import SendPanel from "@/features/transfer/SendPanel.vue";
+import TransferStatusCard from "@/features/transfer/TransferStatusCard.vue";
+import ExportActions from "@/features/receive/ExportActions.vue";
+import ReceiveView from "@/features/receive/ReceiveView.vue";
+
+vi.mock("@tauri-apps/api/core", async importOriginal => ({
+  ...await importOriginal<typeof import("@tauri-apps/api/core")>(),
+  invoke: vi.fn(),
+}));
+
+const ipc = vi.mocked(invoke);
+const android = __HERMOD_PLATFORM__ === "android";
+const folder = "photos";
+
+beforeEach(() => {
+  i18n.global.locale.value = "en";
+  ipc.mockImplementation(async (command, args) => {
+    if (command === "pick_send_files") return ["a.txt", "b.txt"];
+    if (command === "pick_send_folder") return folder;
+    if (command === "android_local_network") return true;
+    if (command === "validate_send_file") {
+      const { path } = args as { path: string };
+      if (path === "missing") throw new Error("Unavailable");
+      return { name: path, directory: path === folder, size: path === folder ? null : 1024 };
+    }
+    if (["cleanup_selection", "start_send", "export_inbox_item"].includes(command)) return null;
+    throw new Error(`Unexpected command ${command}`);
+  });
+});
+
+afterEach(() => {
+  resetTransfer();
+  inboxStore.items = [];
+  clearSelection();
+  clearToasts();
+  ipc.mockReset();
+});
+
+describe("send selection", () => {
+  it("appends both pickers and a dropped batch in order, ignoring duplicates", async () => {
+    await addItems("files");
+    await addItems("folder");
+    await addItems(["b.txt", "c.txt", "c.txt"]);
+    expect(selection.items.map(i => i.path)).toEqual(["a.txt", "b.txt", folder, "c.txt"]);
+    expect(archive.value).toBe(true);
+    expect(toastState.items.at(-1)?.tone).toBe("info");
+    removeItem(1);
+    selection.zstdLevel = -5;
+    await startSend(true);
+    expect(ipc).toHaveBeenCalledWith("start_send", { paths: ["a.txt", folder, "c.txt"], pair: true, zstdLevel: -5 });
+    expect(ipc).toHaveBeenCalledWith("pick_send_folder");
+    if (android) {
+      expect(ipc).toHaveBeenCalledWith("android_local_network");
+      expect(ipc).toHaveBeenCalledWith("cleanup_selection", { paths: ["b.txt"] });
+      expect(ipc.mock.calls.filter(([cmd]) => cmd === "cleanup_selection")).toHaveLength(1);
+    }
+    expect(selection.items).toHaveLength(0);
+    expect(selection.zstdLevel).toBe(1);
+  });
+
+  it("treats one folder as an archive, and one user-provided .tar.zst as an ordinary file", async () => {
+    await addItems("folder");
+    expect(archive.value).toBe(true);
+    await addItems(["personal.tar.zst"]);
+    selection.zstdLevel = 9;
+    removeItem(0);
+    expect(archive.value).toBe(false);
+    const html = await renderToString(createSSRApp(SendPanel).use(i18n));
+    expect(html).toContain("personal.tar.zst");
+    expect(html).not.toContain("Zstd");
+    await startSend(false);
+    expect(ipc).toHaveBeenCalledWith("start_send", { paths: ["personal.tar.zst"], pair: false, zstdLevel: 1 });
+  });
+
+  it("retains prior choices on cancellation and rejects partial batches", async () => {
+    await addItems(["keep"]);
+    ipc.mockResolvedValueOnce(null);
+    expect(await addItems("folder")).toBe(false);
+    ipc.mockResolvedValueOnce([]);
+    expect(await addItems("files")).toBe(false);
+    expect(await addItems(["keep", "good", "missing"])).toBe(false);
+    expect(selection.items.map(i => i.path)).toEqual(["keep"]);
+    if (android) expect(ipc).toHaveBeenCalledWith("cleanup_selection", { paths: ["good", "missing"] });
+    clearSelection();
+    if (android) expect(ipc).toHaveBeenCalledWith("cleanup_selection", { paths: ["keep"] });
+    expect(selection.items).toEqual([]);
+  });
+
+  it("prevents duplicate submissions and blocks changes while native work is in flight", async () => {
+    const selectionWork = addItems("files");
+    expect(await addItems("folder")).toBe(false);
+    await selectionWork;
+    const send = startSend(true);
+    await startSend(false);
+    removeItem(0);
+    await send;
+    expect(ipc.mock.calls.filter(([cmd]) => cmd === "start_send")).toHaveLength(1);
+    expect(ipc).toHaveBeenCalledWith("start_send", { paths: ["a.txt", "b.txt"], pair: true, zstdLevel: 1 });
+    transferStore.phase = "waiting";
+    expect(await addItems(["late"])).toBe(false);
+  });
+
+  it("retains the whole draft when the native sender rejects a submission", async () => {
+    await addItems("folder");
+    selection.zstdLevel = 6;
+    const start = vi.spyOn(commands, "startSend").mockRejectedValueOnce(new Error("Busy"));
+    try {
+      await startSend(false);
+      expect(selection.items.map(i => i.path)).toEqual([folder]);
+      expect(selection.zstdLevel).toBe(6);
+      expect(selection.submitting).toBe(false);
+      expect(ipc.mock.calls.some(([cmd]) => cmd === "cleanup_selection")).toBe(false);
+      expect(toastState.items.at(-1)?.tone).toBe("error");
+    } finally {
+      start.mockRestore();
+    }
+  });
+
+  it("shows localized compression choices only for multi-item or folder selections", async () => {
+    await addItems("files");
+    await addItems("folder");
+    const html = await renderToString(createSSRApp(SendPanel).use(i18n));
+    expect(html).toContain("2 files · 1 folder");
+    expect(html).toContain("Fast (default 1)");
+    for (const locale of ["en", "zh-CN"] as const) {
+      i18n.global.locale.value = locale;
+      for (const level of compressionLevels) {
+        expect(level).not.toBe(0);
+        expect(level).toBeGreaterThanOrEqual(-5);
+        expect(level).toBeLessThanOrEqual(9);
+        expect(i18n.global.te(`transfer.levels.${level}`)).toBe(true);
+      }
+    }
+  });
+});
+
+describe("streamed archives", () => {
+  it("does not offer to unpack a sent archive", async () => {
+    transferStore.phase = "completed";
+    transferStore.direction = "send";
+    transferStore.receipt = { archive: true, inboxId: null, fileName: "sent.tar.zst", size: 4096, sha256: "abc" };
+    const html = await renderToString(createSSRApp(TransferStatusCard).use(i18n));
+    expect(html).toContain("sent.tar.zst");
+    expect(html).not.toContain(i18n.global.t("inbox.archiveHint"));
+  });
+
+  it("renders the completed archive and inbox entry without starting extraction", async () => {
+    const file = { archive: true, fileName: "project.tar.zst", size: 4096, sha256: "abc" };
+    transferStore.phase = "completed";
+    transferStore.direction = "receive";
+    transferStore.receipt = { ...file, inboxId: "42" };
+    inboxStore.items = [{ ...file, id: "42", storedName: file.fileName, receivedAt: 123 }];
+    const app = createSSRApp(ReceiveView).use(i18n);
+    if (android) {
+      // Mobile headers read the current route solely to show the Settings back button.
+      const { routeLocationKey, START_LOCATION } = await import("vue-router");
+      app.provide(routeLocationKey, { ...START_LOCATION, path: "/receive" });
+    }
+    const html = await renderToString(app);
+    expect(html.match(/Extract to folder · project\.tar\.zst/g)).toHaveLength(2);
+    expect(html.match(/Save archive · project\.tar\.zst/g)).toHaveLength(2);
+    expect(ipc).not.toHaveBeenCalled();
+  });
+
+  it.each(["send", "receive"] as const)("shows actual throughput without inventing a total for %s", async direction => {
+    Object.assign(transferStore, { phase: "transferring", direction, total: null, bytes: 2048, speed: 1024 });
+    const html = await renderToString(createSSRApp(TransferStatusCard).use(i18n));
+    expect(html).toContain("2 KB");
+    expect(html).toContain("1 KB/s");
+    expect(html).not.toContain("aria-valuenow");
+    expect(html).not.toContain("/ 0 B");
+  });
+
+  it("keeps extraction opt-in and available only for marked archives", async () => {
+    for (const marked of [false, true]) {
+      const html = await renderToString(createSSRApp({
+        render: () => h(ExportActions, { id: "42", archive: marked, fileName: "notes.tar.zst", exporting: null }),
+      }).use(i18n));
+      expect(html.includes("Extract to folder")).toBe(marked);
+      expect(html.includes("Save archive")).toBe(marked);
+    }
+    expect(ipc).not.toHaveBeenCalled();
+    await commands.exportInboxItem("42", false);
+    await commands.exportInboxItem("42", true);
+    expect(ipc).toHaveBeenCalledWith("export_inbox_item", { id: "42", raw: false });
+    expect(ipc).toHaveBeenCalledWith("export_inbox_item", { id: "42", raw: true });
+  });
+});

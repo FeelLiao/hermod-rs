@@ -1,6 +1,6 @@
 //! `hermod rx`：用传输码建立连接，拉取文件并落盘。
 
-use crate::cli::RxArgs;
+use crate::cli::{ExportArgs, RxArgs};
 use crate::{progress, util, verbosity};
 use hermod_core::TransportConnection;
 use hermod_core::config;
@@ -8,11 +8,32 @@ use hermod_core::orchestrate;
 use hermod_core::session;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::sync::mpsc;
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(660);
+
+/// Offline extraction never opens a connection or loads a device identity.
+pub async fn export(
+    args: ExportArgs,
+    abort_slot: util::AbortSlot,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let flag = cancelled.clone();
+    let abort = hermod_core::AbortHandle::new(move || flag.store(true, Ordering::Relaxed));
+    *abort_slot
+        .lock()
+        .map_err(|_| "cannot register export cancellation")? = Some(abort);
+    let destination = tokio::task::spawn_blocking(move || {
+        hermod_core::archive::export_with_cancel(&args.archive, &args.output, || {
+            cancelled.load(Ordering::Relaxed)
+        })
+    })
+    .await??;
+    verbosity::status(format!("Exported to {}", destination.display()));
+    Ok(())
+}
 
 /// 执行 `rx`。
 pub async fn run(
@@ -68,36 +89,22 @@ pub async fn run(
     let dest = args.output;
     std::fs::create_dir_all(&dest).map_err(util::boxed)?;
 
-    let pb = progress::spinner(verbosity::is_quiet());
+    let quiet = verbosity::is_quiet();
+    let pb = match rx.offer.as_ref().and_then(|offer| offer.size) {
+        Some(size) => progress::bar(size, quiet),
+        None => progress::spinner(quiet),
+    };
     let (tick_tx, tick_rx) = mpsc::channel(1);
     let received = Arc::new(AtomicU64::new(0));
     let pb2 = pb.clone();
     let got2 = received.clone();
-    let mut speed = progress::Speed::new();
-    let on_progress = move |n: u64| {
-        let rate = speed.update(n);
+    let mut on_progress = move |n: u64| {
         pb2.set_position(n);
-        pb2.set_message(format!(
-            "{} ({}/s)",
-            indicatif::HumanBytes(n),
-            indicatif::HumanBytes(rate as u64)
-        ));
         // 多流定时回调可能重复同一累计值；只有真实字节进展才重置看门狗。
         if n > got2.fetch_max(n, Ordering::Relaxed) {
             let _ = tick_tx.try_send(());
         }
     };
-    let mut on_progress = on_progress;
-    // 协议 v2：元数据来自端点交换里的 offer（进度条总长已知）
-    if let Some(offer) = &rx.offer {
-        pb.set_length(offer.size);
-        pb.set_style(
-            indicatif::ProgressStyle::with_template(
-                "{bar:40} {bytes}/{total_bytes} {bytes_per_sec} ({eta})",
-            )
-            .unwrap(),
-        );
-    }
     let fut = orchestrate::receive(
         &mut rx.conn,
         Path::new(&dest),
@@ -125,6 +132,9 @@ pub async fn run(
 
     // 对齐 Go：状态打到 stderr（--quiet 抑制）；sha256 放在 info 日志。
     verbosity::status(format!("Saved to {}", receipt.path.display()));
+    if receipt.kind == hermod_core::transfer::Kind::Archive {
+        verbosity::status("Archive saved. Use 'hermod export ARCHIVE -d DIR' to extract it.");
+    }
     verbosity::info(format!(
         "sha256: {}, bytes: {}",
         receipt.sha256, receipt.size

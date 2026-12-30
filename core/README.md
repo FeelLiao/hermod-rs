@@ -11,7 +11,7 @@ Start with [crate documentation](src/lib.rs) and the modules below.
 CLI command or embedding application
   → session: code rendezvous or authenticated device rendezvous
   → transport: QUIC connection and bidirectional streams
-  → orchestrate: payload v3, exact byte counts, hashing and receiver verdict
+  → orchestrate: payload v3, fixed-size files or streaming archives, hashing and receiver verdict
 ```
 
 `crypto`, `identity`, `contacts`, `config` and `options` supply the primitives and
@@ -132,7 +132,8 @@ connected `TxSession`/`RxSession`:
 The receiver-side `transfer_offer` (kind/name/size) piggybacks on the endpoint
 JSON field. The current receiver requires this offer to obtain the byte count
 before payload transfer; incompatible endpoint protocol versions are rejected.
-The offer contains kind, name and size, not a precomputed SHA-256.
+The offer contains kind and name. Files, text and stdin must include size, including zero.
+Only `kind = "archive"` omits size. Both peers must support archives to use this mode.
 
 ### orchestrate.rs — payload protocol v3
 
@@ -145,11 +146,16 @@ The receiver opens a control stream and selects the mode:
   size and u32 slice count). The receiver opens bounded data streams carrying
   slice indices; the sender seeks the source file, while the receiver writes each
   slice at its offset and hashes the complete contents in file order.
+- **Streaming archive** uses `MODE_ARCHIVE` (0x03) on one bidirectional stream.
+  Each block has a u32 LE length of at most 128 KiB, followed by compressed bytes.
+  A zero length introduces the sender's SHA-256 (32 bytes), total compressed size
+  (u64 LE) and FIN. The receiver verifies all three before publishing the package
+  and returning its verdict. The package remains intact until explicit export.
 - **Receiver verdict**: rx sends `[status:1 | sha256:32 | size:8 LE]` back to tx,
   on the payload stream or the multi-stream control stream. SHA-256 is binary on
   the wire, not hex text. Tx compares all fields with its local result.
 
-The receiver writes a temporary file, computes its own digest, sends the verdict,
+For fixed-size transfers the receiver writes a temporary file, computes its own digest, sends the verdict,
 synchronizes the file and renames it to a sanitized, non-clashing destination.
 **There is currently no tx-to-rx final digest-acceptance frame.** The receiver does
 not wait for sender agreement before finalizing its file. QUIC provides transport

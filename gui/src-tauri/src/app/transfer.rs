@@ -18,7 +18,7 @@ use tauri_plugin_dialog::DialogExt;
 
 use hermod_core::orchestrate::{PayloadSource, ReceiveOptions, ServeOptions, receive, serve_file};
 use hermod_core::session::SessionOptions;
-use hermod_core::transfer::TransferOffer;
+use hermod_core::transfer::{Kind, TransferOffer};
 use hermod_core::{AbortHandle, TransportConnection};
 
 use super::events::{ReceiptPayload, TransferDirection, TransferStatePayload};
@@ -200,7 +200,14 @@ impl Reporter {
         }
     }
 
-    fn finish_ok(&self, file_name: &str, size: u64, sha256: String, inbox_id: Option<String>) {
+    fn finish_ok(
+        &self,
+        file_name: &str,
+        size: u64,
+        sha256: String,
+        inbox_id: Option<String>,
+        archive: bool,
+    ) {
         self.report(
             self.custom(
                 "completed",
@@ -210,6 +217,7 @@ impl Reporter {
                 Some(size),
                 None,
                 Some(ReceiptPayload {
+                    archive,
                     inbox_id,
                     file_name: file_name.to_string(),
                     size,
@@ -237,6 +245,21 @@ impl Reporter {
     }
 }
 
+#[cfg(target_os = "android")]
+struct SelectionCleanup(AppHandle, Vec<std::path::PathBuf>);
+
+#[cfg(target_os = "android")]
+impl Drop for SelectionCleanup {
+    fn drop(&mut self) {
+        if let Some(window) = self.0.get_webview_window("main") {
+            let paths = self.1.iter().map(|p| p.display().to_string()).collect();
+            tauri::async_runtime::spawn(async move {
+                let _ = hermod_android_plugin::cleanup_selection(&window, paths).await;
+            });
+        }
+    }
+}
+
 /// 发送任务上下文；由命令层组装后 spawn。
 pub struct SendTask {
     pub app: AppHandle,
@@ -246,33 +269,59 @@ pub struct SendTask {
     pub options: SessionOptions,
     pub identity: Arc<hermod_core::identity::Identity>,
     pub contacts: hermod_core::contacts::Contacts,
-    pub path: std::path::PathBuf,
+    pub paths: Vec<std::path::PathBuf>,
+    pub zstd_level: i32,
     pub pair: bool,
 }
 
 impl SendTask {
     /// 校验文件、生成传输码并启动任务。
     pub fn start(self) -> Result<(), String> {
-        let meta = std::fs::metadata(&self.path).map_err(|e| format!("stat file: {e}"))?;
-        if !meta.is_file() {
-            return Err("not a regular file".into());
-        }
-        let file_name = self
-            .path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .ok_or_else(|| "invalid file path".to_string())?
-            .to_string();
-        hermod_core::transfer::validate_filename(&file_name)
-            .map_err(|e| format!("invalid filename: {e}"))?;
-        let size = meta.len();
-        let offer = TransferOffer {
-            kind: hermod_core::transfer::Kind::File,
-            name: file_name.clone(),
-            size,
+        let (offer, source) = if let [path] = self.paths.as_slice()
+            && path.is_file()
+        {
+            let meta = path.symlink_metadata().map_err(|e| e.to_string())?;
+            if !meta.is_file() {
+                return Err("not a regular file".into());
+            }
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .ok_or("invalid file path")?
+                .to_owned();
+            (
+                TransferOffer {
+                    kind: Kind::File,
+                    name,
+                    size: Some(meta.len()),
+                },
+                PayloadSource::File(path.clone()),
+            )
+        } else {
+            #[cfg(target_os = "android")]
+            let archive = {
+                let window = self
+                    .app
+                    .get_webview_window("main")
+                    .ok_or("missing Android webview")?;
+                let listing = window.clone();
+                hermod_core::archive::prepare_with_provider(
+                    self.paths.clone(),
+                    self.zstd_level,
+                    move |path| hermod_android_plugin::list_send_directory(&listing, path),
+                    move |path| hermod_android_plugin::open_send_file(&window, path),
+                )
+            };
+            #[cfg(not(target_os = "android"))]
+            let archive = hermod_core::archive::prepare(self.paths.clone(), self.zstd_level);
+            archive.map_err(|e| e.to_string())?
         };
-
+        offer.validate()?;
+        let kind = offer.kind;
+        let size = offer.size;
+        let file_name = offer.name.clone();
         let mut options = self.options.clone();
+        options.multi_stream_capable = kind == Kind::File;
         options.offer = Some(offer);
 
         let mut rng = rand_core::UnwrapErr(getrandom::SysRng);
@@ -289,7 +338,7 @@ impl SendTask {
                 None,
                 Some(file_name.clone()),
                 0,
-                Some(size),
+                size,
                 None,
                 None,
             ),
@@ -306,7 +355,7 @@ impl SendTask {
                     Some(code_for_ready.clone()),
                     Some(file_for_ready.clone()),
                     0,
-                    Some(size),
+                    size,
                     None,
                     None,
                 ),
@@ -318,6 +367,8 @@ impl SendTask {
         let generation = self.slot.generation;
         let cancelled = self.slot.cancelled.clone();
         tauri::async_runtime::spawn(async move {
+            #[cfg(target_os = "android")]
+            let _cleanup = SelectionCleanup(self.app.clone(), self.paths);
             let reporter = reporter;
             let setup = hermod_core::session::device::sender_device_session(
                 &self.config,
@@ -342,13 +393,25 @@ impl SendTask {
                     manager.set_abort(generation, session.conn.abort_handle());
                     let reporter_progress = reporter.clone();
                     let file_for_progress = file_name.clone();
+                    reporter.report(
+                        reporter.custom(
+                            "transferring",
+                            None,
+                            Some(file_name.clone()),
+                            0,
+                            size,
+                            None,
+                            None,
+                        ),
+                        true,
+                    );
                     let result = serve_file(
                         &mut session.conn,
                         ServeOptions {
-                            kind: hermod_core::transfer::Kind::File,
+                            kind,
                             name: file_name.clone(),
                             size,
-                            source: PayloadSource::File(self.path.clone()),
+                            source,
                             progress: Some(Box::new(move |bytes: u64| {
                                 reporter_progress.report(
                                     reporter_progress.custom(
@@ -356,7 +419,7 @@ impl SendTask {
                                         None,
                                         Some(file_for_progress.clone()),
                                         bytes,
-                                        Some(size),
+                                        size,
                                         None,
                                         None,
                                     ),
@@ -367,8 +430,21 @@ impl SendTask {
                     )
                     .await;
                     match result {
-                        Ok(outcome) => {
-                            reporter.finish_ok(&file_name, size, outcome.sha256, None);
+                        Ok(outcome) if outcome.verified => {
+                            reporter.finish_ok(
+                                &file_name,
+                                outcome.size,
+                                outcome.sha256,
+                                None,
+                                kind == Kind::Archive,
+                            );
+                        }
+                        Ok(_) => {
+                            reporter.finish_err(
+                                Some(file_name.clone()),
+                                false,
+                                "receiver verification failed".into(),
+                            );
                         }
                         Err(error) => {
                             reporter.finish_err(
@@ -489,7 +565,7 @@ impl ReceiveTask {
                             None,
                             Some(offer.name.clone()),
                             0,
-                            Some(offer.size),
+                            offer.size,
                             None,
                             None,
                         ),
@@ -504,7 +580,7 @@ impl ReceiveTask {
                                 None,
                                 Some(name_for_progress.clone()),
                                 bytes,
-                                Some(offer.size),
+                                offer.size,
                                 None,
                                 None,
                             ),
@@ -538,6 +614,7 @@ impl ReceiveTask {
                                         receipt.size,
                                         receipt.sha256,
                                         Some(entry.id),
+                                        entry.archive,
                                     );
                                 }
                                 Err(error) => {

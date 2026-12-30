@@ -37,7 +37,7 @@ async fn end_to_end_file_transfer() {
     let offer = TransferOffer {
         kind: Kind::File,
         name: "hello.txt".into(),
-        size: data.len() as u64,
+        size: Some(data.len() as u64),
     };
 
     let dir = std::env::temp_dir().join(format!("hermod-e2e-{}", std::process::id()));
@@ -90,7 +90,7 @@ async fn end_to_end_multistream_transfer() {
     let offer = TransferOffer {
         kind: Kind::File,
         name: "payload.bin".into(),
-        size: data.len() as u64,
+        size: Some(data.len() as u64),
     };
     let dest_dir = dir.join("out");
 
@@ -166,7 +166,7 @@ async fn quic_distinct_chunks_and_slice_windows_interoperate() {
         let offer = TransferOffer {
             kind: Kind::File,
             name: "received.bin".into(),
-            size: data.len() as u64,
+            size: Some(data.len() as u64),
         };
         let out = dir.join("out");
         let (sent, receipt) = tokio::time::timeout(Duration::from_secs(45), async {

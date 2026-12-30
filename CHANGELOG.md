@@ -6,6 +6,17 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.5.5] - 2026-12-30
+
+### Changed
+
+- Refresh the Hermod icon on Windows and Android, including the adaptive and monochrome launcher layers, title bar and About page.
+
+### Added
+
+- Send multiple files or folders from the CLI, Windows or Android as a single streaming TAR + Zstandard archive. Compression defaults to level 1. Both peers need archive support.
+- Keep received packages intact until export. Run `hermod export` offline or choose **Extract to folder** or **Save archive** in the inbox. Single files retain their existing wire format.
+
 ## [0.5.4] - 2026-12-29
 
 ### Fixed

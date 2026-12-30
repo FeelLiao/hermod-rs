@@ -13,8 +13,6 @@ export interface TransferStore {
   speed: number | null;
   error: string | null;
   receipt: ReceiptPayload | null;
-  /** 已选择/拖拽校验通过、待发送的文件。 */
-  pendingFile: { path: string; name: string; size: number } | null;
 }
 
 export const transferStore = reactive<TransferStore>({
@@ -27,7 +25,6 @@ export const transferStore = reactive<TransferStore>({
   speed: null,
   error: null,
   receipt: null,
-  pendingFile: null,
 });
 
 const ACTIVE_PHASES: readonly TransferPhase[] = ["preparing", "waiting", "transferring"];

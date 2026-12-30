@@ -17,7 +17,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf},
     sync::mpsc,
 };
 
@@ -128,6 +128,158 @@ fn memory_pair(tx: ConnectionTuning, rx: ConnectionTuning) -> (MemoryConnection,
 }
 
 #[tokio::test]
+async fn archive_uses_exactly_one_stream_and_defers_unpacking() {
+    let tuning = ConnectionTuning {
+        streams: Some(8),
+        ..Default::default()
+    };
+    let (mut tx, mut rx) = memory_pair(tuning, tuning);
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("照片");
+    std::fs::create_dir_all(folder.join("empty")).unwrap();
+    let mut data = vec![0; 480_000];
+    getrandom::fill(&mut data).unwrap();
+    std::fs::write(folder.join("a.jpg"), &data).unwrap();
+    let (offer, source) = hermod_core::archive::prepare(vec![folder], 1).unwrap();
+    assert_eq!(offer.size, None);
+    let out = dir.path().join("inbox");
+    let mut progress = Vec::new();
+    let mut record = |n| progress.push(n);
+    let (sent, received) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(
+            serve_file(
+                &mut tx,
+                ServeOptions {
+                    kind: offer.kind,
+                    name: offer.name.clone(),
+                    size: offer.size,
+                    source,
+                    progress: None,
+                }
+            ),
+            receive(
+                &mut rx,
+                &out,
+                ReceiveOptions {
+                    offer: Some(&offer),
+                    profile: LinkProfile::Lan,
+                    peer_multi_stream: true,
+                    progress: Some(&mut record),
+                }
+            )
+        )
+    })
+    .await
+    .unwrap();
+    let sent = sent.unwrap();
+    let receipt = received.unwrap();
+    assert!(sent.verified);
+    assert_eq!(sent.sha256, receipt.sha256);
+    assert_eq!(sent.size, receipt.size);
+    assert_eq!(receipt.kind, Kind::Archive);
+    assert_eq!(rx.opened, 1);
+    assert_eq!(tx.opened, 0);
+    assert!(progress.len() > 2);
+    assert_eq!(progress.last(), Some(&sent.size));
+    assert_eq!(std::fs::read_dir(&out).unwrap().count(), 1);
+    assert_eq!(receipt.path, out.join("照片.tar.zst"));
+    assert_eq!(receipt.path.metadata().unwrap().len(), sent.size);
+    let dest = hermod_core::archive::export(&receipt.path, dir.path()).unwrap();
+    assert_eq!(dest, dir.path().join("照片 (2)"));
+    assert_eq!(std::fs::read(dest.join("a.jpg")).unwrap(), data);
+    assert!(dest.join("empty").is_dir());
+    assert!(receipt.path.is_file());
+}
+
+#[tokio::test]
+async fn verified_package_is_indexable_even_when_sender_skips_the_receipt() {
+    use sha2::{Digest, Sha256};
+    let (mut tx, mut rx) = memory_pair(Default::default(), Default::default());
+    let out = tempfile::tempdir().unwrap();
+    let offer = TransferOffer {
+        kind: Kind::Archive,
+        name: "batch.tar.zst".into(),
+        size: None,
+    };
+    std::fs::write(out.path().join(&offer.name), b"old").unwrap();
+    let (_, received) = tokio::join!(
+        async {
+            let mut stream = tx.listen().await.unwrap();
+            assert_eq!(stream.read_u8().await.unwrap(), 3);
+            stream.write_u32_le(3).await.unwrap();
+            stream.write_all(b"abc").await.unwrap();
+            stream.write_u32_le(0).await.unwrap();
+            stream.write_all(&Sha256::digest(b"abc")).await.unwrap();
+            stream.write_u64_le(3).await.unwrap();
+            stream.shutdown().await.unwrap();
+        },
+        receive(
+            &mut rx,
+            out.path(),
+            ReceiveOptions {
+                offer: Some(&offer),
+                ..Default::default()
+            }
+        )
+    );
+    let receipt = received.unwrap();
+    assert_eq!(receipt.path, out.path().join("batch(1).tar.zst"));
+    assert_eq!(std::fs::read(receipt.path).unwrap(), b"abc");
+    assert_eq!(std::fs::read(out.path().join(&offer.name)).unwrap(), b"old");
+}
+
+#[tokio::test]
+async fn broken_archive_frames_leave_no_files() {
+    use sha2::{Digest, Sha256};
+    let offer = TransferOffer {
+        kind: Kind::Archive,
+        name: "batch.tar.zst".into(),
+        size: None,
+    };
+    let mut valid = 3u32.to_le_bytes().to_vec();
+    valid.extend_from_slice(b"abc");
+    valid.extend_from_slice(&0u32.to_le_bytes());
+    valid.extend_from_slice(&Sha256::digest(b"abc"));
+    valid.extend_from_slice(&3u64.to_le_bytes());
+    let mut wrong_digest = valid.clone();
+    wrong_digest[11] ^= 1;
+    let mut wrong_count = valid.clone();
+    wrong_count[43] ^= 1;
+    let mut trailing = valid.clone();
+    trailing.push(10);
+    for body in [
+        valid[..5].to_vec(),
+        valid[..7].to_vec(),
+        valid[..50].to_vec(),
+        wrong_digest,
+        wrong_count,
+        trailing,
+        (128 * 1024 + 1u32).to_le_bytes().to_vec(),
+    ] {
+        let (mut tx, mut rx) = memory_pair(Default::default(), Default::default());
+        let out = tempfile::tempdir().unwrap();
+        let (_, received) = tokio::join!(
+            async {
+                let mut stream = tx.listen().await.unwrap();
+                assert_eq!(stream.read_u8().await.unwrap(), 3);
+                stream.write_all(&body).await.unwrap();
+                stream.shutdown().await.unwrap();
+            },
+            receive(
+                &mut rx,
+                out.path(),
+                ReceiveOptions {
+                    offer: Some(&offer),
+                    ..Default::default()
+                }
+            )
+        );
+        assert!(received.is_err());
+        assert_eq!(std::fs::read_dir(out.path()).unwrap().count(), 0);
+    }
+}
+
+#[tokio::test]
 async fn different_chunks_interoperate_with_bounded_data_streams() {
     for streams in [1, 2, 8] {
         let tx_tuning = ConnectionTuning {
@@ -155,7 +307,7 @@ async fn different_chunks_interoperate_with_bounded_data_streams() {
         let offer = TransferOffer {
             kind: Kind::File,
             name: "result.bin".into(),
-            size: data.len() as u64,
+            size: Some(data.len() as u64),
         };
         let out = dir.join("out");
         let (sent, received) = tokio::time::timeout(Duration::from_secs(30), async {
@@ -203,12 +355,12 @@ async fn nonseekable_sender_forces_single_even_with_stream_override() {
     let offer = TransferOffer {
         kind: Kind::File,
         name: "stream.bin".into(),
-        size,
+        size: Some(size),
     };
     let opts = ServeOptions {
         kind: offer.kind,
         name: offer.name.clone(),
-        size,
+        size: Some(size),
         source: PayloadSource::Stream(Box::new(tokio::io::repeat(42).take(size))),
         progress: None,
     };

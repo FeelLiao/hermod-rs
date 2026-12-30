@@ -3,7 +3,7 @@
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::path::Path;
+use std::{fs::File, io, os::fd::FromRawFd, path::Path};
 use tauri::{
     Manager, Runtime, WebviewWindow,
     plugin::{Builder, PluginHandle, TauriPlugin},
@@ -57,12 +57,93 @@ struct Selection {
     value: Option<String>,
 }
 
-pub async fn pick_send_file<R: Runtime>(
+pub async fn pick_send_files<R: Runtime>(window: &WebviewWindow<R>) -> Result<Vec<String>, String> {
+    #[derive(Deserialize)]
+    struct Files {
+        #[serde(default)]
+        paths: Vec<String>,
+    }
+    Ok(call::<_, Files>(window, "pickSendFiles", json!({}))
+        .await?
+        .paths)
+}
+
+pub async fn pick_send_folder<R: Runtime>(
     window: &WebviewWindow<R>,
 ) -> Result<Option<String>, String> {
-    Ok(call::<_, Selection>(window, "pickSendFile", json!({}))
+    Ok(call::<_, Selection>(window, "pickSendFolder", json!({}))
         .await?
         .value)
+}
+
+fn send_member<R: Runtime, T: serde::de::DeserializeOwned>(
+    window: &WebviewWindow<R>,
+    command: &str,
+    path: &Path,
+) -> io::Result<T> {
+    window
+        .state::<Android<R>>()
+        .inner()
+        .0
+        .run_mobile_plugin_with_webview(window.as_ref(), command, json!({ "path": path }))
+        .map_err(|e| io::Error::other(e.to_string()))
+}
+
+/// Populate only this directory's immediate children before read_dir on the archive worker.
+pub fn list_send_directory<R: Runtime>(window: &WebviewWindow<R>, path: &Path) -> io::Result<()> {
+    send_member(window, "listSendDirectory", path)
+}
+
+/// Open a registered SAF member for sequential archiving. Call only from a blocking worker.
+/// Unknown-size sources may have a zero-length placeholder. Use the returned length.
+pub fn open_send_file<R: Runtime>(
+    window: &WebviewWindow<R>,
+    path: &Path,
+) -> io::Result<(u64, File)> {
+    #[derive(Deserialize)]
+    struct Opened {
+        fd: i32,
+        size: u64,
+    }
+    let opened: Opened = send_member(window, "openSendFile", path)?;
+    if opened.fd < 0 {
+        return Err(io::Error::other("invalid Android document descriptor"));
+    }
+    // SAFETY: This private native response comes from HermodPlugin.openSendFile in the
+    // same process. ParcelFileDescriptor.detachFd() transfers its fresh read descriptor
+    // exactly once. Kotlin no longer owns it, and File closes it on drop, including errors.
+    #[allow(unsafe_code)]
+    let file = unsafe { File::from_raw_fd(opened.fd) };
+    Ok((opened.size, file))
+}
+
+/// Materialize a remaining single selection for the seekable direct-transfer path.
+pub async fn ensure_single_file<R: Runtime>(
+    window: &WebviewWindow<R>,
+    path: &Path,
+) -> Result<(), String> {
+    call(window, "ensureSingleFile", json!({ "path": path })).await
+}
+
+pub async fn cleanup_selection<R: Runtime>(
+    window: &WebviewWindow<R>,
+    paths: Vec<String>,
+) -> Result<(), String> {
+    call(window, "cleanupSelection", json!({ "paths": paths })).await
+}
+
+pub async fn export_folder<R: Runtime>(
+    window: &WebviewWindow<R>,
+    root: &Path,
+    tree: Option<&Path>,
+) -> Result<Option<String>, String> {
+    Ok(call::<_, Selection>(
+        window,
+        "exportFolder",
+        json!({ "root": root, "tree": tree }),
+    )
+    .await?
+    .value)
 }
 
 pub async fn pick_export_directory<R: Runtime>(

@@ -6,7 +6,6 @@ import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
 import android.provider.DocumentsContract
-import android.provider.OpenableColumns
 import androidx.activity.result.ActivityResult
 import app.tauri.PermissionState
 import app.tauri.annotation.ActivityCallback
@@ -18,10 +17,13 @@ import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import java.io.File
-import java.util.UUID
+import java.util.concurrent.Executors
 import kotlin.concurrent.thread
+import org.json.JSONArray
 
 private const val LAN = "localNetwork"
+// Reuse one worker across archive members, including large trees of small documents.
+private val documents = Executors.newSingleThreadExecutor { Thread(it, "hermod-saf") }
 
 /** All file I/O runs off the activity thread. Only user-granted content URIs are opened. */
 @TauriPlugin(permissions = [Permission(alias = LAN, strings = ["android.permission.ACCESS_LOCAL_NETWORK"])])
@@ -93,36 +95,90 @@ class HermodPlugin(private val activity: Activity) : Plugin(activity) {
         return uri
     }
 
+    private val selections = SendSelections(activity.applicationContext)
+
+    private fun background(invoke: Invoke, operation: String, task: () -> JSObject?) {
+        documents.execute {
+            try {
+                val result = task()
+                if (result == null) invoke.resolve() else invoke.resolve(result)
+            } catch (error: FolderExport.CleanupIncomplete) {
+                invoke.reject("Export incomplete. Check folder ${error.folder} for remaining files.")
+            } catch (error: Exception) {
+                invoke.reject("Cannot $operation: ${error.javaClass.simpleName}")
+            }
+        }
+    }
+
     @Command
-    fun pickSendFile(invoke: Invoke) {
+    fun pickSendFiles(invoke: Invoke) {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "*/*"
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
         }
-        launch(invoke, intent, "onSendFile")
+        launch(invoke, intent, "onSendFiles")
     }
 
     @ActivityCallback
-    fun onSendFile(invoke: Invoke, result: ActivityResult) {
-        val uri = selectedUri(invoke, result) ?: return
-        thread(name = "hermod-import") {
-            val resolver = activity.contentResolver
-            val dir = File(activity.cacheDir, "hermod-send/${UUID.randomUUID()}")
-            try {
-                val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
-                    if (it.moveToFirst()) it.getString(0) else null
-                } ?: "file"
-                require(validName(name))
-                check(dir.mkdirs())
-                val target = File(dir, name)
-                checkNotNull(resolver.openInputStream(uri)).use { input ->
-                    target.outputStream().use { output -> input.copyTo(output) }
-                }
-                invoke.resolve(JSObject().put("value", target.absolutePath))
-            } catch (error: Exception) {
-                dir.deleteRecursively()
-                invoke.reject("Cannot import document: ${error.javaClass.simpleName}")
+    fun onSendFiles(invoke: Invoke, result: ActivityResult) {
+        if (result.resultCode == Activity.RESULT_CANCELED) return invoke.resolve(JSObject())
+        background(invoke, "select documents") {
+            require(result.resultCode == Activity.RESULT_OK)
+            val data = checkNotNull(result.data)
+            val uris = linkedSetOf<Uri>()
+            data.data?.let(uris::add)
+            data.clipData?.let { clip ->
+                repeat(clip.itemCount) { uris.add(checkNotNull(clip.getItemAt(it).uri)) }
             }
+            JSObject().put("paths", JSONArray(selections.select(uris.toList(), false)))
+        }
+    }
+
+    @Command
+    fun pickSendFolder(invoke: Invoke) {
+        launch(invoke, Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), "onSendFolder")
+    }
+
+    @ActivityCallback
+    fun onSendFolder(invoke: Invoke, result: ActivityResult) {
+        val uri = selectedUri(invoke, result) ?: return
+        background(invoke, "select folder") {
+            JSObject().put("value", selections.select(listOf(uri), true).single())
+        }
+    }
+
+    @Command
+    fun listSendDirectory(invoke: Invoke) {
+        background(invoke, "list selected folder") {
+            selections.listDirectory(File(invoke.getArgs().getString("path")))
+            null
+        }
+    }
+
+    @Command
+    fun openSendFile(invoke: Invoke) {
+        background(invoke, "read selected document") {
+            val (size, descriptor) = selections.open(File(invoke.getArgs().getString("path")))
+            // Only the Rust plugin receives this response. It takes ownership of the descriptor.
+            descriptor.use { JSObject().put("size", size).put("fd", it.detachFd()) }
+        }
+    }
+
+    @Command
+    fun ensureSingleFile(invoke: Invoke) {
+        background(invoke, "prepare selected document") {
+            selections.ensureSingle(File(invoke.getArgs().getString("path")))
+            null
+        }
+    }
+
+    @Command
+    fun cleanupSelection(invoke: Invoke) {
+        background(invoke, "clear selection") {
+            val array = invoke.getArgs().getJSONArray("paths")
+            selections.cleanup(List(array.length()) { array.getString(it) })
+            null
         }
     }
 
@@ -149,8 +205,35 @@ class HermodPlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
-    private fun validName(name: String) = name.isNotBlank() && name != "." && name != ".." &&
-        name.none { it in "/\\\r\n\u0000\"" } && name.toByteArray().size <= 255
+    @Command
+    fun exportFolder(invoke: Invoke) {
+        val tree = invoke.getArgs().getString("tree", null)?.let { Uri.parse(it) }
+        if (tree != null && DocumentsContract.isTreeUri(tree) &&
+            activity.contentResolver.persistedUriPermissions.any {
+                it.uri == tree && it.isReadPermission && it.isWritePermission
+            }) {
+            exportToTree(invoke, tree)
+        } else {
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            )
+            launch(invoke, intent, "onExportFolder")
+        }
+    }
+
+    @ActivityCallback
+    fun onExportFolder(invoke: Invoke, result: ActivityResult) {
+        val tree = selectedUri(invoke, result) ?: return
+        exportToTree(invoke, tree)
+    }
+
+    private fun exportToTree(invoke: Invoke, tree: Uri) {
+        background(invoke, "export folder") {
+            val root = File(invoke.getArgs().getString("root"))
+            val created = FolderExport(activity).write(root, tree)
+            JSObject().put("value", created.toString())
+        }
+    }
 
     @Command
     fun exportInboxItem(invoke: Invoke) {

@@ -76,7 +76,10 @@ pub fn run() {
             app::commands::list_devices,
             app::commands::rename_device,
             app::commands::remove_device,
-            app::commands::pick_send_file,
+            app::commands::pick_send_files,
+            app::commands::pick_send_folder,
+            #[cfg(target_os = "android")]
+            app::commands::cleanup_selection,
             app::commands::validate_send_file,
             app::commands::start_send,
             app::commands::start_receive_code,
@@ -113,10 +116,8 @@ pub fn run() {
         WindowEvent::DragDrop(drag_drop_event) => {
             use tauri::DragDropEvent;
             if let DragDropEvent::Drop { paths, .. } = drag_drop_event {
-                let _ = app::events::emit_send_file_dropped(
-                    window,
-                    paths.iter().map(|p| p.as_path()).take(1),
-                );
+                let _ =
+                    app::events::emit_send_file_dropped(window, paths.iter().map(|p| p.as_path()));
             }
         }
         _ => {}

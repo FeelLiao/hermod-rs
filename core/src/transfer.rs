@@ -14,22 +14,25 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 /// 载荷类型（对应 Go `transfer.Kind`）。取值与 HTTP 头 `X-Hermod-Kind` 一致。
-/// JSON/YAML 序列化为小写字符串："file" | "text" | "stream"（与 Go 一致）。
+/// JSON/YAML 序列化为小写字符串。archive 表示未知长度的流式传输包。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     File,
     Text,
     Stream,
+    /// A single length-independent tar.zst stream.
+    Archive,
 }
 
 impl Kind {
-    /// 字符串值："file" | "text" | "stream"（与 Go/HTTP 头一致）。
+    /// 与 JSON 载荷类型一致的字符串。
     pub fn as_str(self) -> &'static str {
         match self {
             Kind::File => "file",
             Kind::Text => "text",
             Kind::Stream => "stream",
+            Kind::Archive => "archive",
         }
     }
 
@@ -39,6 +42,7 @@ impl Kind {
             "file" => Some(Kind::File),
             "text" => Some(Kind::Text),
             "stream" => Some(Kind::Stream),
+            "archive" => Some(Kind::Archive),
             _ => None,
         }
     }
@@ -65,7 +69,9 @@ pub struct Metadata {
 pub struct TransferOffer {
     pub kind: Kind,
     pub name: String,
-    pub size: u64,
+    /// Only archives omit size. A zero-byte file still advertises Some(0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
 }
 
 /// 文件名长度上限（字节）。防止畸形元数据撑爆接收端路径。
@@ -100,7 +106,10 @@ pub fn validate_filename(filename: &str) -> Result<(), NameError> {
 impl TransferOffer {
     pub fn validate(&self) -> Result<(), String> {
         validate_filename(&self.name).map_err(|e| e.to_string())?;
-        if self.size > i64::MAX as u64 {
+        if (self.kind == Kind::Archive) != self.size.is_none() {
+            return Err("Only archive streams must omit size".into());
+        }
+        if self.size.is_some_and(|size| size > i64::MAX as u64) {
             return Err("File size exceeds the supported range".into());
         }
         Ok(())
@@ -140,6 +149,7 @@ pub fn hash_bytes(data: &[u8]) -> String {
 ///
 /// - `"-"` 或（空参数 + stdin 是管道）→ `Stream`
 /// - 参数是已存在的文件 → `File`（返回文件基名）
+/// - 参数是已存在的目录 → `Archive`（返回目录基名，打包时再生成包名）
 /// - 其余 → `Text`
 pub fn classify_input(arg: &str, is_stdin_piped: bool) -> (Kind, String) {
     if arg == "-" || (arg.is_empty() && is_stdin_piped) {
@@ -147,6 +157,16 @@ pub fn classify_input(arg: &str, is_stdin_piped: bool) -> (Kind, String) {
     }
     if std::path::Path::new(arg).is_file() {
         return (Kind::File, file_base(arg).to_string());
+    }
+    let path = std::path::Path::new(arg);
+    if path.is_dir() {
+        return (
+            Kind::Archive,
+            path.file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+        );
     }
     (Kind::Text, String::new())
 }
@@ -203,7 +223,11 @@ pub fn safe_destination_path(
     }
 
     // 4. 存在 → 尝试 base(i)ext，i = 1..=9999。
-    let ext = file_ext(&base);
+    let ext = if base.ends_with(".tar.zst") {
+        ".tar.zst"
+    } else {
+        file_ext(&base)
+    };
     let stem = base.strip_suffix(ext).unwrap_or(&base);
     for i in 1..=9999 {
         candidate = dir.join(format!("{stem}({i}){ext}"));
@@ -341,6 +365,10 @@ mod tests {
 
         // 真实文件 → File + 基名
         let dir = temp_dir("classify");
+        assert_eq!(
+            classify_input(dir.to_str().unwrap(), false).0,
+            Kind::Archive
+        );
         let f = dir.join("note.txt");
         fs::write(&f, "hi").unwrap();
         assert_eq!(

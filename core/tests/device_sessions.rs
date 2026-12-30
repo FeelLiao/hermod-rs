@@ -75,7 +75,7 @@ fn options(data: &[u8]) -> SessionOptions {
         offer: Some(TransferOffer {
             kind: Kind::Text,
             name: "message.txt".into(),
-            size: data.len() as u64,
+            size: Some(data.len() as u64),
         }),
         ..SessionOptions::sender_default()
     }

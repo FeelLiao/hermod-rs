@@ -2,7 +2,7 @@
 name = "hermod-android-plugin"
 links = "hermod-android-plugin"
 description = "Hermod Android platform plugin: dynamic colors, SAF, foreground service"
-version = "0.5.4"
+version = "0.5.5"
 edition = "2024"
 rust-version = "1.99.0"
 license = "MIT"

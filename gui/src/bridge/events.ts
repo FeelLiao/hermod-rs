@@ -24,9 +24,9 @@ export const events = {
   logsChanged: (handler: () => void): Promise<UnlistenFn> =>
     listen("logs-changed", () => handler()),
 
-  /** Windows 单文件拖拽；路径进入与文件选择相同的校验流程。 */
-  sendFileDropped: (handler: (payload: { path: string }) => void): Promise<UnlistenFn> =>
-    listen<{ path: string }>("send-file-dropped", (event) =>
+  /** 拖入的一组文件或目录与系统选择器共用校验流程。 */
+  sendFileDropped: (handler: (payload: { paths: string[] }) => void): Promise<UnlistenFn> =>
+    listen<{ paths: string[] }>("send-file-dropped", (event) =>
       handler(event.payload),
     ),
 };

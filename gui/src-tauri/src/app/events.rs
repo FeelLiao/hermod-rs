@@ -45,6 +45,7 @@ pub struct TransferStatePayload {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReceiptPayload {
+    pub archive: bool,
     pub inbox_id: Option<String>,
     pub file_name: String,
     pub size: u64,
@@ -61,7 +62,7 @@ pub struct SystemColorsPayload {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DroppedFilePayload {
-    pub path: String,
+    pub paths: Vec<String>,
 }
 
 pub fn emit_transfer_state(app: &AppHandle, payload: &TransferStatePayload) -> tauri::Result<()> {
@@ -98,15 +99,11 @@ pub fn emit_send_file_dropped<'a, I>(window: &tauri::Window, paths: I) -> tauri:
 where
     I: IntoIterator<Item = &'a Path>,
 {
-    let payload: Option<DroppedFilePayload> = paths.into_iter().next().and_then(|path| {
-        path.to_str().map(|p| DroppedFilePayload {
-            path: p.to_string(),
-        })
-    });
-    match payload {
-        Some(payload) => window.emit(SEND_FILE_DROPPED, payload),
-        None => Ok(()),
-    }
+    let paths = paths
+        .into_iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    window.emit(SEND_FILE_DROPPED, DroppedFilePayload { paths })
 }
 
 static HANDLE: std::sync::OnceLock<AppHandle> = std::sync::OnceLock::new();

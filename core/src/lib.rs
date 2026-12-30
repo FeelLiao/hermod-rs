@@ -8,7 +8,7 @@
 //! ```text
 //! 会合（signal）→ 密钥协商（crypto::cpace）→ 加密交换端点清单（含 TransferOffer）
 //!   → 建立传输（transport::quic）→ 直连流载荷（orchestrate）
-//!   → tx 发 N 字节 / rx 收满并回裁决
+//!   → tx 发定长载荷或未知总长的传输包 / rx 核验并回执
 //! ```
 //!
 //! # 公开模块
@@ -25,13 +25,14 @@
 //!   [`session::sender_session`]（tx）/ [`session::receiver_session`]（rx）。
 //!   它把「信令 → CPace → bundle 加密交换 → 传输 establish」串成一跳，并返回
 //!   一次性会话凭证（两端从 K 派生，见 [`crypto::kdf::derive_http_token`]）。
+//! - [`archive`]：多文件和目录的流式 TAR + Zstandard 打包、按需导出。
 //! - [`transfer`]：载荷元数据（`Kind`/文件名/大小/SHA-256）、输入分类、
 //!   文件名卫生校验、目标路径安全校验、临时文件路径。
 //! - [`config`]：与 Go 版兼容的配置 schema（YAML 键、默认值、Server URL 规范化）。
 //! - [`orchestrate`]：传输编排——把传输连接与直连流帧组合成完整的 tx/rx 主流程：
 //!   - [`orchestrate::send_file`] / [`orchestrate::send_text`]：tx 发文件/文本
 //!     （均带可选进度回调）；
-//!   - [`orchestrate::receive`]：rx 收满 offer 声明的字节数 → 校验 SHA-256 → 原子改名；
+//!   - [`orchestrate::receive`]：rx 收满指定字节或读到完整结束帧 → 校验 → 原子改名；
 //!   - [`orchestrate::serve_file`]：tx 侧「连接 + 帧」组合（供自定义流程使用）。
 //!
 //! # 典型用法（嵌入式）
@@ -61,6 +62,7 @@
 //! 注意：真实的通道绑定密钥必须来自 CPace 握手（[`crypto::cpace`]）后的
 //! [`crypto::kdf::derive_wg_psk`]，上面 `k = [0u8; 32]` 只是占位。
 
+pub mod archive;
 pub mod config;
 pub mod contacts;
 pub mod crypto;

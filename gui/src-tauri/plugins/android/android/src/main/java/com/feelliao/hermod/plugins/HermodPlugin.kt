@@ -151,8 +151,10 @@ class HermodPlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun listSendDirectory(invoke: Invoke) {
         background(invoke, "list selected folder") {
-            selections.listDirectory(File(invoke.getArgs().getString("path")))
-            null
+            val entries = selections.listDirectory(File(invoke.getArgs().getString("path")))
+            val children = JSONArray()
+            for ((name, directory) in entries) children.put(JSONArray().put(name).put(directory))
+            JSObject().put("children", children)
         }
     }
 

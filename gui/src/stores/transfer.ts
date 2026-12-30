@@ -3,6 +3,7 @@ import { reactive } from "vue";
 import type { ReceiptPayload, TransferPhase, TransferState } from "@/bridge/types";
 
 export interface TransferStore {
+  ipFamily: "IPv4" | "IPv6" | null;
   direction: TransferState["direction"];
   phase: TransferPhase;
   /** 传输码（发送侧 on_ready 后由 Rust 事件下发）。 */
@@ -16,6 +17,7 @@ export interface TransferStore {
 }
 
 export const transferStore = reactive<TransferStore>({
+  ipFamily: null,
   direction: null,
   phase: "idle",
   code: null,
@@ -42,6 +44,7 @@ export function isTransferFinished(phase: TransferPhase): boolean {
 
 /** Snapshot and live events share the same fields. Rust omits empty optional fields. */
 export function applyTransferState(state: TransferState): void {
+  transferStore.ipFamily = state.ipFamily ?? null;
   transferStore.direction = state.direction;
   transferStore.phase = state.phase;
   transferStore.code = state.code ?? null;
@@ -59,6 +62,7 @@ export function showTransferStatus(direction: NonNullable<TransferState["directi
 }
 
 export function resetTransfer(): void {
+  transferStore.ipFamily = null;
   transferStore.direction = null;
   transferStore.phase = "idle";
   transferStore.code = null;

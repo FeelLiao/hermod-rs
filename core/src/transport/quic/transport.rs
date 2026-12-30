@@ -424,6 +424,11 @@ impl QuicConnection {
         let rx = self.handshake.take().ok_or(QuicError::Closed)?;
         let conn = rx.await.map_err(|_| QuicError::Closed)??;
         self.conn = Some(conn.clone());
+        // Set this synchronously: small files can finish before the first stats tick.
+        self.stats.update(NetworkStats {
+            ip_family: Some(peer_family(conn.remote_address())),
+            ..Default::default()
+        });
         self.start_stats_task(conn.clone());
         Ok(conn)
     }
@@ -445,6 +450,7 @@ impl QuicConnection {
                     _ = tick.tick() => {
                         let s = conn.stats();
                         stats.update(NetworkStats {
+                            ip_family: Some(peer_family(conn.remote_address())),
                             wire_bytes: s.udp_tx.bytes,
                             sent_packets: s.path.sent_packets,
                             lost_bytes: s.path.lost_bytes,
@@ -458,6 +464,14 @@ impl QuicConnection {
                 }
             }
         });
+    }
+}
+
+fn peer_family(peer: SocketAddr) -> &'static str {
+    if crate::transport::network::canonical(peer).is_ipv4() {
+        "IPv4"
+    } else {
+        "IPv6"
     }
 }
 
@@ -825,6 +839,17 @@ fn transport_config(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn family_uses_actual_peer_and_normalizes_mapped_ipv4() {
+        for (ip, family) in [
+            ("127.0.0.1:42", "IPv4"),
+            ("[::ffff:127.0.0.1]:42", "IPv4"),
+            ("[::1]:42", "IPv6"),
+        ] {
+            assert_eq!(super::peer_family(ip.parse().unwrap()), family);
+        }
+    }
+
     use super::*;
     use std::net::SocketAddrV6;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

@@ -344,6 +344,66 @@ async fn different_chunks_interoperate_with_bounded_data_streams() {
 }
 
 #[tokio::test]
+async fn picker_authorized_handles_support_both_single_and_parallel_file_transfers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("provider-data");
+    let data: Vec<u8> = (0..16 * 1024 * 1024 + 37)
+        .map(|i| (i % 251) as u8)
+        .collect();
+    std::fs::write(&source, &data).unwrap();
+    for streams in [1, 4] {
+        let tuning = ConnectionTuning {
+            streams: Some(streams),
+            slice_size: 4 * 1024 * 1024,
+            ..Default::default()
+        };
+        let (mut tx, mut rx) = memory_pair(tuning, tuning);
+        let offer = TransferOffer {
+            kind: Kind::File,
+            name: format!("received-{streams}.bin"),
+            size: Some(data.len() as u64),
+        };
+        let path = source.clone();
+        let opens = Arc::new(AtomicUsize::new(0));
+        let count = opens.clone();
+        let executor = std::thread::current().id();
+        let opts = ServeOptions {
+            kind: offer.kind,
+            name: offer.name.clone(),
+            size: offer.size,
+            source: PayloadSource::Reopen(Arc::new(move || {
+                assert_ne!(std::thread::current().id(), executor);
+                count.fetch_add(1, Ordering::Relaxed);
+                std::fs::File::open(&path)
+            })),
+            progress: None,
+        };
+        let (sent, received) = tokio::time::timeout(Duration::from_secs(20), async {
+            tokio::join!(
+                serve_file(&mut tx, opts),
+                receive(
+                    &mut rx,
+                    tmp.path(),
+                    ReceiveOptions {
+                        offer: Some(&offer),
+                        peer_multi_stream: true,
+                        ..Default::default()
+                    }
+                ),
+            )
+        })
+        .await
+        .unwrap();
+        assert!(sent.unwrap().verified);
+        assert_eq!(std::fs::read(received.unwrap().path).unwrap(), data);
+        // One source for single mode. In multi mode one independent source
+        // per slice, plus the sequential hash reader for the control stream.
+        assert_eq!(rx.opened > 1, streams > 1);
+        assert_eq!(opens.load(Ordering::Relaxed), rx.opened);
+    }
+}
+
+#[tokio::test]
 async fn nonseekable_sender_forces_single_even_with_stream_override() {
     let tuning = ConnectionTuning {
         streams: Some(8),

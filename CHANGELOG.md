@@ -6,6 +6,19 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.5.6] - 2026-12-31
+
+### Fixed
+
+- Use the Windows system picker and its access grants to read selections and export inbox items in the Microsoft Store build.
+- Keep Android tab content at a stable width and restore each tab's scroll position without showing two pages at once.
+- Exclude time spent waiting for a peer from the displayed transfer rate.
+
+### Changed
+
+- Show the connected peer's actual IPv4 or IPv6 protocol in the transfer card and CLI.
+- Reduce folder transfer overhead by batching archive writes and reading Android directory entries without creating temporary files for each child. The default Zstd level remains 1.
+
 ## [0.5.5] - 2026-12-30
 
 ### Changed

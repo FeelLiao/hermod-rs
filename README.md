@@ -35,9 +35,9 @@ On Windows, look for [HermodTransfer by FeelLiao](https://apps.microsoft.com/det
 
 Connect both devices to the **same IPv4 LAN** or use **mutually reachable IPv6**. Both must reach the same signaling server and allow direct UDP traffic. For a first test, try your home Wi-Fi.
 
-1. On the sending device, open **Send**, add files or folders and select **Generate code**. On Windows you can also drop several files and folders onto the window.
+1. On the sending device, open **Send**, add files or folders and select **Generate code**. In the Microsoft Store build, use **Choose files** or **Choose folder** to grant access. Unpackaged Windows builds also support drag and drop.
 2. Share the **complete code** privately with the intended recipient. On the other device, open **Receive**, enter the code and select **Receive**.
-3. Keep both apps open until verification finishes. In **Receive → Inbox**, choose **Export** for a file or **Extract to folder** or **Save archive** for a package. Each action keeps the original in the inbox.
+3. The transfer card shows whether the connection uses IPv4 or IPv6. Keep both apps open until verification finishes. In **Receive → Inbox**, choose **Export** for a file or **Extract to folder** or **Save archive** for a package. Each action keeps the original in the inbox.
 
 **Sending to the same device often?** Enable **Pair with this device** on both ends before starting. Next time, start sending first, then pick the sender under **Receive from**. Pairing never gives the other device access to browse your files.
 
@@ -51,6 +51,7 @@ Connect both devices to the **same IPv4 LAN** or use **mutually reachable IPv6**
 | The code works but the transfer stalls | Check for guest Wi-Fi isolation, UDP firewall rules and matching IP family settings. Update both clients. Hermod has no file relay or public IPv4 NAT traversal. |
 | A paired device is unavailable | Start a send on the other device and check that both have an active pairing on the same server. Try a code if the server lacks device support. |
 | The file is missing from Downloads | Open **Receive → Inbox** and export the verified file. Export keeps the inbox copy. |
+| The Store app keeps asking where to export | Select the default export folder again in Settings so Windows can remember the permission. Extraction also needs space for a temporary uncompressed copy on the app data drive. |
 | Android stalls while preparing a file | A single file or an archive member with an unknown size may need temporary space. Check free space and keep Hermod in the foreground. |
 | Android 17 or later cannot connect on Wi-Fi | Allow Nearby devices for Hermod in Android settings. The app requests local network access when you start a transfer. |
 | Browsing slows while sending | A full upload queue can delay other requests. Consider router SQM/AQM or external traffic shaping. |

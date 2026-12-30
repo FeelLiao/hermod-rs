@@ -108,6 +108,10 @@ pub struct Receipt {
     pub kind: crate::transfer::Kind,
 }
 
+/// 在阻塞线程上调用。每次必须返回独立的、初始偏移为零的可读文件句柄。
+/// 同一文件的多个切片和哈希读取会并发进行，不能共享文件偏移。
+pub type FileOpener = Arc<dyn Fn() -> io::Result<std::fs::File> + Send + Sync>;
+
 /// tx 侧载荷来源。
 ///
 /// 文件路径支持按切片 seek（多流模式的前提）；顺序流（stdin/内存/文档流）
@@ -115,8 +119,28 @@ pub struct Receipt {
 pub enum PayloadSource {
     /// 可随机访问的本地文件。
     File(std::path::PathBuf),
+    /// 通过系统文件选择器授权的可随机访问文件，无需直接访问本地路径。
+    Reopen(FileOpener),
     /// 顺序流（边发边读，不整体进内存）。
     Stream(Box<dyn AsyncRead + Unpin + Send>),
+}
+
+impl PayloadSource {
+    fn into_opener(self) -> Result<FileOpener, OrchestrateError> {
+        match self {
+            Self::File(path) => Ok(Arc::new(move || std::fs::File::open(&path))),
+            Self::Reopen(open) => Ok(open),
+            Self::Stream(_) => Err(OrchestrateError::Protocol("source is not seekable".into())),
+        }
+    }
+}
+
+async fn open_source(open: FileOpener) -> Result<tokio::fs::File, OrchestrateError> {
+    tokio::task::spawn_blocking(move || open())
+        .await
+        .map_err(|error| OrchestrateError::Io(io::Error::other(error)))?
+        .map(tokio::fs::File::from_std)
+        .map_err(classify_io)
 }
 
 /// tx 侧载荷元数据与来源（size/name/kind 必须真实，且已经
@@ -397,16 +421,9 @@ where
     S: AsyncRead + AsyncWrite + Unpin + Send,
 {
     // 1) 精确写 size 字节载荷，边发边算 SHA-256（来源经预读）
-    let source = std::mem::replace(
-        &mut opts.source,
-        PayloadSource::Stream(Box::new(tokio::io::empty())),
-    );
-    let mut body = match source {
+    let mut body = match opts.source {
         PayloadSource::Stream(reader) => prefetch(reader, tuning),
-        PayloadSource::File(path) => {
-            let file = tokio::fs::File::open(&path).await.map_err(classify_io)?;
-            prefetch(file, tuning)
-        }
+        source => prefetch(open_source(source.into_opener()?).await?, tuning),
     };
     let mut hasher = Sha256::new();
     let mut written: u64 = 0;
@@ -487,18 +504,10 @@ where
     let slice_count = u64::from(u32::from_le_bytes(plan[8..12].try_into().unwrap()));
     validate_plan(size, slice_size, slice_count)?;
     // 2) 源必须可 seek（对端能力标志保证了这一点；防御性再查一次）
-    let path = match std::mem::replace(
-        &mut opts.source,
-        PayloadSource::Stream(Box::new(tokio::io::empty())),
-    ) {
-        PayloadSource::File(path) => path,
-        PayloadSource::Stream(_) => {
-            return Err(OrchestrateError::Protocol("source is not seekable".into()));
-        }
-    };
+    let open = opts.source.into_opener()?;
 
     // 3) 本地哈希：独立任务顺序读源文件（与发送并行；页缓存让二次读很便宜）
-    let hash_task = hash_file(path.clone(), size, tuning);
+    let hash_task = hash_file(open.clone(), size, tuning);
 
     // 4) 逐个接受切片流，按对端的索引 seek 发送对应切片
     let sent = Arc::new(AtomicU64::new(0));
@@ -532,10 +541,14 @@ where
                 accepted += 1;
                 let offset = index * slice_size;
                 let len = (size - offset).min(slice_size);
-                let (path2, sent2) = (path.clone(), sent.clone());
-                tasks.push(
-                    async move { serve_slice(path2, stream, offset, len, sent2, tuning).await },
-                );
+                tasks.push(serve_slice(
+                    open.clone(),
+                    stream,
+                    offset,
+                    len,
+                    sent.clone(),
+                    tuning,
+                ));
                 continue;
             }
             tokio::select! {
@@ -565,7 +578,7 @@ where
 
 /// tx：发送一个切片——seek 到偏移，精确写 len 字节（进度进共享计数）。
 async fn serve_slice<S>(
-    path: std::path::PathBuf,
+    open: FileOpener,
     mut stream: S,
     offset: u64,
     len: u64,
@@ -575,7 +588,7 @@ async fn serve_slice<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin + Send,
 {
-    let mut file = tokio::fs::File::open(&path).await.map_err(classify_io)?;
+    let mut file = open_source(open).await?;
     file.seek(io::SeekFrom::Start(offset))
         .await
         .map_err(classify_io)?;
@@ -600,11 +613,11 @@ where
 
 /// 顺序读整个文件并计算 SHA-256（tx 多流模式下的本地核算，与发送并行）。
 async fn hash_file(
-    path: std::path::PathBuf,
+    open: FileOpener,
     size: u64,
     tuning: ConnectionTuning,
 ) -> Result<[u8; 32], OrchestrateError> {
-    let mut file = tokio::fs::File::open(&path).await.map_err(classify_io)?;
+    let mut file = open_source(open).await?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; tuning.chunk.max(1)];
     let mut remaining = size;

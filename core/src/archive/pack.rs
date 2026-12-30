@@ -1,4 +1,4 @@
-use super::{Budget, component, invalid, validate_level};
+use super::{BLOCK, Budget, component, invalid, validate_level};
 use crate::{
     orchestrate::PayloadSource,
     transfer::{Kind, TransferOffer},
@@ -6,9 +6,9 @@ use crate::{
 use bytes::Bytes;
 use futures_util::StreamExt;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs::{self, File},
-    io::{self, Read, Write},
+    io::{self, BufReader, Read, Write},
     path::{Path, PathBuf},
 };
 use tokio::sync::mpsc;
@@ -19,7 +19,7 @@ pub fn prepare(paths: Vec<PathBuf>, level: i32) -> io::Result<(TransferOffer, Pa
     prepare_with_provider(
         paths,
         level,
-        |_| Ok(()),
+        |_| Ok(None),
         |path| {
             #[cfg(unix)]
             let file = {
@@ -42,7 +42,7 @@ pub fn prepare(paths: Vec<PathBuf>, level: i32) -> io::Result<(TransferOffer, Pa
             #[cfg(not(any(unix, windows)))]
             let file = File::open(path)?;
             let meta = file.metadata()?;
-            if !meta.is_file() {
+            if is_directory(path, &meta)? {
                 return Err(invalid("expected a regular file"));
             }
             Ok((meta.len(), file))
@@ -50,8 +50,13 @@ pub fn prepare(paths: Vec<PathBuf>, level: i32) -> io::Result<(TransferOffer, Pa
     )
 }
 
-/// A document provider may populate each directory on demand and supply a
-/// descriptor and TAR length instead of opening its placeholder (Android SAF).
+/// Virtual children as (single name, is_directory). An empty directory must
+/// return `Some(vec![])`. Only `None` delegates to the local filesystem.
+pub type ProviderListing = Option<Vec<(String, bool)>>;
+
+/// A document provider can list a physical selection's virtual descendants
+/// and supply a descriptor and TAR length without creating child placeholders.
+/// Each directory beneath a virtual listing must also have a virtual listing.
 /// Both callbacks run on the blocking worker after the peer is ready.
 pub fn prepare_with_provider<L, F>(
     paths: Vec<PathBuf>,
@@ -60,27 +65,77 @@ pub fn prepare_with_provider<L, F>(
     open: F,
 ) -> io::Result<(TransferOffer, PayloadSource)>
 where
-    L: Fn(&Path) -> io::Result<()> + Send + 'static,
+    L: Fn(&Path) -> io::Result<ProviderListing> + Send + 'static,
+    F: Fn(&Path) -> io::Result<(u64, File)> + Send + 'static,
+{
+    let roots = paths.into_iter().map(|path| {
+        let directory = check_type(&path)?;
+        Ok((fs::canonicalize(path)?, directory))
+    });
+    prepare_roots(roots, Origin::Local, level, list, open)
+}
+
+/// Archive picker-authorized virtual roots as (absolute path, is_directory).
+/// The caller must validate authorization and reject links at the provider.
+/// Paths are identifiers only. No filesystem access or fallback is performed
+/// for roots or descendants, even when the listing callback returns `None`.
+pub fn prepare_virtual<L, F>(
+    paths: Vec<(PathBuf, bool)>,
+    level: i32,
+    list: L,
+    open: F,
+) -> io::Result<(TransferOffer, PayloadSource)>
+where
+    L: Fn(&Path) -> io::Result<ProviderListing> + Send + 'static,
+    F: Fn(&Path) -> io::Result<(u64, File)> + Send + 'static,
+{
+    let roots = paths.into_iter().map(|(path, directory)| {
+        if !path.is_absolute()
+            || path.to_str().is_none_or(|s| {
+                s.split(std::path::is_separator)
+                    .any(|part| matches!(part, "." | ".."))
+            })
+        {
+            return Err(invalid("expected a normalized absolute provider path"));
+        }
+        name(&path)?;
+        Ok((path, directory))
+    });
+    prepare_roots(roots, Origin::Virtual, level, list, open)
+}
+
+fn prepare_roots<L, F>(
+    paths: impl ExactSizeIterator<Item = io::Result<(PathBuf, bool)>>,
+    origin: Origin,
+    level: i32,
+    list: L,
+    open: F,
+) -> io::Result<(TransferOffer, PayloadSource)>
+where
+    L: Fn(&Path) -> io::Result<ProviderListing> + Send + 'static,
     F: Fn(&Path) -> io::Result<(u64, File)> + Send + 'static,
 {
     validate_level(level)?;
-    if paths.is_empty() || paths.len() > super::MAX_ENTRIES {
+    if paths.len() == 0 || paths.len() > super::MAX_ENTRIES {
         return Err(invalid("invalid selection size"));
     }
     let mut inputs = Vec::new();
-    let mut seen = HashSet::new();
-    for path in paths {
-        check_type(&path)?;
-        let path = fs::canonicalize(path)?;
-        if seen.insert(path.clone()) {
-            inputs.push(path);
+    let mut seen = HashMap::new();
+    for item in paths {
+        let (path, directory) = item?;
+        match seen.insert(path.clone(), directory) {
+            Some(previous) if previous != directory => {
+                return Err(invalid("conflicting root types"));
+            }
+            Some(_) => (),
+            None => inputs.push((path, directory)),
         }
     }
     // Parent selections subsume children, independent of the selection order.
-    inputs.retain(|p| !p.ancestors().skip(1).any(|a| seen.contains(a)));
-    let single_dir = inputs.len() == 1 && inputs[0].is_dir();
+    inputs.retain(|(p, _)| !p.ancestors().skip(1).any(|a| seen.get(a) == Some(&true)));
+    let single_dir = inputs.len() == 1 && inputs[0].1;
     let root = if single_dir {
-        name(&inputs[0])?.to_owned()
+        name(&inputs[0].0)?.to_owned()
     } else {
         let random = getrandom::u32().map_err(io::Error::other)?;
         format!("Hermod-{random:08x}")
@@ -92,9 +147,16 @@ where
         size: None,
     };
     let blocks = futures_util::stream::once(async move {
-        let (sender, receiver) = mpsc::channel::<Bytes>(4);
+        let (sender, receiver) = mpsc::channel::<Bytes>(2);
         let worker = tokio::task::spawn_blocking(move || {
-            let mut encoder = zstd::Encoder::new(Output(sender), level)?;
+            // Match the wire block size instead of splitting each Zstd block
+            // across multiple 32 KiB messages and waking the sender for each.
+            let mut encoder =
+                zstd::Encoder::with_writer(zstd::stream::zio::Writer::new_with_capacity(
+                    Output(sender),
+                    zstd::stream::raw::Encoder::new(level)?,
+                    BLOCK,
+                ));
             encoder.include_checksum(true)?;
             let mut pack = Package {
                 writer: tar::Builder::new(encoder),
@@ -106,17 +168,20 @@ where
             // Put a real Zstd block on the wire before opening the first member.
             pack.writer.get_mut().flush()?;
             if single_dir {
-                pack.children(&inputs[0], &root)?;
+                pack.children(&inputs[0].0, &root, origin)?;
             } else {
                 let mut taken = HashSet::new();
-                for path in inputs {
+                for (path, directory) in inputs {
+                    if origin == Origin::Local && check_type(&path)? != directory {
+                        return Err(invalid("file type changed since selection"));
+                    }
                     let base = name(&path)?;
                     let mut candidate = base.to_owned();
                     let mut index = 1;
                     while !taken.insert(candidate.to_lowercase()) {
                         index += 1;
                         candidate = match path.extension().and_then(|s| s.to_str()) {
-                            Some(ext) if path.is_file() => {
+                            Some(ext) if !directory => {
                                 let stem = &base[..base.len() - ext.len() - 1];
                                 format!("{stem} ({index}).{ext}")
                             }
@@ -124,7 +189,7 @@ where
                         };
                     }
                     component(&candidate)?;
-                    pack.entry(&path, &format!("{root}/{candidate}"))?;
+                    pack.entry(&path, &format!("{root}/{candidate}"), directory, origin)?;
                 }
             }
             pack.writer.into_inner()?.finish()?;
@@ -158,7 +223,10 @@ fn name(path: &Path) -> io::Result<&str> {
 }
 
 fn check_type(path: &Path) -> io::Result<bool> {
-    let m = path.symlink_metadata()?;
+    is_directory(path, &path.symlink_metadata()?)
+}
+
+fn is_directory(path: &Path, m: &fs::Metadata) -> io::Result<bool> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -198,7 +266,23 @@ struct Package<L, F> {
     list: L,
     open: F,
 }
-impl<L: Fn(&Path) -> io::Result<()>, F: Fn(&Path) -> io::Result<(u64, File)>> Package<L, F> {
+
+#[derive(Clone, Copy, PartialEq)]
+enum Origin {
+    Local,
+    Virtual,
+}
+
+fn reserve(taken: &mut HashSet<String>, name: &str) -> io::Result<()> {
+    if !taken.insert(name.to_lowercase()) {
+        return Err(invalid(format!("case-insensitive name collision: {name}")));
+    }
+    Ok(())
+}
+
+impl<L: Fn(&Path) -> io::Result<ProviderListing>, F: Fn(&Path) -> io::Result<(u64, File)>>
+    Package<L, F>
+{
     fn directory(&mut self, member: &str) -> io::Result<()> {
         self.budget.add(member, 0)?;
         let mut header = tar::Header::new_gnu();
@@ -207,29 +291,60 @@ impl<L: Fn(&Path) -> io::Result<()>, F: Fn(&Path) -> io::Result<(u64, File)>> Pa
         header.set_size(0);
         self.writer.append_data(&mut header, member, io::empty())
     }
-    fn children(&mut self, path: &Path, parent: &str) -> io::Result<()> {
-        if !check_type(path)? {
+    fn children(&mut self, path: &Path, parent: &str, origin: Origin) -> io::Result<()> {
+        if origin == Origin::Local && !check_type(path)? {
             return Err(invalid("directory changed since selection"));
         }
-        (self.list)(path)?;
         let mut taken = HashSet::new();
-        for child in fs::read_dir(path)? {
-            let path = child?.path();
-            let n = name(&path)?;
-            if !taken.insert(n.to_lowercase()) {
-                return Err(invalid(format!("case-insensitive name collision: {n}")));
+        if let Some(children) = (self.list)(path)? {
+            if children.len() > super::MAX_ENTRIES - self.budget.entries {
+                return Err(invalid("archive exceeds entry limit"));
             }
-            self.entry(&path, &format!("{parent}/{n}"))?;
+            // Never resolve provider names on disk, even if a local file with
+            // the same name happens to exist underneath the selected root.
+            for (n, _) in &children {
+                component(n)?;
+                reserve(&mut taken, n)?;
+            }
+            drop(taken);
+            for (n, dir) in children {
+                self.entry(
+                    &path.join(&n),
+                    &format!("{parent}/{n}"),
+                    dir,
+                    Origin::Virtual,
+                )?;
+            }
+            return Ok(());
+        }
+        if origin == Origin::Virtual {
+            return Err(invalid("missing virtual directory listing"));
+        }
+        for child in fs::read_dir(path)? {
+            let child = child?;
+            let path = child.path();
+            let n = name(&path)?;
+            reserve(&mut taken, n)?;
+            // DirEntry caches the file attributes returned by FindNextFile
+            // on Windows. Still recheck directories and opened file handles.
+            let dir = is_directory(&path, &child.metadata()?)?;
+            self.entry(&path, &format!("{parent}/{n}"), dir, Origin::Local)?;
         }
         Ok(())
     }
-    fn entry(&mut self, path: &Path, member: &str) -> io::Result<()> {
+    fn entry(
+        &mut self,
+        path: &Path,
+        member: &str,
+        directory: bool,
+        origin: Origin,
+    ) -> io::Result<()> {
         if self.writer.get_ref().get_ref().0.is_closed() {
             return Err(io::ErrorKind::BrokenPipe.into());
         }
-        if check_type(path)? {
+        if directory {
             self.directory(member)?;
-            return self.children(path, member);
+            return self.children(path, member, origin);
         }
         let (size, mut file) = (self.open)(path)?;
         self.budget.add(member, size)?;
@@ -238,7 +353,17 @@ impl<L: Fn(&Path) -> io::Result<()>, F: Fn(&Path) -> io::Result<(u64, File)>> Pa
         header.set_mode(0o644);
         header.set_size(size);
         let mut content = (&mut file).take(size);
-        self.writer.append_data(&mut header, member, &mut content)?;
+        // tar copies via a small dyn Read buffer. Read ahead only on larger
+        // members, keeping the size guard beneath the buffer for provider FDs.
+        if size >= BLOCK as u64 {
+            self.writer.append_data(
+                &mut header,
+                member,
+                BufReader::with_capacity(BLOCK, &mut content),
+            )?;
+        } else {
+            self.writer.append_data(&mut header, member, &mut content)?;
+        }
         if content.limit() != 0 || file.read(&mut [0u8; 1])? != 0 {
             return Err(invalid(format!(
                 "file size changed during transfer: {member}"

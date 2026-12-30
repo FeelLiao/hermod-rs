@@ -2,6 +2,7 @@ import { computed, reactive } from "vue";
 import { commands } from "@/bridge/commands";
 import type { SendFileInfo } from "@/bridge/types";
 import { i18n } from "@/i18n";
+import { appStore } from "@/stores/app";
 import { isTransferBusy, resetTransfer, transferStore } from "@/stores/transfer";
 import { toast } from "@/ui/shared/toast";
 import { checkLocalNetwork } from "./localNetwork";
@@ -21,7 +22,7 @@ export const editingDisabled = computed(() =>
 );
 
 function releaseUnused(paths: string[]) {
-  if (__HERMOD_PLATFORM__ === "android" && paths.length) {
+  if (paths.length && appStore.requiresPicker) {
     void commands.cleanupSelection(paths).catch(() => toast.warning(i18n.global.t("transfer.cleanupFailed")));
   }
 }
@@ -43,6 +44,10 @@ export function clearSelection() {
 // Never commit a partial batch if any of the inputs is inaccessible.
 export async function addItems(source: "files" | "folder" | string[]): Promise<boolean> {
   const { t } = i18n.global;
+  if (Array.isArray(source) && appStore.platform === "windows" && appStore.requiresPicker) {
+    toast.warning(t("transfer.windowsGrant"));
+    return false;
+  }
   if (editingDisabled.value) {
     toast.warning(t("transfer.alreadyBusy"));
     return false;
@@ -78,7 +83,11 @@ export async function addItems(source: "files" | "folder" | string[]): Promise<b
     return true;
   } catch (error) {
     releaseUnused(unique);
-    toast.error(t("transfer.error", { error: String(error) }));
+    if (String(error).includes("WINDOWS_PICKER_REQUIRED")) {
+      toast.warning(t("transfer.windowsGrant"));
+    } else {
+      toast.error(t("transfer.error", { error: String(error) }));
+    }
     return false;
   } finally {
     selection.picking = false;

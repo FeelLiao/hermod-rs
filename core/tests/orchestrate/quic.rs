@@ -29,6 +29,106 @@ async fn connected_pair() -> (QuicConnection, QuicConnection) {
     (tx_conn, rx_conn)
 }
 
+/// cargo test --release -p hermod-core --test orchestrate archive_throughput -- --ignored --nocapture
+/// Warm the page cache, then time the packer alone and the full verified QUIC
+/// exchange separately. Setup, key exchange and extraction are outside the timers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "manual directory transfer benchmark"]
+async fn archive_throughput() {
+    use hermod_core::{
+        archive::{DEFAULT_LEVEL, prepare},
+        orchestrate::{PayloadSource, ServeOptions, serve_file},
+    };
+    use std::{fs, time::Instant};
+    use tokio::io::AsyncReadExt;
+
+    const MIB: usize = 1024 * 1024;
+    for (case, files, bytes) in [
+        ("small", 2048, 4096),
+        ("binary", 4, 16 * MIB),
+        ("text", 4, 16 * MIB),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join(case);
+        let out = tmp.path().join("received");
+        fs::create_dir(&src).unwrap();
+        let mut state = 12345u32;
+        let mut data = vec![0u8; bytes];
+        for i in 0..files {
+            for (index, byte) in data.iter_mut().enumerate() {
+                *byte = if case == "text" {
+                    b"Hello Hermod!\n"[index % 14]
+                } else {
+                    state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    (state >> 24) as u8
+                };
+            }
+            fs::write(src.join(format!("file-{i:05}")), &data).unwrap();
+        }
+        drop(data);
+
+        let mut buffer = vec![0; 128 * 1024];
+        for round in 0..6 {
+            let start = Instant::now();
+            let (_, PayloadSource::Stream(mut reader)) =
+                prepare(vec![src.clone()], DEFAULT_LEVEL).unwrap()
+            else {
+                unreachable!();
+            };
+            let mut compressed = reader.read(&mut buffer).await.unwrap();
+            let first_us = start.elapsed().as_micros();
+            let mut blocks = 1;
+            loop {
+                let n = reader.read(&mut buffer).await.unwrap();
+                if n == 0 {
+                    break;
+                }
+                compressed += n;
+                blocks += 1;
+            }
+            let pack_ms = start.elapsed().as_secs_f64() * 1000.;
+
+            let (mut tx, mut rx) = connected_pair().await;
+            let start = Instant::now();
+            let (offer, source) = prepare(vec![src.clone()], DEFAULT_LEVEL).unwrap();
+            let (sent, received) = tokio::join!(
+                serve_file(
+                    &mut tx,
+                    ServeOptions {
+                        kind: offer.kind,
+                        name: offer.name.clone(),
+                        size: offer.size,
+                        source,
+                        progress: None,
+                    }
+                ),
+                receive(
+                    &mut rx,
+                    &out,
+                    ReceiveOptions {
+                        offer: Some(&offer),
+                        ..Default::default()
+                    }
+                )
+            );
+            let quic_ms = start.elapsed().as_secs_f64() * 1000.;
+            let sent = sent.unwrap();
+            let receipt = received.unwrap();
+            assert!(sent.verified);
+            assert_eq!(sent.sha256, receipt.sha256);
+            assert_eq!(sent.size, compressed as u64);
+            fs::remove_file(receipt.path).unwrap();
+            tx.shutdown().await.unwrap();
+            rx.shutdown().await.unwrap();
+            if round > 0 {
+                eprintln!(
+                    "{case} round={round} pack_ms={pack_ms:.2} quic_ms={quic_ms:.2} first_us={first_us} blocks={blocks} bytes={compressed}"
+                );
+            }
+        }
+    }
+}
+
 /// 终极 e2e：两个 QuicTransport + 单流帧，完整搬运一段文本并裁决。
 #[tokio::test]
 async fn end_to_end_file_transfer() {
@@ -62,6 +162,12 @@ async fn end_to_end_file_transfer() {
     );
 
     assert!(serve_out.verified);
+    for conn in [&tx_conn, &rx_conn] {
+        assert_eq!(
+            conn.network_stats().unwrap().snapshot().ip_family,
+            Some("IPv6")
+        );
+    }
     assert_eq!(std::fs::read(&receipt.path).unwrap(), data.as_bytes());
     assert_eq!(receipt.sha256, hash_bytes(data.as_bytes()));
     assert_eq!(receipt.path.file_name().unwrap(), "hello.txt");

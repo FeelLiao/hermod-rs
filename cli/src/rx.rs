@@ -98,7 +98,9 @@ pub async fn run(
     let received = Arc::new(AtomicU64::new(0));
     let pb2 = pb.clone();
     let got2 = received.clone();
+    let mut show_path = progress::path_reporter(rx.conn.network_stats());
     let mut on_progress = move |n: u64| {
+        show_path();
         pb2.set_position(n);
         // 多流定时回调可能重复同一累计值；只有真实字节进展才重置看门狗。
         if n > got2.fetch_max(n, Ordering::Relaxed) {

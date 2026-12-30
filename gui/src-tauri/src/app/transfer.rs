@@ -126,6 +126,7 @@ impl TransferManager {
                 .and_then(|task| task.state.lock().ok().and_then(|s| s.clone()))
         });
         last.unwrap_or(TransferStatePayload {
+            ip_family: None,
             direction: None,
             phase: "idle".into(),
             code: None,
@@ -142,6 +143,7 @@ impl TransferManager {
 /// 进度/状态上报：节流 + 快照 + 事件。
 #[derive(Clone)]
 pub struct Reporter {
+    network: Option<hermod_core::transport::NetworkStatsHandle>,
     app: AppHandle,
     direction: TransferDirection,
     slot: StateSlot,
@@ -152,12 +154,20 @@ pub struct Reporter {
 impl Reporter {
     pub fn new(app: AppHandle, slot: StateSlot, direction: TransferDirection) -> Self {
         Self {
+            network: None,
             app,
             direction,
             slot,
             throttle: Arc::new(AtomicU64::new(0)),
             started: Instant::now(),
         }
+    }
+
+    fn connected(mut self, conn: &impl TransportConnection) -> Self {
+        self.network = conn.network_stats();
+        self.started = Instant::now();
+        self.throttle.store(0, Ordering::Relaxed);
+        self
     }
 
     fn report(&self, mut payload: TransferStatePayload, force: bool) {
@@ -188,6 +198,10 @@ impl Reporter {
         receipt: Option<ReceiptPayload>,
     ) -> TransferStatePayload {
         TransferStatePayload {
+            ip_family: self
+                .network
+                .as_ref()
+                .and_then(|net| net.snapshot().ip_family),
             direction: Some(self.direction),
             phase: phase.into(),
             code,
@@ -277,7 +291,20 @@ pub struct SendTask {
 impl SendTask {
     /// 校验文件、生成传输码并启动任务。
     pub fn start(self) -> Result<(), String> {
-        let (offer, source) = if let [path] = self.paths.as_slice()
+        #[cfg(windows)]
+        let selected = if crate::platform::windows::picker::packaged() {
+            Some(crate::platform::windows::picker::prepare(
+                &self.paths,
+                self.zstd_level,
+            )?)
+        } else {
+            None
+        };
+        #[cfg(not(windows))]
+        let selected: Option<(TransferOffer, PayloadSource)> = None;
+        let (offer, source) = if let Some(selected) = selected {
+            selected
+        } else if let [path] = self.paths.as_slice()
             && path.is_file()
         {
             let meta = path.symlink_metadata().map_err(|e| e.to_string())?;
@@ -317,6 +344,8 @@ impl SendTask {
             archive.map_err(|e| e.to_string())?
         };
         offer.validate()?;
+        #[cfg(windows)]
+        crate::platform::windows::picker::forget(&self.paths);
         let kind = offer.kind;
         let size = offer.size;
         let file_name = offer.name.clone();
@@ -390,6 +419,7 @@ impl SendTask {
             };
             match session {
                 Ok(mut session) => {
+                    let reporter = reporter.connected(&session.conn);
                     manager.set_abort(generation, session.conn.abort_handle());
                     let reporter_progress = reporter.clone();
                     let file_for_progress = file_name.clone();
@@ -549,6 +579,7 @@ impl ReceiveTask {
             };
             match session {
                 Ok(mut session) => {
+                    let reporter = reporter.connected(&session.conn);
                     manager.set_abort(generation, session.conn.abort_handle());
                     let Some(offer) = session.offer.clone() else {
                         reporter.finish_err(

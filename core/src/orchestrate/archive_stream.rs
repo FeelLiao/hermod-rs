@@ -3,9 +3,7 @@
 //! uses the existing verdict format. An early FIN is never a valid trailer.
 
 use super::*;
-use crate::transport::TransportConnection;
-
-const BLOCK: usize = 128 * 1024;
+use crate::{archive::BLOCK, transport::TransportConnection};
 
 pub(super) async fn send<S: AsyncRead + AsyncWrite + Unpin>(
     summary: Summary,
@@ -20,12 +18,12 @@ pub(super) async fn send<S: AsyncRead + AsyncWrite + Unpin>(
     let mut progress = opts.progress;
     let mut hash = Sha256::new();
     let mut size = 0u64;
-    let mut buf = vec![0; BLOCK];
+    let mut buf = vec![0; 4 + BLOCK];
     loop {
         // The peer is silent between its mode byte and our trailer. Watching
         // its read half also detects a disconnect while a provider is stalled.
         let count = tokio::select! {
-            read = source.read(&mut buf) => read.map_err(OrchestrateError::Io)?,
+            read = source.read(&mut buf[4..]) => read.map_err(OrchestrateError::Io)?,
             early = stream.read_u8() => {
                 early.map_err(classify_io)?;
                 return Err(OrchestrateError::Protocol("unexpected early reply".into()));
@@ -35,12 +33,10 @@ pub(super) async fn send<S: AsyncRead + AsyncWrite + Unpin>(
             break;
         }
         size = add_bytes(size, count)?;
-        hash.update(&buf[..count]);
-        stream
-            .write_u32_le(count as u32)
-            .await
-            .map_err(classify_io)?;
-        stream.write_all(&buf[..count]).await.map_err(classify_io)?;
+        let frame = &mut buf[..4 + count];
+        frame[..4].copy_from_slice(&(count as u32).to_le_bytes());
+        hash.update(&frame[4..]);
+        stream.write_all(frame).await.map_err(classify_io)?;
         if let Some(report) = &mut progress {
             report(size);
         }

@@ -78,7 +78,7 @@ pub fn run() {
             app::commands::remove_device,
             app::commands::pick_send_files,
             app::commands::pick_send_folder,
-            #[cfg(target_os = "android")]
+            #[cfg(any(windows, target_os = "android"))]
             app::commands::cleanup_selection,
             app::commands::validate_send_file,
             app::commands::start_send,

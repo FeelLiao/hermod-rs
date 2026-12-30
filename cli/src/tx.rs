@@ -195,12 +195,14 @@ pub async fn run(
         Some(size) if net.is_some() => progress::bar_net(size, quiet),
         Some(size) => progress::bar(size, quiet),
     };
+    let mut show_path = progress::path_reporter(net.clone());
     let _net = size.map(|total| spawn_net_progress(&pb, net, total));
     let (tick_tx, tick_rx) = mpsc::channel(1);
     let sent = Arc::new(AtomicU64::new(0));
     let pb2 = pb.clone();
     let sent2 = sent.clone();
     let progress = Some(Box::new(move |n| {
+        show_path();
         pb2.set_position(n);
         // 多流定时回调可能重复同一累计值；只有真实字节进展才重置看门狗。
         if n > sent2.fetch_max(n, Ordering::Relaxed) {

@@ -14,8 +14,8 @@ import java.nio.file.StandardCopyOption
 import java.util.UUID
 
 /**
- * Private placeholders let the shared Rust scanner walk a tree without copying its contents.
- * Only paths registered by a picker callback can be opened. Confined to the SAF worker.
+ * Only top-level picker selections have private placeholders. Descendant paths are lookup
+ * keys for SAF objects, never opened as local paths. Confined to the SAF worker.
  */
 internal class SendSelections(private val context: Context) {
     private data class Source(val root: File, val uri: Uri, val size: Long?)
@@ -26,7 +26,7 @@ internal class SendSelections(private val context: Context) {
         val depth: Int = 1,
         // All descendants of a selected tree share a cycle check and a single entry limit.
         val seen: MutableSet<String> = mutableSetOf(id),
-        var listed: Boolean = false,
+        var children: Map<String, Boolean>? = null,
     )
     private val resolver = context.contentResolver
     private val roots = mutableSetOf<File>()
@@ -67,13 +67,11 @@ internal class SendSelections(private val context: Context) {
         }
     }
 
-    fun listDirectory(folder: File) {
+    fun listDirectory(folder: File): Map<String, Boolean> {
         val directory = requireNotNull(directories[folder])
-        require(folder.isDirectory && folder == folder.canonicalFile)
-        if (directory.listed) return
+        directory.children?.let { return it }
         try {
-            listChildren(folder, directory)
-            directory.listed = true
+            return listChildren(folder, directory).also { directory.children = it }
         } catch (error: Exception) {
             // A partial listing must never be mistaken for an empty or complete folder.
             discard(listOf(directory.root))
@@ -81,8 +79,9 @@ internal class SendSelections(private val context: Context) {
         }
     }
 
-    private fun listChildren(folder: File, directory: Directory) {
+    private fun listChildren(folder: File, directory: Directory): Map<String, Boolean> {
         val children = Documents.buildChildDocumentsUriUsingTree(directory.tree, directory.id)
+        val entries = linkedMapOf<String, Boolean>()
         val columns = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME,
             Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE)
         checkNotNull(resolver.query(children, columns, null, null, null)).use { cursor ->
@@ -92,20 +91,22 @@ internal class SendSelections(private val context: Context) {
                 require(directory.depth < MAX_DEPTH && validName(name))
                 require(directory.seen.size < MAX_ENTRIES && directory.seen.add(child))
                 val target = File(folder, name)
-                if (cursor.getString(2) == Document.MIME_TYPE_DIR) {
-                    check(target.mkdir())
+                val isDirectory = cursor.getString(2) == Document.MIME_TYPE_DIR
+                require(entries.put(name, isDirectory) == null)
+                if (isDirectory) {
                     directories[target] = Directory(
                         directory.root, directory.tree, child, directory.depth + 1, directory.seen,
                     )
                 } else {
                     val size = if (cursor.isNull(3)) null else cursor.getLong(3).takeIf { it >= 0 }
                     val uri = Documents.buildDocumentUriUsingTree(directory.tree, child)
-                    placeholder(target, Source(directory.root, uri, size))
+                    sources[target] = Source(directory.root, uri, size)
                 }
             }
             check(!cursor.extras.getBoolean(Documents.EXTRA_LOADING) &&
                 cursor.extras.getString(Documents.EXTRA_ERROR) == null)
         }
+        return entries
     }
 
     private fun placeholder(path: File, source: Source) {
@@ -135,10 +136,9 @@ internal class SendSelections(private val context: Context) {
     }
 
     fun open(path: File): Pair<Long, ParcelFileDescriptor> {
-        require(path.isFile && path == path.canonicalFile)
         val source = sources[path]
         if (source == null) {
-            require(path in roots)
+            require(path in roots && path.isFile && path == path.canonicalFile)
             return path.length() to ParcelFileDescriptor.open(path, ParcelFileDescriptor.MODE_READ_ONLY)
         }
         // A provider can expose a pipe, or only an asset slice that cannot be opened as an fd.

@@ -5,6 +5,7 @@ export type Platform = "windows" | "android";
 
 export interface AppStore {
   platform: Platform;
+  requiresPicker: boolean;
   version: string;
   dataDirectory: string | null;
   deviceId: string | null;
@@ -14,6 +15,7 @@ export interface AppStore {
 /** 编译期常量兜底；bootstrap 后以 Rust 下发的值为准。 */
 export const appStore: AppStore = reactive({
   platform: __HERMOD_PLATFORM__,
+  requiresPicker: __HERMOD_PLATFORM__ === "android",
   version,
   dataDirectory: null,
   deviceId: null,

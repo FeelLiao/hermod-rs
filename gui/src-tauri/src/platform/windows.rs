@@ -7,6 +7,7 @@
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
+pub mod picker;
 
 use hermod_core::identity::StoragePermissions;
 use hermod_core::identity::windows_acl_policy::{Ace, Principals};
@@ -82,6 +83,7 @@ impl StoragePermissions for WindowsStoragePermissions {
 pub fn install_storage_permissions() -> io::Result<Option<std::path::PathBuf>> {
     let storage = WindowsStoragePermissions::new()?;
     let root = storage.private_storage_root()?;
+    picker::set_packaged(root.is_some());
     hermod_core::identity::install_storage_permissions(Arc::new(storage))?;
     Ok(root)
 }

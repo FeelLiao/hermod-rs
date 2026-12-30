@@ -62,6 +62,7 @@ export async function initBridge(): Promise<void> {
   // 3) bootstrap 快照
   const snapshot = await commands.bootstrap();
   appStore.version = snapshot.version;
+  appStore.requiresPicker = snapshot.requiresPicker;
   appStore.dataDirectory = snapshot.dataDirectory;
   appStore.platform = snapshot.platform === "android" ? "android" : "windows";
   appStore.deviceId = snapshot.deviceId;

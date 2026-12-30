@@ -71,6 +71,7 @@ export interface ReceiptPayload {
 }
 
 export interface TransferState {
+  ipFamily?: "IPv4" | "IPv6" | null;
   direction: "send" | "receive" | null;
   phase: TransferPhase;
   code: string | null;
@@ -109,6 +110,7 @@ export interface SystemColors {
 }
 
 export interface Bootstrap {
+  requiresPicker: boolean;
   version: string;
   dataDirectory: string | null;
   platform: string;

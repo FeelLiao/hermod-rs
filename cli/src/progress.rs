@@ -5,6 +5,20 @@ use std::future::Future;
 use std::time::Duration;
 use tokio::sync::mpsc;
 
+/// The QUIC handshake completes lazily. Resolve the actual family when the
+/// first payload bytes arrive, not when the user selects an address policy.
+pub fn path_reporter(
+    net: Option<hermod_core::transport::NetworkStatsHandle>,
+) -> impl FnMut() + Send {
+    let mut pending = net;
+    move || {
+        if let Some(family) = pending.as_ref().and_then(|n| n.snapshot().ip_family) {
+            crate::verbosity::status(format!("Connected over {family}"));
+            pending = None;
+        }
+    }
+}
+
 /// 已知总字节数的进度条；非 tty 或 quiet 时隐藏。
 pub fn bar(total: u64, quiet: bool) -> ProgressBar {
     if quiet || !crate::tty::stderr_is_tty() {

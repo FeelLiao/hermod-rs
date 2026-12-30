@@ -28,6 +28,8 @@ impl<T> TransportStream for T where T: AsyncRead + AsyncWrite + Unpin + Send {}
 /// 传输层网络统计快照（由实现上报；不支持的实现返回 None）。
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NetworkStats {
+    /// Actual QUIC peer family. No address is sent to UI clients.
+    pub ip_family: Option<&'static str>,
     /// 已发到 UDP 的字节数（含 QUIC 头、ACK、重传）。
     pub wire_bytes: u64,
     /// 已发 UDP 包数。

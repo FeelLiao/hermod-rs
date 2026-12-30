@@ -1,0 +1,1 @@
+Switch tabs without the send panel resizing or text jumping. Each tab remembers your scroll position. Transfers show IPv4 or IPv6 and exclude pairing time from the displayed speed. Folder transfers create fewer temporary files.

@@ -4,6 +4,7 @@ import { useI18n } from "vue-i18n";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { AppButton, AppCard, AppIcon, AppSelect } from "@ui";
 import { formatBytes } from "@/ui/shared/format";
+import { appStore } from "@/stores/app";
 import PairOption from "./PairOption.vue";
 import { addItems, archive, clearSelection, compressionLevels, editingDisabled, removeItem, selection, startSend } from "./selection";
 
@@ -34,7 +35,7 @@ let disposed = false;
 onMounted(async () => {
   if (!desktop || !("__TAURI_INTERNALS__" in window)) return;
   const stop = await getCurrentWebview().onDragDropEvent(({ payload }) => {
-    dragging.value = payload.type === "enter" || payload.type === "over";
+    dragging.value = !appStore.requiresPicker && (payload.type === "enter" || payload.type === "over");
   }).catch(() => undefined);
   if (disposed) stop?.();
   else unlisten = stop;
@@ -53,7 +54,7 @@ onBeforeUnmount(() => {
         desktop && empty && 'min-h-[clamp(180px,34vh,320px)] justify-center rounded-fluent-xl border border-dashed border-neutral-stroke-1 bg-neutral-background-2 px-4 py-6',
         dragging && !editingDisabled && 'rounded-fluent-xl bg-brand-background-2 ring-2 ring-compound-brand-stroke ring-inset',
       ]"
-      @dragover.prevent="dragging = true"
+      @dragover.prevent="dragging = !appStore.requiresPicker"
       @dragleave.self="dragging = false"
       @drop.prevent="dragging = false"
     >
@@ -81,7 +82,7 @@ onBeforeUnmount(() => {
           <path d="M133 7l3 8 8 3-8 3-3 8-3-8-8-3 8-3zM24 70l2 6 6 2-6 2-2 6-2-6-6-2 6-2z" fill="var(--md-primary)" />
         </svg>
         <h2 :class="desktop ? 'f-subtitle-2' : 'text-xl font-semibold'" aria-live="polite">
-          {{ desktop ? t(dragging ? 'transfer.releaseHint' : 'transfer.chooseHint') : t('mobile.choose') }}
+          {{ desktop && !appStore.requiresPicker ? t(dragging ? 'transfer.releaseHint' : 'transfer.chooseHint') : t('mobile.choose') }}
         </h2>
         <p :class="desktop ? 'f-body-1 text-neutral-foreground-2' : 'max-w-xs text-sm'">
           {{ t(desktop ? 'transfer.readyHint' : 'mobile.sendHint') }}

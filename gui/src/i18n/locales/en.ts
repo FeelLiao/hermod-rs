@@ -83,6 +83,7 @@ export default {
     subtitle: "Send a file, or receive one with a transfer code",
     sendTitle: "Send a file",
     pickFile: "Choose files",
+    windowsGrant: "Use Choose files or Choose folder to grant access in Windows.",
     pickFolder: "Choose folder",
     addFiles: "Add files",
     addFolder: "Add folder",

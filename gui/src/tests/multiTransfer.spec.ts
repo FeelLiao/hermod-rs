@@ -4,7 +4,8 @@ import { renderToString } from "vue/server-renderer";
 import { invoke } from "@tauri-apps/api/core";
 import { commands } from "@/bridge/commands";
 import { i18n } from "@/i18n";
-import { resetTransfer, transferStore } from "@/stores/transfer";
+import { appStore } from "@/stores/app";
+import { applyTransferState, resetTransfer, transferStore } from "@/stores/transfer";
 import { inboxStore } from "@/stores/inbox";
 import { clearToasts, toastState } from "@/ui/shared/toast";
 import { addItems, archive, clearSelection, compressionLevels, removeItem, selection, startSend } from "@/features/transfer/selection";
@@ -42,11 +43,25 @@ afterEach(() => {
   resetTransfer();
   inboxStore.items = [];
   clearSelection();
+  appStore.requiresPicker = android;
   clearToasts();
   ipc.mockReset();
 });
 
 describe("send selection", () => {
+  it.skipIf(android)("offers only brokered selections in the Windows Store build", async () => {
+    appStore.requiresPicker = true;
+    const html = await renderToString(createSSRApp(SendPanel).use(i18n));
+    expect(html).toContain("Choose files or folders");
+    expect(html).not.toContain("Drop files");
+    expect(await addItems(["ungranted"])).toBe(false);
+    expect(ipc).not.toHaveBeenCalled();
+    expect(toastState.items.at(-1)?.tone).toBe("warning");
+    expect(await addItems("files")).toBe(true);
+    clearSelection();
+    expect(ipc).toHaveBeenCalledWith("cleanup_selection", { paths: ["a.txt", "b.txt"] });
+  });
+
   it("appends both pickers and a dropped batch in order, ignoring duplicates", async () => {
     await addItems("files");
     await addItems("folder");
@@ -145,6 +160,19 @@ describe("send selection", () => {
 });
 
 describe("streamed archives", () => {
+  it.each(["IPv4", "IPv6"] as const)("shows the negotiated %s path and clears it for the next transfer", async ipFamily => {
+    for (const direction of ["send", "receive"] as const) {
+      for (const phase of ["transferring", "completed"] as const) {
+        applyTransferState({ direction, phase, ipFamily, bytes: 128, file: "photos.tar.zst",
+          total: null, error: null, code: null, speed: 64, receipt: null });
+        const html = await renderToString(createSSRApp(TransferStatusCard).use(i18n));
+        expect(html).toContain(ipFamily);
+      }
+      resetTransfer();
+      expect(transferStore.ipFamily).toBeNull();
+    }
+  });
+
   it("does not offer to unpack a sent archive", async () => {
     transferStore.phase = "completed";
     transferStore.direction = "send";

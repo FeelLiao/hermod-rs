@@ -44,7 +44,7 @@ async fn first_compressed_bytes_arrive_before_the_first_file_is_read() {
     let (_, PayloadSource::Stream(mut reader)) = prepare_with_provider(
         vec![dir.path().into()],
         -3,
-        |_| Ok(()),
+        |_| Ok(None),
         move |_| {
             // A provider may block while fetching data or fail to open a member.
             gate.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -63,6 +63,168 @@ async fn first_compressed_bytes_arrive_before_the_first_file_is_read() {
     release.send(()).unwrap();
     let error = reader.read_to_end(&mut Vec::new()).await.unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+}
+
+#[tokio::test]
+async fn virtual_folders_stream_without_creating_child_placeholders() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("selection");
+    fs::create_dir(&root).unwrap();
+    let doc = tmp.path().join("provider-content");
+    let data = vec![42; 256 * 1024 + 17];
+    fs::write(&doc, &data).unwrap();
+    let (_, PayloadSource::Stream(mut reader)) = prepare_with_provider(
+        vec![root.clone()],
+        DEFAULT_LEVEL,
+        |path| match path.file_name().unwrap().to_str().unwrap() {
+            "selection" => Ok(Some(vec![("照片".into(), true), ("empty".into(), true)])),
+            "照片" => Ok(Some(vec![("原图.bin".into(), false)])),
+            "empty" => Ok(Some(vec![])),
+            _ => panic!("unexpected provider path {path:?}"),
+        },
+        move |path| {
+            assert!(path.ends_with("selection/照片/原图.bin"));
+            let file = fs::File::open(&doc)?;
+            Ok((file.metadata()?.len(), file))
+        },
+    )
+    .unwrap() else {
+        panic!("expected a sequential source")
+    };
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes).await.unwrap();
+    assert_eq!(root.read_dir().unwrap().count(), 0);
+    let package = tmp.path().join("selection.tar.zst");
+    fs::write(&package, bytes).unwrap();
+    let exported = export(&package, &tmp.path().join("out")).unwrap();
+    assert!(exported.join("empty").is_dir());
+    assert_eq!(fs::read(exported.join("照片/原图.bin")).unwrap(), data);
+}
+
+#[tokio::test]
+async fn virtual_roots_merge_selected_children_without_reading_the_filesystem() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("virtual");
+    let doc = tmp.path().join("provider-content");
+    fs::write(&doc, b"tree").unwrap();
+    let (offer, PayloadSource::Stream(mut reader)) = archive::prepare_virtual(
+        vec![
+            (root.join("child.txt"), false),
+            (root.clone(), true),
+            (root.clone(), true),
+        ],
+        DEFAULT_LEVEL,
+        |path| {
+            assert!(path.ends_with("virtual"));
+            Ok(Some(vec![("child.txt".into(), false)]))
+        },
+        move |path| {
+            assert!(path.ends_with("virtual/child.txt"));
+            Ok((4, fs::File::open(&doc)?))
+        },
+    )
+    .unwrap() else {
+        panic!("expected a sequential source")
+    };
+    assert_eq!(offer.name, "virtual.tar.zst");
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes).await.unwrap();
+    assert!(!root.exists());
+    let package = tmp.path().join(offer.name);
+    fs::write(&package, bytes).unwrap();
+    let exported = export(&package, &tmp.path().join("out")).unwrap();
+    assert_eq!(fs::read(exported.join("child.txt")).unwrap(), b"tree");
+    assert_eq!(exported.read_dir().unwrap().count(), 1);
+}
+
+#[tokio::test]
+async fn virtual_roots_require_absolute_ids_and_explicit_listings() {
+    let tmp = tempfile::tempdir().unwrap();
+    let selected = tmp.path().join("selected");
+    fs::create_dir(&selected).unwrap();
+    fs::write(selected.join("secret"), b"private").unwrap();
+    let prepare = |paths| {
+        archive::prepare_virtual(
+            paths,
+            DEFAULT_LEVEL,
+            |_| Ok(None),
+            |_| panic!("virtual provider fell back to a local path"),
+        )
+    };
+    for roots in [
+        vec![("relative".into(), true)],
+        vec![(selected.join("../escape"), true)],
+        vec![(selected.join("./dot"), true)],
+        vec![(selected.clone(), false), (selected.clone(), true)],
+    ] {
+        assert!(prepare(roots).is_err());
+    }
+    let (_, PayloadSource::Stream(mut reader)) = prepare(vec![(selected, true)]).unwrap() else {
+        panic!("expected a sequential source")
+    };
+    let error = reader.read_to_end(&mut Vec::new()).await.unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+}
+
+#[tokio::test]
+async fn reject_invalid_virtual_lists_before_opening_children() {
+    let tmp = tempfile::tempdir().unwrap();
+    // Even if a same-named directory exists on disk, None below a virtual
+    // directory is an error. Never fall back to reading its local contents.
+    fs::create_dir(tmp.path().join("nested")).unwrap();
+    fs::write(tmp.path().join("nested/private"), b"local data").unwrap();
+    for children in [
+        vec![("../escape".into(), false)],
+        vec![(r"parent\child".into(), true)],
+        vec![("CON.txt".into(), false)],
+        vec![("name".into(), false), ("NAME".into(), true)],
+        vec![("nested".into(), true)],
+    ] {
+        let (_, PayloadSource::Stream(mut reader)) = prepare_with_provider(
+            vec![tmp.path().into()],
+            DEFAULT_LEVEL,
+            move |path| Ok((!path.ends_with("nested")).then(|| children.clone())),
+            |_| panic!("invalid provider list allowed a file to be opened"),
+        )
+        .unwrap() else {
+            panic!("expected a sequential source")
+        };
+        let error = reader.read_to_end(&mut Vec::new()).await.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+}
+
+#[tokio::test]
+async fn provider_cannot_mask_a_changed_root_or_incorrect_file_length() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("selected");
+    fs::create_dir(&root).unwrap();
+    let (_, PayloadSource::Stream(mut reader)) = prepare_with_provider(
+        vec![root.clone()],
+        DEFAULT_LEVEL,
+        |_| panic!("root was replaced"),
+        |_| panic!("root was replaced"),
+    )
+    .unwrap() else {
+        panic!("expected a sequential source")
+    };
+    fs::remove_dir(&root).unwrap();
+    fs::write(&root, vec![0; 256 * 1024]).unwrap();
+    let error = reader.read_to_end(&mut Vec::new()).await.unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    for size in [256 * 1024 - 1, 256 * 1024 + 1] {
+        let (_, PayloadSource::Stream(mut reader)) = prepare_with_provider(
+            vec![root.clone()],
+            DEFAULT_LEVEL,
+            |_| panic!("selected a file"),
+            move |path| Ok((size, fs::File::open(path)?)),
+        )
+        .unwrap() else {
+            panic!("expected a sequential source")
+        };
+        let error = reader.read_to_end(&mut Vec::new()).await.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
 }
 
 #[tokio::test]

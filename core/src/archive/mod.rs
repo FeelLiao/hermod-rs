@@ -4,12 +4,13 @@ mod export;
 mod pack;
 
 pub use export::{export, export_with_cancel};
-pub use pack::{prepare, prepare_with_provider};
+pub use pack::{ProviderListing, prepare, prepare_virtual, prepare_with_provider};
 
 use std::io;
 
 /// Zstandard's fast preset. Level zero is its implicit default, not "off".
 pub const DEFAULT_LEVEL: i32 = 1;
+pub(crate) const BLOCK: usize = 128 * 1024;
 const MAX_ENTRIES: usize = 100_000;
 const MAX_DEPTH: usize = 64;
 const MAX_PATH: usize = 4096;

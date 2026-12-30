@@ -1,6 +1,8 @@
 //! Tauri 命令：前端 → Rust 的全部入口。
 //! 所有负载键名与 `src/bridge/types.ts` 一致（camelCase）。
 
+#[cfg(windows)]
+use crate::platform::windows::picker;
 use std::path::PathBuf;
 
 use serde::Serialize;
@@ -26,6 +28,7 @@ pub struct Bootstrap {
     pub version: String,
     pub data_directory: Option<String>,
     pub platform: String,
+    pub requires_picker: bool,
     pub settings: Settings,
     pub device_id: Option<String>,
     pub contacts: Vec<DeviceInfo>,
@@ -54,6 +57,10 @@ pub fn bootstrap(app: AppHandle, state: State<'_, AppState>) -> Result<Bootstrap
         version,
         data_directory: cfg!(windows).then(|| state.data_dir.display().to_string()),
         platform: std::env::consts::OS.into(),
+        #[cfg(windows)]
+        requires_picker: picker::packaged(),
+        #[cfg(not(windows))]
+        requires_picker: cfg!(target_os = "android"),
         settings: state
             .settings
             .lock()
@@ -97,6 +104,10 @@ pub fn save_settings(state: State<'_, AppState>, mut settings: Settings) -> Resu
         .map_err(|_| "settings lock poisoned")?;
     settings.trust = current.trust.clone();
     settings.save(&settings_path(&state))?;
+    #[cfg(windows)]
+    if settings.export_directory.is_none() && current.export_directory.is_some() {
+        picker::forget_default();
+    }
     logs::set_level(settings.log_level);
     *current = settings;
     Ok(())
@@ -111,6 +122,8 @@ pub fn reset_settings(state: State<'_, AppState>) -> Result<Settings, String> {
         .lock()
         .map_err(|_| "settings lock poisoned")?;
     default.save(&settings_path(&state))?;
+    #[cfg(windows)]
+    picker::forget_default();
     logs::set_level(default.log_level);
     *current = default.clone();
     Ok(default)
@@ -184,6 +197,10 @@ pub async fn remove_device(
 #[cfg(desktop)]
 #[tauri::command]
 pub async fn pick_send_files(window: WebviewWindow) -> Result<Vec<String>, String> {
+    #[cfg(windows)]
+    if picker::packaged() {
+        return picker::files(&window).await;
+    }
     let (tx, rx) = tokio::sync::oneshot::channel();
     window.dialog().file().pick_files(move |files| {
         let _ = tx.send(files);
@@ -203,6 +220,10 @@ pub async fn pick_send_files(window: WebviewWindow) -> Result<Vec<String>, Strin
 #[cfg(desktop)]
 #[tauri::command]
 pub async fn pick_send_folder(window: WebviewWindow) -> Result<Option<String>, String> {
+    #[cfg(windows)]
+    if picker::packaged() {
+        return picker::send_folder(&window).await;
+    }
     Ok(pick_export_directory(window)
         .await?
         .map(|p| p.to_string_lossy().into_owned()))
@@ -223,6 +244,11 @@ pub async fn pick_send_files(window: WebviewWindow) -> Result<Vec<String>, Strin
 #[tauri::command]
 pub async fn pick_send_folder(window: WebviewWindow) -> Result<Option<String>, String> {
     hermod_android_plugin::pick_send_folder(&window).await
+}
+#[cfg(windows)]
+#[tauri::command]
+pub fn cleanup_selection(paths: Vec<PathBuf>) {
+    picker::forget(&paths)
 }
 #[cfg(target_os = "android")]
 #[tauri::command]
@@ -251,7 +277,7 @@ fn check_staged_path(path: &str, state: &AppState) -> Result<(), String> {
 
 /// 校验拖拽/选择路径（与选择流程共用）；返回 (name, size)。
 #[tauri::command]
-pub fn validate_send_file(
+pub async fn validate_send_file(
     path: String,
     state: State<'_, AppState>,
 ) -> Result<SendFileInfo, String> {
@@ -259,6 +285,26 @@ pub fn validate_send_file(
     check_staged_path(&path, &state)?;
     #[cfg(not(target_os = "android"))]
     let _ = state;
+    #[cfg(windows)]
+    if picker::packaged() {
+        let path = std::path::Path::new(&path);
+        let name = path
+            .file_name()
+            .and_then(|f| f.to_str())
+            .ok_or("invalid name")?
+            .to_owned();
+        hermod_core::transfer::validate_filename(&name).map_err(|e| e.to_string())?;
+        let selected = path.to_owned();
+        let (directory, size) =
+            tauri::async_runtime::spawn_blocking(move || picker::info(&selected))
+                .await
+                .map_err(|e| e.to_string())??;
+        return Ok(SendFileInfo {
+            name,
+            directory,
+            size,
+        });
+    }
     let meta = std::fs::symlink_metadata(&path).map_err(|e| format!("stat file: {e}"))?;
     if !meta.is_file() && !meta.is_dir() {
         return Err("not a regular file".into());
@@ -452,6 +498,25 @@ pub async fn export_inbox_item(
     raw: bool,
 ) -> Result<Option<String>, String> {
     let directory = get_settings(state.clone())?.export_directory;
+    #[cfg(windows)]
+    if picker::packaged() {
+        let inbox = state.inbox.clone();
+        let entry = inbox
+            .list()
+            .into_iter()
+            .find(|e| e.id == id)
+            .ok_or("inbox entry not found")?;
+        let Some(dest) = picker::export_folder(&window, directory).await? else {
+            return Ok(None);
+        };
+        let cache = state.data_dir.clone();
+        return tauri::async_runtime::spawn_blocking(move || {
+            picker::export(dest, &inbox.path_of(&entry), entry.archive && !raw, &cache)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map(Some);
+    }
     let dest = match directory {
         Some(path) if path.is_absolute() && path.is_dir() => path,
         _ => match pick_export_directory(window).await? {
@@ -475,6 +540,10 @@ pub async fn pick_export_directory(window: WebviewWindow) -> Result<Option<Strin
 #[cfg(desktop)]
 #[tauri::command]
 pub async fn pick_export_directory(window: WebviewWindow) -> Result<Option<PathBuf>, String> {
+    #[cfg(windows)]
+    if picker::packaged() {
+        return picker::default_folder(&window).await;
+    }
     let (tx, rx) = tokio::sync::oneshot::channel();
     window.dialog().file().pick_folder(move |folder| {
         let _ = tx.send(folder);

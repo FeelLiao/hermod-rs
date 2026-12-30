@@ -83,6 +83,7 @@ export default {
     subtitle: "选择文件发送，或输入传输码接收",
     sendTitle: "发送文件",
     pickFile: "选择文件",
+    windowsGrant: "Windows 需要授权。请点击「选择文件」或「选择文件夹」重新选择。",
     pickFolder: "选择文件夹",
     addFiles: "添加文件",
     addFolder: "添加文件夹",

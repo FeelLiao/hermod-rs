@@ -100,6 +100,7 @@ onBeforeUnmount(() => {
       </h2>
     </template>
     <template #actions>
+      <AppBadge v-if="transferStore.ipFamily" tone="neutral" class="shrink-0">{{ transferStore.ipFamily }}</AppBadge>
       <AppBadge v-if="!desktop && showBytes && progressValue !== null" :tone="phaseTone">{{ progressValue }}%</AppBadge>
       <AppButton v-else-if="desktop && busy" variant="secondary" @click="cancel">{{ t('transfer.cancel') }}</AppButton>
       <button v-else-if="!busy" type="button" class="h-icon-btn" :aria-label="t('common.close')" :title="t('common.close')" @click="resetTransfer">

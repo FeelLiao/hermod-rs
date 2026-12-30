@@ -89,13 +89,22 @@ fn send_member<R: Runtime, T: serde::de::DeserializeOwned>(
         .map_err(|e| io::Error::other(e.to_string()))
 }
 
-/// Populate only this directory's immediate children before read_dir on the archive worker.
-pub fn list_send_directory<R: Runtime>(window: &WebviewWindow<R>, path: &Path) -> io::Result<()> {
-    send_member(window, "listSendDirectory", path)
+/// SAF always supplies the immediate child names and types, including empty directories.
+/// Descendant paths only identify registered provider entries, so never fall back to read_dir.
+pub fn list_send_directory<R: Runtime>(
+    window: &WebviewWindow<R>,
+    path: &Path,
+) -> io::Result<Option<Vec<(String, bool)>>> {
+    #[derive(Deserialize)]
+    struct Listing {
+        children: Vec<(String, bool)>,
+    }
+    let listing: Listing = send_member(window, "listSendDirectory", path)?;
+    Ok(Some(listing.children))
 }
 
 /// Open a registered SAF member for sequential archiving. Call only from a blocking worker.
-/// Unknown-size sources may have a zero-length placeholder. Use the returned length.
+/// Use the returned length even when the picker didn't expose a size.
 pub fn open_send_file<R: Runtime>(
     window: &WebviewWindow<R>,
     path: &Path,

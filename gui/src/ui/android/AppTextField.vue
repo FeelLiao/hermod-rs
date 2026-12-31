@@ -23,7 +23,7 @@ function onKey(event: KeyboardEvent) {
     <span v-if="label" class="px-1 text-sm font-medium">{{ label }}</span>
     <input ref="field" v-model="model" :placeholder="placeholder" :aria-label="ariaLabel" :disabled="disabled"
       :aria-invalid="!!error" :aria-describedby="error ? errorId : undefined" :class="mono && 'font-mono'"
-      type="text" :autocapitalize="mono ? 'none' : undefined" :spellcheck="!mono" autocomplete="off"
+      type="text" :autocorrect="mono ? 'off' : undefined" :autocapitalize="mono ? 'none' : undefined" :spellcheck="!mono" autocomplete="off"
       @keydown="onKey" />
     <span v-if="error" :id="errorId" class="px-1 text-xs text-danger" role="alert">{{ error }}</span>
   </label>

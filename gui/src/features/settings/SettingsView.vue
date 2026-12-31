@@ -8,6 +8,7 @@ import {
   AppIcon,
   AppPageHeader,
   AppSelect,
+  AppSwitch,
   AppTextField,
   toast,
 } from "@ui";
@@ -259,8 +260,30 @@ async function confirmReset(): Promise<void> {
             @update:model-value="onLocaleChange"
           />
         </SettingsCard>
+        <template v-if="!desktop && settings">
+          <div class="md-setting bg-neutral-background-1">
+            <AppSwitch
+              icon="eye-off"
+              :label="t('mobile.hideNetwork')"
+              :description="t('mobile.hideNetworkHint')"
+              :model-value="settings.hideNetwork"
+              :disabled="writing"
+              @update:model-value="value => savePreferences({ hideNetwork: value })"
+            />
+          </div>
+          <div class="md-setting bg-neutral-background-1">
+            <AppSwitch
+              icon="motion"
+              :label="t('mobile.reduceMotion')"
+              :description="t('mobile.reduceMotionHint')"
+              :model-value="settings.reduceMotion"
+              :disabled="writing"
+              @update:model-value="value => savePreferences({ reduceMotion: value })"
+            />
+          </div>
+        </template>
         <DesktopPreferences v-if="desktop && settings" :settings="settings" :disabled="writing" :save="savePreferences" />
-        <SettingsCard icon="shield" :title="t('settings.trustTitle')" :desc="settings?.trust.server ?? t('settings.serverUrl')">
+        <SettingsCard icon="shield" :title="t('settings.trustTitle')" :desc="(settings?.trust.server ?? t('settings.serverUrl')) + ' · ' + t('stats.signal')">
           <template #details>
             <div class="md-trust-form flex flex-col gap-4">
               <div class="flex flex-col items-end gap-2 @md:flex-row">

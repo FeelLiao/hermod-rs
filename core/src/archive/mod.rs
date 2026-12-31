@@ -2,9 +2,14 @@
 //! Receivers only persist the compressed bytes. Extraction is a separate action.
 mod export;
 mod pack;
+mod pipeline;
+pub use pipeline::{PackProgress, PackStats};
 
 pub use export::{export, export_with_cancel};
-pub use pack::{ProviderListing, prepare, prepare_virtual, prepare_with_provider};
+pub use pack::{
+    ProviderListing, prepare, prepare_batched, prepare_paged, prepare_tracked, prepare_virtual,
+    prepare_with_provider,
+};
 
 use std::io;
 

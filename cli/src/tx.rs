@@ -60,6 +60,7 @@ fn input(args: &TxArgs, piped: bool) -> std::io::Result<Input> {
 fn prepare_paths(
     paths: Vec<PathBuf>,
     level: i32,
+    progress: archive::PackProgress,
 ) -> std::io::Result<(TransferOffer, PayloadSource)> {
     if let [path] = paths.as_slice() {
         let metadata = std::fs::metadata(path).map_err(|e| {
@@ -79,7 +80,7 @@ fn prepare_paths(
             ));
         }
     }
-    archive::prepare(paths, level)
+    archive::prepare_tracked(paths, level, progress)
 }
 
 /// 执行 `tx`。
@@ -94,10 +95,12 @@ pub async fn run(
     hermod_core::session::expected_spki(&cfg).map_err(util::boxed)?;
 
     let mut staged = None;
+    let pack = archive::PackProgress::default();
     let (offer, source) = match input(&args, crate::tty::stdin_is_piped())? {
         Input::Paths(paths) => {
             let level = args.zstd_level.unwrap_or(archive::DEFAULT_LEVEL);
-            tokio::task::spawn_blocking(move || prepare_paths(paths, level)).await??
+            let progress = pack.clone();
+            tokio::task::spawn_blocking(move || prepare_paths(paths, level, progress)).await??
         }
         Input::Text(text) => (
             TransferOffer {
@@ -196,7 +199,11 @@ pub async fn run(
         Some(size) => progress::bar(size, quiet),
     };
     let mut show_path = progress::path_reporter(net.clone());
-    let _net = size.map(|total| spawn_net_progress(&pb, net, total));
+    let _net = match size {
+        Some(total) => spawn_net_progress(&pb, net, total),
+        None if !pb.is_hidden() => spawn_archive_progress(&pb, pack.clone()),
+        None => NetGuard(None),
+    };
     let (tick_tx, tick_rx) = mpsc::channel(1);
     let sent = Arc::new(AtomicU64::new(0));
     let pb2 = pb.clone();
@@ -226,6 +233,13 @@ pub async fn run(
     )
     .await?;
     pb.finish_and_clear();
+    if size.is_none() {
+        let stats = pack.snapshot();
+        verbosity::info(format!(
+            "Archive: {} files, {} source bytes, {} compressed bytes",
+            stats.files, stats.bytes, out.size
+        ));
+    }
     finish_and_shutdown(&mut tx, out.verified, out.size, &out.sha256).await?;
     drop(staged);
     Ok(())
@@ -248,6 +262,25 @@ impl Drop for NetGuard {
             task.abort();
         }
     }
+}
+
+fn spawn_archive_progress(pb: &indicatif::ProgressBar, pack: archive::PackProgress) -> NetGuard {
+    let pb = pb.clone();
+    NetGuard(Some(tokio::spawn(async move {
+        let mut previous = (Instant::now(), 0);
+        loop {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let stats = pack.snapshot();
+            let now = Instant::now();
+            let rate = (stats.bytes - previous.1) as f64 / (now - previous.0).as_secs_f64();
+            pb.set_message(format!(
+                "· input {} · {} files",
+                progress::format_rate(rate),
+                stats.files
+            ));
+            previous = (now, stats.bytes);
+        }
+    })))
 }
 
 /// 每秒读取一次 QUIC 网络统计，把 `7.2 MiB/s (5m)` 写进进度条消息。
@@ -380,7 +413,12 @@ mod tests {
     #[test]
     fn regular_file_keeps_known_size_and_seekable_source() {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
-        let (offer, source) = prepare_paths(vec![path.clone()], archive::DEFAULT_LEVEL).unwrap();
+        let (offer, source) = prepare_paths(
+            vec![path.clone()],
+            archive::DEFAULT_LEVEL,
+            Default::default(),
+        )
+        .unwrap();
         assert_eq!(offer.kind, Kind::File);
         assert_eq!(offer.size, Some(path.metadata().unwrap().len()));
         assert_eq!(offer.name, "Cargo.toml");
@@ -401,7 +439,8 @@ mod tests {
             vec![root.join("src")],
             vec![root.join("Cargo.toml"), root.join("src/main.rs")],
         ] {
-            let (offer, source) = prepare_paths(paths, archive::DEFAULT_LEVEL).unwrap();
+            let (offer, source) =
+                prepare_paths(paths, archive::DEFAULT_LEVEL, Default::default()).unwrap();
             assert_eq!(offer.kind, Kind::Archive);
             assert!(offer.name.ends_with(".tar.zst"));
             assert_eq!(offer.size, None);

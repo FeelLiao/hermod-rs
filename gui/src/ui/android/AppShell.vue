@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import {throughput} from "@/ui/shared/format";
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRoute } from "vue-router";
@@ -25,10 +26,17 @@ const onDestinationClick = usePageScroll(scroller, () => route.path, activeTrans
 <template>
   <div class="md-shell flex min-w-0 flex-col overflow-hidden">
     <div class="md-layout flex min-h-0 flex-1 flex-col">
+      <div class="flex flex-col flex-1 min-h-0 min-w-0">
       <main ref="scroller" class="md-content min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain">
         <!-- A shared scroll container must only lay out one destination at a time. -->
         <router-view />
       </main>
+      <router-link v-if="activeTransferRoute && activeTransferRoute !== route.path" :to="activeTransferRoute" class="hm-live-link tnum">
+        <Icon name="transfer" /> {{ t(transferStore.direction === 'send' ? 'mobile.send' : 'nav.receive') }}
+        <span class="ml-auto">{{ transferStore.speed == null ? t('transfer.status.' + transferStore.phase) : throughput(transferStore.speed) }}</span>
+        <Icon name="chevron-right" />
+      </router-link>
+      </div>
       <nav :aria-label="t('shell.navigation')" class="md-navigation flex shrink-0 justify-evenly">
         <router-link v-for="item in main" :key="item.name" :to="item.route"
           :class="{ 'md-parent': secondary && item.name === 'settings' }"

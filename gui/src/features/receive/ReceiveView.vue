@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import NetworkCard from "@/ui/android/NetworkCard.vue";
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 
@@ -55,7 +56,8 @@ watch(() => transferStore.phase, phase => {
 });
 
 function formatDate(epochSeconds: number): string {
-  return new Date(epochSeconds * 1000).toLocaleString();
+  const date = new Date(epochSeconds * 1000);
+  return desktop ? date.toLocaleString() : date.toLocaleString(undefined, { dateStyle: "short", timeStyle: "short" });
 }
 
 function onCodeEnter(event: KeyboardEvent): void {
@@ -133,6 +135,7 @@ async function confirmDelete(): Promise<void> {
 <template>
   <section class="h-page">
     <AppPageHeader :title="t('nav.receive')" />
+    <NetworkCard v-if="!desktop && !showStatus" />
 
     <Transition name="rise">
       <TransferStatusCard v-if="showStatus">
@@ -144,11 +147,11 @@ async function confirmDelete(): Promise<void> {
       </TransferStatusCard>
     </Transition>
 
-    <AppCard v-if="!busy">
-      <template v-if="!desktop" #header>
+    <AppCard v-if="!busy" class="receive-form">
+      <template v-if="!desktop && source" #header>
         <div class="flex items-center gap-3">
           <span class="md-emblem grid size-14 shrink-0 place-items-center"><AppIcon name="download" :size="28" /></span>
-          <p class="text-sm text-neutral-foreground-2">{{ source ? t('transfer.startReceiveDevice') : t('mobile.receiveHint') }}</p>
+          <p class="text-sm text-neutral-foreground-2">{{ t('transfer.startReceiveDevice') }}</p>
         </div>
       </template>
 
@@ -161,7 +164,7 @@ async function confirmDelete(): Promise<void> {
           v-if="!source"
           v-model="receiveCode"
           :class="desktop ? 'min-w-0 flex-[1_1_240px]' : 'w-full'"
-          :label="t('transfer.yourCode')"
+          :label="desktop ? t('transfer.yourCode') : t('mobile.receiveHint')"
           :placeholder="t('transfer.codePlaceholder')"
           :error="invalidCode ? t('transfer.invalidCode') : null"
           :disabled="busy || submitting"
@@ -202,7 +205,7 @@ async function confirmDelete(): Promise<void> {
         v-if="inboxStore.items.length > 0"
         name="list"
         tag="ul"
-        class="-mx-4 -mb-4 flex list-none flex-col p-0"
+        class="inbox-items -mx-4 -mb-4 flex list-none flex-col p-0"
       >
         <li
           v-for="item in newestFirst"
@@ -219,7 +222,7 @@ async function confirmDelete(): Promise<void> {
               {{ item.fileName }}
             </span>
             <span class="f-caption-1 tnum text-neutral-foreground-2">
-              <template v-if="item.archive">{{ t('inbox.archive') }} · </template>{{ formatBytes(item.size) }} · {{ formatDate(item.receivedAt) }}
+              <template v-if="desktop && item.archive">{{ t('inbox.archive') }} · </template>{{ formatBytes(item.size) }} · {{ formatDate(item.receivedAt) }}
             </span>
             <button
               type="button"

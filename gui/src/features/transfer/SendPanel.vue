@@ -96,7 +96,7 @@ onBeforeUnmount(() => {
             {{ t('transfer.clear') }}
           </AppButton>
         </header>
-        <ul class="send-list overflow-y-auto rounded-fluent-xl bg-neutral-background-2 px-3">
+        <TransitionGroup tag="ul" name="chosen" class="send-list overflow-y-auto rounded-fluent-xl bg-neutral-background-2 px-3">
           <li v-for="(item, index) in selection.items" :key="item.path"
             class="flex min-w-0 items-center gap-3 border-b border-neutral-stroke-2 py-1 last:border-b-0">
             <AppIcon :name="item.directory ? 'folder' : 'file'" :size="22" class="text-brand-foreground-1" />
@@ -111,7 +111,7 @@ onBeforeUnmount(() => {
               <AppIcon name="x" />
             </button>
           </li>
-        </ul>
+        </TransitionGroup>
       </template>
 
       <div class="flex flex-wrap items-center gap-2" :class="empty && 'justify-center'">

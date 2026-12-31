@@ -74,40 +74,67 @@ pub(super) async fn receive<C: TransportConnection>(
         .await
         .map_err(|e| OrchestrateError::Transport(e.to_string()))?;
     stream.write_u8(MODE_ARCHIVE).await.map_err(classify_io)?;
-    let mut dest = tokio::io::BufWriter::with_capacity(BLOCK, open_temp_rw(&guard.0).await?);
-    let mut hash = Sha256::new();
-    let mut size = 0u64;
-    let mut buf = vec![0; BLOCK];
-    loop {
-        let count = stream.read_u32_le().await.map_err(classify_io)? as usize;
-        if count == 0 {
-            break;
+    // Backpressure caps the receive queue. Both futures are dropped together on
+    // cancellation, so no detached writer can outlive the temporary file guard.
+    let mut dest = open_temp_rw(&guard.0).await?;
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<u8>>(2);
+    let writer = async {
+        while let Some(bytes) = rx.recv().await {
+            dest.write_all(&bytes).await.map_err(classify_io)?;
         }
-        if count > BLOCK {
-            return Err(OrchestrateError::Protocol("oversized archive block".into()));
+        dest.flush().await.map_err(classify_io)?;
+        dest.sync_all().await.map_err(classify_io)
+    };
+    let reader = async {
+        let mut pending = Vec::with_capacity(8 * BLOCK);
+        let mut hash = Sha256::new();
+        let mut size = 0u64;
+        let mut buf = vec![0; BLOCK];
+        loop {
+            let count = stream.read_u32_le().await.map_err(classify_io)? as usize;
+            if count == 0 {
+                break;
+            }
+            if count > BLOCK {
+                return Err(OrchestrateError::Protocol("oversized archive block".into()));
+            }
+            size = add_bytes(size, count)?;
+            stream
+                .read_exact(&mut buf[..count])
+                .await
+                .map_err(classify_io)?;
+            hash.update(&buf[..count]);
+            if pending.len() + count > 8 * BLOCK {
+                tx.send(std::mem::replace(
+                    &mut pending,
+                    Vec::with_capacity(8 * BLOCK),
+                ))
+                .await
+                .map_err(|_| classify_io(io::ErrorKind::BrokenPipe.into()))?;
+            }
+            pending.extend_from_slice(&buf[..count]);
+            if let Some(report) = &mut progress {
+                report(size);
+            }
         }
-        size = add_bytes(size, count)?;
-        stream
-            .read_exact(&mut buf[..count])
-            .await
-            .map_err(classify_io)?;
-        hash.update(&buf[..count]);
-        dest.write_all(&buf[..count]).await.map_err(classify_io)?;
-        if let Some(report) = &mut progress {
-            report(size);
+        let mut digest = [0; 32];
+        stream.read_exact(&mut digest).await.map_err(classify_io)?;
+        let count = stream.read_u64_le().await.map_err(classify_io)?;
+        if size == 0 || count != size || digest[..] != hash.finalize()[..] {
+            return Err(OrchestrateError::DigestMismatch);
         }
-    }
-    let mut digest = [0; 32];
-    stream.read_exact(&mut digest).await.map_err(classify_io)?;
-    let count = stream.read_u64_le().await.map_err(classify_io)?;
-    if size == 0 || count != size || digest[..] != hash.finalize()[..] {
-        return Err(OrchestrateError::DigestMismatch);
-    }
-    if stream.read(&mut buf[..1]).await.map_err(classify_io)? != 0 {
-        return Err(OrchestrateError::Protocol("trailing archive data".into()));
-    }
-    dest.flush().await.map_err(classify_io)?;
-    dest.get_ref().sync_all().await.map_err(classify_io)?;
+        if stream.read(&mut buf[..1]).await.map_err(classify_io)? != 0 {
+            return Err(OrchestrateError::Protocol("trailing archive data".into()));
+        }
+        if !pending.is_empty() {
+            tx.send(pending)
+                .await
+                .map_err(|_| classify_io(io::ErrorKind::BrokenPipe.into()))?;
+        }
+        drop(tx);
+        Ok((size, digest))
+    };
+    let ((size, digest), ()) = tokio::try_join!(reader, writer)?;
     drop(dest);
     let path = crate::transfer::safe_destination_path(dest_dir, &offer.name)?;
     std::fs::rename(&guard.0, &path).map_err(classify_io)?;

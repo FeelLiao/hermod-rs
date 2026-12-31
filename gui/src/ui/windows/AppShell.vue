@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import {throughput} from "@/ui/shared/format";
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRoute } from "vue-router";
@@ -72,7 +73,7 @@ const status = computed(() => {
 });
 const taskLabel = computed(() => {
   const action = t(transferStore.direction === "receive" ? "nav.receive" : "nav.transfer");
-  return `${action} · ${status.value}`;
+  return action + " · " + (transferStore.speed != null ? throughput(transferStore.speed) : status.value);
 });
 const addresses = ref<Awaited<ReturnType<typeof commands.localAddresses>>>({ ipv4: null, ipv6: null });
 const showNetwork = computed(() => settingsStore.settings != null && !settingsStore.settings.hideNetwork);

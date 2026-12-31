@@ -6,6 +6,17 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Overlap bounded file reads, ordered TAR generation, Zstd compression and disk writes. Keep the single-stream archive format and level 1 default.
+- Show compressed payload throughput separately from source file processing speed. Add a 60-second chart, endpoint details, network privacy controls and a verified transfer summary.
+- Show local network addresses on Android and support progress and cancellation from the transfer notification.
+
+### Fixed
+
+- Apply IP family preferences only to peer traffic. Signaling and certificate checks choose an address family independently.
+- Keep the Android page background flat, reserve space below cards and keep transfer actions near the top.
+
 ## [0.5.6] - 2026-12-31
 
 ### Fixed

@@ -68,7 +68,7 @@ Windows 版本以桌面程序运行；其网络及文件访问能力用于应用
 
 Android 使用系统 Storage Access Framework 授权读取选定文件和文件夹、写入选定目录，不申请全盘文件访问权限。
 在 Android 17 及以上，首次发起发送或接收时，应用会请求本地网络访问权限，用于和局域网内的另一台设备直连。拒绝后仍可尝试通过可达的公网 IPv6 地址传输。可在系统设置中更改权限。
-Android 清单声明通知和数据同步前台服务权限。本版不保证后台传输，请在传输期间保持应用在前台。
+Android 在传输期间使用数据同步前台服务。允许通知后，可在通知栏查看方向、进度和速度并取消传输。通知不显示 IP 地址、传输码或文件名。系统省电策略可能中断后台传输。
 选择默认导出目录会保存目录授权；在应用内清除默认目录仅停止使用该默认位置，
 不等于撤销系统保存的授权。需要彻底清除时，可使用系统提供的授权管理或清除应用数据功能，并先导出重要文件。
 应用不要求通讯录、麦克风、摄像头或精确位置权限来传输文件。
@@ -179,7 +179,7 @@ decline, Hermod can still try a reachable public IPv6 address. You can change th
 permission in system settings.
 
 Android uses the Storage Access Framework to access selected documents and folders,
-without requesting all-files access. The Android manifest declares notification and data-sync foreground service permissions. Keep the app in the foreground while transferring; this release does not guarantee background transfers. Choosing
+without requesting all-files access. During transfers Android uses a data-sync foreground service. With notification permission, you can see the direction, progress and speed and cancel the task. Notifications omit IP addresses, transfer codes and file names. System power restrictions may interrupt transfers. Choosing
 a default export folder saves a folder authorization. Clearing the default in the
 app stops using that destination but does not revoke the system's persisted grant.
 Use available system permission controls or clear app data to remove it, exporting

@@ -4,6 +4,8 @@ import { renderToString } from "vue/server-renderer";
 import { invoke } from "@tauri-apps/api/core";
 import { commands } from "@/bridge/commands";
 import { i18n } from "@/i18n";
+import {settingsStore} from "@/stores/settings";
+import type {Settings} from "@/bridge/types";
 import { appStore } from "@/stores/app";
 import { applyTransferState, resetTransfer, transferStore } from "@/stores/transfer";
 import { inboxStore } from "@/stores/inbox";
@@ -160,6 +162,61 @@ describe("send selection", () => {
 });
 
 describe("streamed archives", () => {
+ it("keeps transfer routes private when hidden and expires speed samples", async () => {
+   const old = settingsStore.settings;
+   try {
+     settingsStore.settings = { hideNetwork: false } as Settings;
+     for (let i = 0; i <= 260; i++)
+       applyTransferState({
+         direction: "send",
+         phase: "transferring",
+         ipFamily: "IPv4",
+         bytes: 300,
+         file: "source.tar.zst",
+         code: null,
+         error: null,
+         receipt: null,
+         total: null,
+         speed: 12345678,
+         metrics: {
+           localIp: "192.168.2.7",
+           peerIp: "192.168.2.9",
+           routeHint: null,
+           elapsedMs: i * 250,
+           average: 20,
+           peak: 23,
+           rttMs: 2,
+           loss: 0,
+           streams: 1,
+           congestion: "bbr",
+           pack: {
+             level: 1,
+             workers: 2,
+             files: 32,
+             folders: 4,
+             bytes: 1200,
+             speed: 56000000,
+             filesPerSec: 8,
+             current: "demo.ts",
+           },
+         },
+       });
+     const view = () => renderToString(createSSRApp(TransferStatusCard).use(i18n));
+     const shown = await view();
+     expect(shown).toContain("12.3 MB/s");
+     expect(shown).toContain("56.0 MB/s");
+     expect(shown.indexOf("192.168.2.7")).toBeGreaterThan(0);
+     expect(shown.indexOf("192.168.2.7")).toBeLessThan(shown.indexOf("192.168.2.9"));
+     expect(transferStore.samples).toHaveLength(241);
+     settingsStore.settings.hideNetwork = true;
+     expect(await view()).not.toContain("192.168.");
+     resetTransfer();
+     expect(transferStore.samples).toHaveLength(0);
+   } finally {
+     settingsStore.settings = old;
+   }
+ });
+
   it.each(["IPv4", "IPv6"] as const)("shows the negotiated %s path and clears it for the next transfer", async ipFamily => {
     for (const direction of ["send", "receive"] as const) {
       for (const phase of ["transferring", "completed"] as const) {

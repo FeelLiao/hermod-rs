@@ -103,27 +103,35 @@ pub fn list_send_directory<R: Runtime>(
     Ok(Some(listing.children))
 }
 
-/// Open a registered SAF member for sequential archiving. Call only from a blocking worker.
-/// Use the returned length even when the picker didn't expose a size.
-pub fn open_send_file<R: Runtime>(
+/// Each private, same-process response transfers ownership of fresh FDs.
+pub fn open_send_files<R: Runtime>(
     window: &WebviewWindow<R>,
-    path: &Path,
-) -> io::Result<(u64, File)> {
+    paths: &[std::path::PathBuf],
+) -> io::Result<Vec<(u64, File)>> {
     #[derive(Deserialize)]
     struct Opened {
-        fd: i32,
-        size: u64,
+        files: Vec<(u64, i32)>,
     }
-    let opened: Opened = send_member(window, "openSendFile", path)?;
-    if opened.fd < 0 {
-        return Err(io::Error::other("invalid Android document descriptor"));
+    let opened: Opened = window
+        .state::<Android<R>>()
+        .inner()
+        .0
+        .run_mobile_plugin_with_webview(window.as_ref(), "openSendFiles", json!({"paths":paths}))
+        .map_err(|e| io::Error::other(e.to_string()))?;
+    let mut files = Vec::new();
+    for (size, fd) in opened.files {
+        if fd >= 0 {
+            // SAFETY: HermodPlugin detached this descriptor exactly once. It is
+            // exclusively owned by File, including when a malformed batch is discarded.
+            #[allow(unsafe_code)]
+            let file = unsafe { File::from_raw_fd(fd) };
+            files.push((size, file))
+        }
     }
-    // SAFETY: This private native response comes from HermodPlugin.openSendFile in the
-    // same process. ParcelFileDescriptor.detachFd() transfers its fresh read descriptor
-    // exactly once. Kotlin no longer owns it, and File closes it on drop, including errors.
-    #[allow(unsafe_code)]
-    let file = unsafe { File::from_raw_fd(opened.fd) };
-    Ok((opened.size, file))
+    if files.len() != paths.len() {
+        return Err(io::Error::other("invalid document handles"));
+    }
+    Ok(files)
 }
 
 /// Materialize a remaining single selection for the seekable direct-transfer path.
@@ -177,4 +185,17 @@ pub async fn export<R: Runtime>(
     )
     .await?
     .value)
+}
+
+pub async fn network_info<R: Runtime>(window: &WebviewWindow<R>) -> Result<Value, String> {
+    call(window, "networkInfo", json!({})).await
+}
+pub async fn service<R: Runtime>(window: &WebviewWindow<R>, args: Value) -> Result<bool, String> {
+    #[derive(Deserialize)]
+    struct Status {
+        cancel: bool,
+    }
+    Ok(call::<_, Status>(window, "transferService", args)
+        .await?
+        .cancel)
 }

@@ -1,0 +1,1 @@
+Folder transfers now overlap file reads and compression. See processing and transfer speeds, local addresses, the connection path and a speed chart. Check progress or cancel from the Android notification. Improved tab transitions, spacing and access to transfer actions. IP preferences now apply only to P2P traffic.

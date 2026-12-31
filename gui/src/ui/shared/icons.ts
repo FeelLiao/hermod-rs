@@ -4,6 +4,8 @@
  * （Segoe Fluent Icons / Segoe MDL2 Assets 的码点在 Win10/Win11 间并不完全一致）。
  */
 export const icons = {
+  phone: '<rect x="6" y="2" width="12" height="20" rx="3"/><path d="M11 18h2"/>',
+  desktop: '<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M12 17v4M7 21h10"/>',
   archive: '<path d="M4 8h16v11a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1Z"/><rect x="3" y="4" width="18" height="4" rx="1"/><path d="M10 12h4"/>',
   theme: '<circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/>',
   transfer:
@@ -46,6 +48,9 @@ export const icons = {
     '<path d="M12 3l7 3v6c0 4.2-2.8 7.4-7 9-4.2-1.6-7-4.8-7-9V6l7-3z"/><path d="M9 12l2.2 2.2L15.5 10"/>',
   globe:
     '<circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3c2.8 2.6 4.2 5.6 4.2 9s-1.4 6.4-4.2 9c-2.8-2.6-4.2-5.6-4.2-9S9.2 5.6 12 3z"/>',
+  "eye-off": '<path d="M3 3l18 18M10 5.3a10 10 0 0 1 2-.2c6.5 0 10 6.9 10 6.9s-1 2-3 3.8M6 6.7A17 17 0 0 0 2 12s3.5 6.9 10 6.9a10 10 0 0 0 5.3-1.6M9.9 9.9a3 3 0 0 0 4.2 4.2"/>',
+  motion: '<circle cx="15" cy="12" r="6.5"/><path d="M3 8h3M1 12h4M3 16h3"/>',
+  wifi: '<path d="M2 8a16 16 0 0 1 20 0M5 12a11 11 0 0 1 14 0M8.5 15.5a6 6 0 0 1 7 0"/><circle cx="12" cy="19" r="1" fill="currentColor"/>',
   network:
     '<circle cx="12" cy="12" r="3"/><path d="M12 3v3"/><path d="M12 18v3"/><path d="M3 12h3"/><path d="M18 12h3"/><path d="M5.6 5.6l2.1 2.1"/><path d="M16.3 16.3l2.1 2.1"/><path d="M18.4 5.6l-2.1 2.1"/><path d="M7.7 16.3l-2.1 2.1"/>',
   reset:

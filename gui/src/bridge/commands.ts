@@ -31,6 +31,7 @@ export const commands = {
   pickSendFiles: (): Promise<string[]> => invoke("pick_send_files"),
   pickSendFolder: (): Promise<string | null> => invoke("pick_send_folder"),
   cleanupSelection: (paths: string[]): Promise<void> => invoke("cleanup_selection", { paths }),
+  networkInfo: (): Promise<{kind:string; addresses:string[]}> => invoke("android_network_info"),
   androidLocalNetwork: (): Promise<boolean> => invoke("android_local_network"),
   validateSendFile: (path: string): Promise<SendFileInfo> =>
     invoke("validate_send_file", { path }),

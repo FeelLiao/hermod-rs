@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import NetworkCard from "@/ui/android/NetworkCard.vue";
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import { AppPageHeader } from "@ui";
@@ -15,6 +16,7 @@ const showStatus = computed(() => showTransferStatus("send"));
 <template>
   <section class="h-page" :class="!desktop && 'h-page--narrow'">
     <AppPageHeader :title="t('transfer.title')" />
+    <NetworkCard v-if="!desktop && !showStatus" />
     <Transition name="rise">
       <TransferStatusCard v-if="showStatus" />
     </Transition>

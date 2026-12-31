@@ -21,12 +21,14 @@ import java.util.concurrent.Executors
 import kotlin.concurrent.thread
 import org.json.JSONArray
 
+private const val NOTIFY = "notifyTransfer"
+private val readers = Executors.newFixedThreadPool(3)
 private const val LAN = "localNetwork"
 // Reuse one worker across archive members, including large trees of small documents.
 private val documents = Executors.newSingleThreadExecutor { Thread(it, "hermod-saf") }
 
 /** All file I/O runs off the activity thread. Only user-granted content URIs are opened. */
-@TauriPlugin(permissions = [Permission(alias = LAN, strings = ["android.permission.ACCESS_LOCAL_NETWORK"])])
+@TauriPlugin(permissions = [Permission(alias = NOTIFY, strings = ["android.permission.POST_NOTIFICATIONS"]), Permission(alias = LAN, strings = ["android.permission.ACCESS_LOCAL_NETWORK"])])
 class HermodPlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun localNetwork(invoke: Invoke) {
@@ -40,6 +42,13 @@ class HermodPlugin(private val activity: Activity) : Plugin(activity) {
 
     @PermissionCallback
     fun onLocalNetwork(invoke: Invoke) {
+        if (getPermissionState(NOTIFY) == PermissionState.PROMPT) {
+            requestPermissionForAlias(NOTIFY, invoke, "onNotifications")
+        } else onNotifications(invoke)
+    }
+
+    @PermissionCallback
+    fun onNotifications(invoke: Invoke) {
         val granted = Build.VERSION.SDK_INT < 37 || getPermissionState(LAN) == PermissionState.GRANTED
         invoke.resolve(JSObject().put("granted", granted))
     }
@@ -159,11 +168,53 @@ class HermodPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     @Command
-    fun openSendFile(invoke: Invoke) {
-        background(invoke, "read selected document") {
-            val (size, descriptor) = selections.open(File(invoke.getArgs().getString("path")))
-            // Only the Rust plugin receives this response. It takes ownership of the descriptor.
-            descriptor.use { JSObject().put("size", size).put("fd", it.detachFd()) }
+    fun openSendFiles(invoke: Invoke) {
+        background(invoke, "read documents") {
+            val paths = invoke.getArgs().getJSONArray("paths")
+            require(paths.length() in 1..16)
+            val batch = (0 until paths.length()).map { selections.opener(File(paths.getString(it))) }
+            val tasks = batch.map { open -> readers.submit(java.util.concurrent.Callable { runCatching { open() } }) }
+            // Join all opens, even on a partial failure, and close every owned FD.
+            val results = tasks.map { it.get() }
+            try {
+                val items = results.map { it.getOrThrow() }
+                val descriptors = JSONArray()
+                for ((size, descriptor) in items) descriptors.put(JSONArray().put(size).put(descriptor.detachFd()))
+                JSObject().put("files", descriptors)
+            } finally {
+                results.forEach { result -> result.getOrNull()?.second?.close() }
+            }
+        }
+    }
+
+    @Command
+    fun networkInfo(invoke: Invoke) {
+        val cm = activity.getSystemService(android.net.ConnectivityManager::class.java)
+        val network = cm.activeNetwork
+        val caps = cm.getNetworkCapabilities(network)
+        val kind = when {
+            caps == null -> "offline"
+            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) -> "vpn"
+            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) -> "mobile"
+            else -> "other"
+        }
+        val ips = cm.getLinkProperties(network)?.linkAddresses.orEmpty().map { it.address }
+            .filterNot { it.isLoopbackAddress || it.isLinkLocalAddress || it.isAnyLocalAddress }
+            .mapNotNull { it.hostAddress }.distinct()
+        invoke.resolve(JSObject().put("kind",kind).put("addresses",JSONArray(ips)))
+    }
+
+    @Command
+    fun transferService(invoke: Invoke) {
+        val a = invoke.getArgs()
+        val id = a.getLong("id")
+        try {
+            val cancel = TransferForegroundService.control(activity, id, a.getString("action"),
+                a.optLong("bytes"), a.optLong("speed"), a.optInt("percent",-1), a.optBoolean("sending"))
+            invoke.resolve(JSObject().put("cancel",cancel))
+        } catch (e: Exception) {
+            invoke.reject("Foreground transfer unavailable: " + e.javaClass.simpleName)
         }
     }
 

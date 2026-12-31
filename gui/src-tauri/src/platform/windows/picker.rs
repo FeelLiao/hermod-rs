@@ -235,8 +235,12 @@ fn read_file(grant: &AgileReference<StorageFile>, expected: &Path) -> io::Result
     Ok(file)
 }
 
-fn list(grants: &Mutex<Grants>, path: &Path) -> io::Result<archive::ProviderListing> {
-    let Some(Item::Folder(folder)) = grants.lock().map_err(io_error)?.remove(path) else {
+fn list(
+    grants: &Mutex<Grants>,
+    path: &Path,
+    offset: usize,
+) -> io::Result<archive::ProviderListing> {
+    let Some(Item::Folder(folder)) = grants.lock().map_err(io_error)?.get(path).cloned() else {
         return Err(io::ErrorKind::PermissionDenied.into());
     };
     let folder = folder.resolve().map_err(io_error)?;
@@ -246,17 +250,17 @@ fn list(grants: &Mutex<Grants>, path: &Path) -> io::Result<archive::ProviderList
         folder.Attributes().map_err(io_error)?.0,
     )?;
     let mut names = Vec::new();
-    loop {
+    {
         let batch = folder
-            .GetItemsAsync(names.len() as u32, 256)
+            .GetItemsAsync(offset as u32, 256)
             .and_then(|operation| operation.join())
             .map_err(|e| io_error(format!("Windows cannot list the selected folder ({e})")))?;
         let count = batch.Size().map_err(io_error)?;
 
-        if names.len() + count as usize > 100_000 {
+        if offset + count as usize > 100_000 {
             return Err(io::Error::other("too many entries"));
         }
-        let mut state = grants.lock().map_err(io_error)?;
+        let mut page = Vec::with_capacity(count as usize);
         for i in 0..count {
             let item = batch.GetAt(i).map_err(io_error)?;
             let name = item.Name().map_err(io_error)?.to_string_lossy();
@@ -274,19 +278,27 @@ fn list(grants: &Mutex<Grants>, path: &Path) -> io::Result<archive::ProviderList
             } else {
                 Item::File(AgileReference::new(&item.cast().map_err(io_error)?).map_err(io_error)?)
             };
+            page.push((child_path, child));
+            names.push((name, is_dir));
+        }
+        let mut state = grants.lock().map_err(io_error)?;
+        for (child_path, child) in page {
             if state.insert(child_path, child).is_some() {
                 return Err(io::Error::other("duplicate folder entry"));
             }
-            names.push((name, is_dir));
         }
         if count < 256 {
-            break;
+            state.remove(path);
         }
     }
     Ok(Some(names))
 }
 
-pub fn prepare(paths: &[PathBuf], level: i32) -> Result<(TransferOffer, PayloadSource), String> {
+pub fn prepare(
+    paths: &[PathBuf],
+    level: i32,
+    progress: archive::PackProgress,
+) -> Result<(TransferOffer, PayloadSource), String> {
     let selected = SELECTION.lock().map_err(message)?;
     let mut items = Grants::new();
     for p in paths {
@@ -331,10 +343,11 @@ pub fn prepare(paths: &[PathBuf], level: i32) -> Result<(TransferOffer, PayloadS
     items.retain(|path, _| !path.ancestors().skip(1).any(|a| dirs.contains(a)));
     let files = Arc::new(Mutex::new(items));
     let folders = files.clone();
-    archive::prepare_virtual(
+    archive::prepare_paged(
         roots,
         level,
-        move |p| list(&folders, p),
+        progress,
+        move |p, offset| list(&folders, p, offset),
         move |p| {
             let Some(Item::File(grant)) = files.lock().map_err(io_error)?.remove(p) else {
                 return Err(io::ErrorKind::PermissionDenied.into());
@@ -486,7 +499,7 @@ mod tests {
     fn a_path_alone_does_not_authorize_a_file() {
         let file = tempfile::NamedTempFile::new().unwrap();
         assert_eq!(info(file.path()).unwrap_err(), "WINDOWS_PICKER_REQUIRED");
-        assert!(prepare(&[file.path().to_owned()], 1).is_err());
+        assert!(prepare(&[file.path().to_owned()], 1, Default::default()).is_err());
     }
 
     #[test]

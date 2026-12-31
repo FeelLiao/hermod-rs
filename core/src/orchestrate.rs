@@ -514,6 +514,7 @@ where
     let mut tasks = FuturesUnordered::new();
     let mut tick = tokio::time::interval(Duration::from_millis(100));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let network = conn.network_stats();
     let mut accepted = 0;
     let mut seen = vec![false; slice_count as usize];
     let sending = async {
@@ -539,6 +540,9 @@ where
                     )));
                 }
                 accepted += 1;
+                if let Some(stats) = &network {
+                    stats.streams(tasks.len() + 1);
+                }
                 let offset = index * slice_size;
                 let len = (size - offset).min(slice_size);
                 tasks.push(serve_slice(
@@ -1043,6 +1047,13 @@ where
         size,
         options.peer_multi_stream,
     );
+    if let Some(stats) = conn.network_stats() {
+        stats.streams(if streams > 1 {
+            streams.min(slice_plan(size, tuning.slice_size).1 as usize)
+        } else {
+            1
+        });
+    }
     tuning.streams = Some(streams);
     let use_multi = streams > 1;
     let stream = conn

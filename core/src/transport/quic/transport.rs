@@ -352,7 +352,13 @@ impl Transport for QuicTransport {
                 let endpoint = quinn::Endpoint::new(endpoint_config, None, socket, runtime)?;
                 let (tx, rx) = oneshot::channel();
                 tokio::spawn(connect_task(endpoint.clone(), client, peer_addrs, tx));
-                QuicConnection::new(endpoint, rx, credential_fingerprint, self.tuning)
+                QuicConnection::new(
+                    endpoint,
+                    rx,
+                    credential_fingerprint,
+                    self.tuning,
+                    self.congestion,
+                )
             }
             Role::Receiver => {
                 // rx 是 server；先向 tx 的候选发几个 dummy UDP 包，打开 rx 侧
@@ -377,7 +383,13 @@ impl Transport for QuicTransport {
                     quinn::Endpoint::new(endpoint_config, Some(server), socket, runtime)?;
                 let (tx, rx) = oneshot::channel();
                 tokio::spawn(accept_task(endpoint.clone(), tx));
-                QuicConnection::new(endpoint, rx, credential_fingerprint, self.tuning)
+                QuicConnection::new(
+                    endpoint,
+                    rx,
+                    credential_fingerprint,
+                    self.tuning,
+                    self.congestion,
+                )
             }
         };
 
@@ -395,6 +407,7 @@ pub struct QuicConnection {
     credential_fingerprint: [u8; 32],
     /// 后台采样的网络层统计；CLI 用它显示实际 UDP 发送速率。
     stats: NetworkStatsHandle,
+    congestion: CongestionControl,
     closed: bool,
     tuning: crate::options::TransferTuning,
 }
@@ -405,6 +418,7 @@ impl QuicConnection {
         handshake: oneshot::Receiver<Result<quinn::Connection, QuicError>>,
         credential_fingerprint: [u8; 32],
         tuning: crate::options::TransferTuning,
+        congestion: CongestionControl,
     ) -> Self {
         Self {
             endpoint,
@@ -412,6 +426,7 @@ impl QuicConnection {
             conn: None,
             credential_fingerprint,
             stats: NetworkStatsHandle::new(),
+            congestion,
             closed: false,
             tuning,
         }
@@ -425,10 +440,11 @@ impl QuicConnection {
         let conn = rx.await.map_err(|_| QuicError::Closed)??;
         self.conn = Some(conn.clone());
         // Set this synchronously: small files can finish before the first stats tick.
-        self.stats.update(NetworkStats {
-            ip_family: Some(peer_family(conn.remote_address())),
-            ..Default::default()
-        });
+        self.stats.update(path_stats(
+            &conn,
+            self.endpoint.local_addr().ok(),
+            self.congestion,
+        ));
         self.start_stats_task(conn.clone());
         Ok(conn)
     }
@@ -442,15 +458,18 @@ impl QuicConnection {
     /// 每 500ms 采样一次 quinn 的网络统计，供发送端进度条读取。
     fn start_stats_task(&self, conn: quinn::Connection) {
         let stats = self.stats.clone();
+        let bound = self.endpoint.local_addr().ok();
+        let congestion = self.congestion;
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_millis(500));
+            let mut path = stats.snapshot();
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 tokio::select! {
                     _ = tick.tick() => {
-                        let s = conn.stats();
+                        let s = conn.stats(); if path.peer_ip!=Some(conn.remote_address().ip().to_canonical()){path=path_stats(&conn,bound,congestion); }
                         stats.update(NetworkStats {
-                            ip_family: Some(peer_family(conn.remote_address())),
+
                             wire_bytes: s.udp_tx.bytes,
                             sent_packets: s.path.sent_packets,
                             lost_bytes: s.path.lost_bytes,
@@ -458,6 +477,7 @@ impl QuicConnection {
                             rtt: s.path.rtt,
                             cwnd: s.path.cwnd,
                             mtu: s.path.current_mtu,
+                            ..path
                         });
                     }
                     _ = conn.closed() => break,
@@ -465,6 +485,45 @@ impl QuicConnection {
             }
         });
     }
+}
+
+fn path_stats(
+    conn: &quinn::Connection,
+    bound: Option<SocketAddr>,
+    congestion: CongestionControl,
+) -> NetworkStats {
+    let peer = crate::transport::network::canonical(conn.remote_address());
+    let local_ip = conn
+        .local_ip()
+        .or_else(|| bound.map(|a| a.ip()))
+        .map(|ip| ip.to_canonical())
+        .filter(|ip| !ip.is_unspecified() && ip.is_ipv4() == peer.is_ipv4());
+    // On some clients Quinn cannot observe the local IP. Ask the OS for a route
+    // without sending a packet. Keep this separate from confirmed endpoints.
+    let route_hint = if local_ip.is_none() {
+        try_route(peer).ok()
+    } else {
+        None
+    };
+    NetworkStats {
+        peer_ip: Some(peer.ip()),
+        local_ip,
+        route_hint,
+        ip_family: Some(peer_family(peer)),
+        congestion: Some(congestion.as_str()),
+        streams: 1,
+        rtt: conn.rtt(),
+        ..Default::default()
+    }
+}
+fn try_route(peer: SocketAddr) -> std::io::Result<std::net::IpAddr> {
+    let sock = std::net::UdpSocket::bind(if peer.is_ipv4() {
+        "0.0.0.0:0"
+    } else {
+        "[::]:0"
+    })?;
+    sock.connect(peer)?;
+    Ok(sock.local_addr()?.ip().to_canonical())
 }
 
 fn peer_family(peer: SocketAddr) -> &'static str {

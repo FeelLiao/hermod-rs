@@ -7,7 +7,7 @@
 //!   `receiver_device_session` → `orchestrate::receive` 写入 inbox；
 //! - 取消：保存 core `AbortHandle`，取消后等待任务收尾并清理临时文件
 //!   （orchestrate 的 TempGuard 负责）；不做断点续传；
-//! - 进度按约 100ms 节流推送，结束时强制发送最终状态。
+//! - 进度按约 250ms 节流推送，结束时强制发送最终状态。
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -24,7 +24,7 @@ use hermod_core::{AbortHandle, TransportConnection};
 use super::events::{ReceiptPayload, TransferDirection, TransferStatePayload};
 use tokio::sync::Notify;
 
-const THROTTLE_MS: u64 = 100;
+const SAMPLE_MS: u64 = 250;
 
 /// 共享的最后状态快照（get_transfer_status 用）。
 pub type StateSlot = Arc<Mutex<Option<TransferStatePayload>>>;
@@ -108,8 +108,12 @@ impl TransferManager {
 
     /// 取消当前任务：标记 + 中断连接；收尾由任务闭包完成。
     pub fn cancel_active(&self) -> bool {
+        self.cancel_if(None)
+    }
+    fn cancel_if(&self, expected: Option<u64>) -> bool {
         if let Ok(inner) = self.inner.lock()
             && let Some(task) = inner.as_ref()
+            && expected.is_none_or(|id| task.generation == id)
         {
             task.cancelled.store(true, Ordering::Relaxed);
             task.abort.abort();
@@ -126,6 +130,7 @@ impl TransferManager {
                 .and_then(|task| task.state.lock().ok().and_then(|s| s.clone()))
         });
         last.unwrap_or(TransferStatePayload {
+            metrics: None,
             ip_family: None,
             direction: None,
             phase: "idle".into(),
@@ -140,6 +145,48 @@ impl TransferManager {
     }
 }
 
+#[cfg(target_os = "android")]
+fn monitor_service(app: &AppHandle, manager: Arc<TransferManager>, slot: &TaskSlot, sending: bool) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let id = slot.generation;
+    tauri::async_runtime::spawn(async move {
+        use hermod_android_plugin::service;
+        use serde_json::json;
+        if let Err(e) = service(&window, json!({"action":"start","id":id,"sending":sending})).await
+        {
+            hermod_core::log_warn!(error=%e,"background transfer service unavailable");
+            return;
+        }
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+            let state = manager.inner.lock().ok().and_then(|t| {
+                t.as_ref()
+                    .filter(|t| t.generation == id)
+                    .map(|t| t.state.clone())
+            });
+            let Some(state) = state else { break };
+            let Some(p) = state.lock().ok().and_then(|p| p.clone()) else {
+                continue;
+            };
+            let percent = p
+                .total
+                .filter(|&n| n > 0)
+                .map_or(-1, |n| (p.bytes.saturating_mul(100) / n).min(99) as i64);
+            let update = json!({
+                "action": "update", "id": id, "bytes": p.bytes,
+                "speed": p.speed.unwrap_or(0), "percent": percent
+            });
+            if service(&window, update).await.unwrap_or(false) {
+                manager.cancel_if(Some(id));
+                break;
+            }
+        }
+        let _ = service(&window, json!({"action":"stop","id":id})).await;
+    });
+}
+
 /// 进度/状态上报：节流 + 快照 + 事件。
 #[derive(Clone)]
 pub struct Reporter {
@@ -147,7 +194,9 @@ pub struct Reporter {
     app: AppHandle,
     direction: TransferDirection,
     slot: StateSlot,
-    throttle: Arc<AtomicU64>,
+    bytes: Arc<AtomicU64>,
+    meter: Arc<Mutex<super::metrics::Meter>>,
+    pack: Option<hermod_core::archive::PackProgress>,
     started: Instant,
 }
 
@@ -158,7 +207,9 @@ impl Reporter {
             app,
             direction,
             slot,
-            throttle: Arc::new(AtomicU64::new(0)),
+            bytes: Default::default(),
+            meter: Default::default(),
+            pack: None,
             started: Instant::now(),
         }
     }
@@ -166,26 +217,48 @@ impl Reporter {
     fn connected(mut self, conn: &impl TransportConnection) -> Self {
         self.network = conn.network_stats();
         self.started = Instant::now();
-        self.throttle.store(0, Ordering::Relaxed);
+
         self
     }
 
-    fn report(&self, mut payload: TransferStatePayload, force: bool) {
-        if payload.bytes > 0 {
-            let elapsed = self.started.elapsed().as_secs_f64().max(0.001);
-            payload.speed = Some((payload.bytes as f64 / elapsed) as u64);
+    async fn track<T>(&self, name: &str, size: Option<u64>, future: impl Future<Output = T>) -> T {
+        let mut timer = tokio::time::interval(std::time::Duration::from_millis(SAMPLE_MS));
+        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        tokio::pin!(future);
+        loop {
+            tokio::select! {
+                result = &mut future => return result,
+                _ = timer.tick() => {
+                    let bytes = self.bytes.load(Ordering::Relaxed);
+                    self.report(self.custom("transferring", None, Some(name.to_owned()), bytes, size, None, None))
+                }
+            }
+        }
+    }
+    fn report(&self, mut payload: TransferStatePayload) {
+        if self.network.is_some() || payload.phase == "transferring" || payload.phase == "completed"
+        {
+            let ms = self.started.elapsed().as_millis() as u64;
+            let net = self
+                .network
+                .as_ref()
+                .map(|n| n.snapshot())
+                .unwrap_or_default();
+            payload.ip_family = net.ip_family;
+            let (speed, metrics) = self.meter.lock().unwrap().sample(
+                ms,
+                payload.bytes,
+                self.pack.as_ref().map(|p| p.snapshot()),
+                net,
+            );
+            payload.speed = Some(speed);
+            payload.metrics = Some(metrics);
         }
         if let Ok(mut slot) = self.slot.lock() {
             *slot = Some(payload.clone());
         }
-        let now = self.started.elapsed().as_millis() as u64;
-        let last = self.throttle.load(Ordering::Relaxed);
-        if force || now.saturating_sub(last) >= THROTTLE_MS {
-            self.throttle.store(now, Ordering::Relaxed);
-            let _ = super::events::emit_transfer_state(&self.app, &payload);
-        }
+        let _ = super::events::emit_transfer_state(&self.app, &payload);
     }
-
     #[allow(clippy::too_many_arguments)]
     fn custom(
         &self,
@@ -198,10 +271,8 @@ impl Reporter {
         receipt: Option<ReceiptPayload>,
     ) -> TransferStatePayload {
         TransferStatePayload {
-            ip_family: self
-                .network
-                .as_ref()
-                .and_then(|net| net.snapshot().ip_family),
+            metrics: None,
+            ip_family: None,
             direction: Some(self.direction),
             phase: phase.into(),
             code,
@@ -222,40 +293,34 @@ impl Reporter {
         inbox_id: Option<String>,
         archive: bool,
     ) {
-        self.report(
-            self.custom(
-                "completed",
-                None,
-                Some(file_name.to_string()),
+        self.report(self.custom(
+            "completed",
+            None,
+            Some(file_name.to_string()),
+            size,
+            Some(size),
+            None,
+            Some(ReceiptPayload {
+                archive,
+                inbox_id,
+                file_name: file_name.to_string(),
                 size,
-                Some(size),
-                None,
-                Some(ReceiptPayload {
-                    archive,
-                    inbox_id,
-                    file_name: file_name.to_string(),
-                    size,
-                    sha256,
-                }),
-            ),
-            true,
-        );
+                sha256,
+            }),
+        ));
     }
 
     fn finish_err(&self, file_name: Option<String>, cancelled: bool, error: String) {
         let phase = if cancelled { "cancelled" } else { "failed" };
-        self.report(
-            self.custom(
-                phase,
-                None,
-                file_name,
-                0,
-                None,
-                (!cancelled).then_some(error),
-                None,
-            ),
-            true,
-        );
+        self.report(self.custom(
+            phase,
+            None,
+            file_name,
+            0,
+            None,
+            (!cancelled).then_some(error),
+            None,
+        ));
     }
 }
 
@@ -291,11 +356,13 @@ pub struct SendTask {
 impl SendTask {
     /// 校验文件、生成传输码并启动任务。
     pub fn start(self) -> Result<(), String> {
+        let pack = hermod_core::archive::PackProgress::default();
         #[cfg(windows)]
         let selected = if crate::platform::windows::picker::packaged() {
             Some(crate::platform::windows::picker::prepare(
                 &self.paths,
                 self.zstd_level,
+                pack.clone(),
             )?)
         } else {
             None
@@ -332,15 +399,20 @@ impl SendTask {
                     .get_webview_window("main")
                     .ok_or("missing Android webview")?;
                 let listing = window.clone();
-                hermod_core::archive::prepare_with_provider(
+                hermod_core::archive::prepare_batched(
                     self.paths.clone(),
                     self.zstd_level,
+                    pack.clone(),
                     move |path| hermod_android_plugin::list_send_directory(&listing, path),
-                    move |path| hermod_android_plugin::open_send_file(&window, path),
+                    move |path| hermod_android_plugin::open_send_files(&window, path),
                 )
             };
             #[cfg(not(target_os = "android"))]
-            let archive = hermod_core::archive::prepare(self.paths.clone(), self.zstd_level);
+            let archive = hermod_core::archive::prepare_tracked(
+                self.paths.clone(),
+                self.zstd_level,
+                pack.clone(),
+            );
             archive.map_err(|e| e.to_string())?
         };
         offer.validate()?;
@@ -361,35 +433,31 @@ impl SendTask {
             self.slot.state.clone(),
             TransferDirection::Send,
         );
-        reporter.report(
-            reporter.custom(
-                "preparing",
-                None,
-                Some(file_name.clone()),
-                0,
-                size,
-                None,
-                None,
-            ),
-            true,
-        );
+        reporter.report(reporter.custom(
+            "preparing",
+            None,
+            Some(file_name.clone()),
+            0,
+            size,
+            None,
+            None,
+        ));
 
+        #[cfg(target_os = "android")]
+        monitor_service(&self.app, self.manager.clone(), &self.slot, true);
         let code_for_ready = code.clone();
         let file_for_ready = file_name.clone();
         let reporter_ready = reporter.clone();
         let on_ready = move || {
-            reporter_ready.report(
-                reporter_ready.custom(
-                    "waiting",
-                    Some(code_for_ready.clone()),
-                    Some(file_for_ready.clone()),
-                    0,
-                    size,
-                    None,
-                    None,
-                ),
-                true,
-            );
+            reporter_ready.report(reporter_ready.custom(
+                "waiting",
+                Some(code_for_ready.clone()),
+                Some(file_for_ready.clone()),
+                0,
+                size,
+                None,
+                None,
+            ));
         };
 
         let manager = self.manager.clone();
@@ -419,46 +487,30 @@ impl SendTask {
             };
             match session {
                 Ok(mut session) => {
-                    let reporter = reporter.connected(&session.conn);
+                    let mut reporter = reporter.connected(&session.conn);
+                    if kind == Kind::Archive {
+                        reporter.pack = Some(pack);
+                    }
                     manager.set_abort(generation, session.conn.abort_handle());
-                    let reporter_progress = reporter.clone();
-                    let file_for_progress = file_name.clone();
-                    reporter.report(
-                        reporter.custom(
-                            "transferring",
-                            None,
-                            Some(file_name.clone()),
-                            0,
+                    let sent = reporter.bytes.clone();
+                    let result = reporter
+                        .track(
+                            &file_name,
                             size,
-                            None,
-                            None,
-                        ),
-                        true,
-                    );
-                    let result = serve_file(
-                        &mut session.conn,
-                        ServeOptions {
-                            kind,
-                            name: file_name.clone(),
-                            size,
-                            source,
-                            progress: Some(Box::new(move |bytes: u64| {
-                                reporter_progress.report(
-                                    reporter_progress.custom(
-                                        "transferring",
-                                        None,
-                                        Some(file_for_progress.clone()),
-                                        bytes,
-                                        size,
-                                        None,
-                                        None,
-                                    ),
-                                    false,
-                                );
-                            })),
-                        },
-                    )
-                    .await;
+                            serve_file(
+                                &mut session.conn,
+                                ServeOptions {
+                                    kind,
+                                    name: file_name.clone(),
+                                    size,
+                                    source,
+                                    progress: Some(Box::new(move |n| {
+                                        sent.fetch_max(n, Ordering::Relaxed);
+                                    })),
+                                },
+                            ),
+                        )
+                        .await;
                     match result {
                         Ok(outcome) if outcome.verified => {
                             reporter.finish_ok(
@@ -552,15 +604,14 @@ impl ReceiveTask {
     }
 
     pub fn start(self) -> Result<(), String> {
+        #[cfg(target_os = "android")]
+        monitor_service(&self.app, self.manager.clone(), &self.slot, false);
         let reporter = Reporter::new(
             self.app.clone(),
             self.slot.state.clone(),
             TransferDirection::Receive,
         );
-        reporter.report(
-            reporter.custom("preparing", None, None, 0, None, None, None),
-            true,
-        );
+        reporter.report(reporter.custom("preparing", None, None, 0, None, None, None));
 
         let manager = self.manager.clone();
         let generation = self.slot.generation;
@@ -590,45 +641,26 @@ impl ReceiveTask {
                         manager.release(generation);
                         return;
                     };
-                    reporter.report(
-                        reporter.custom(
-                            "transferring",
-                            None,
-                            Some(offer.name.clone()),
-                            0,
-                            offer.size,
-                            None,
-                            None,
-                        ),
-                        true,
-                    );
-                    let reporter_progress = reporter.clone();
-                    let name_for_progress = offer.name.clone();
-                    let mut progress = move |bytes: u64| {
-                        reporter_progress.report(
-                            reporter_progress.custom(
-                                "transferring",
-                                None,
-                                Some(name_for_progress.clone()),
-                                bytes,
-                                offer.size,
-                                None,
-                                None,
-                            ),
-                            false,
-                        );
+                    let received = reporter.bytes.clone();
+                    let mut progress = move |n| {
+                        received.fetch_max(n, Ordering::Relaxed);
                     };
-                    let result = receive(
-                        &mut session.conn,
-                        self.inbox.dir(),
-                        ReceiveOptions {
-                            offer: Some(&offer),
-                            progress: Some(&mut progress),
-                            profile: options.profile,
-                            peer_multi_stream: session.peer_multi_stream,
-                        },
-                    )
-                    .await;
+                    let result = reporter
+                        .track(
+                            &offer.name,
+                            offer.size,
+                            receive(
+                                &mut session.conn,
+                                self.inbox.dir(),
+                                ReceiveOptions {
+                                    offer: Some(&offer),
+                                    progress: Some(&mut progress),
+                                    profile: options.profile,
+                                    peer_multi_stream: session.peer_multi_stream,
+                                },
+                            ),
+                        )
+                        .await;
                     match result {
                         Ok(receipt) => {
                             let name = receipt
@@ -747,6 +779,7 @@ mod tests {
         assert!(aborted.load(Ordering::Relaxed));
         manager.release(slot.generation);
         let next = manager.acquire().unwrap();
+        assert!(!manager.cancel_if(Some(slot.generation)));
         manager.release(slot.generation);
         assert!(manager.has_active());
         assert!(!next.cancelled.load(Ordering::Relaxed));

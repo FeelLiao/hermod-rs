@@ -3,6 +3,8 @@ import { reactive } from "vue";
 import type { ReceiptPayload, TransferPhase, TransferState } from "@/bridge/types";
 
 export interface TransferStore {
+  metrics: TransferState["metrics"];
+  samples: { ms: number; rate: number; raw: number }[];
   ipFamily: "IPv4" | "IPv6" | null;
   direction: TransferState["direction"];
   phase: TransferPhase;
@@ -17,6 +19,8 @@ export interface TransferStore {
 }
 
 export const transferStore = reactive<TransferStore>({
+  samples: [],
+  metrics: null,
   ipFamily: null,
   direction: null,
   phase: "idle",
@@ -44,6 +48,14 @@ export function isTransferFinished(phase: TransferPhase): boolean {
 
 /** Snapshot and live events share the same fields. Rust omits empty optional fields. */
 export function applyTransferState(state: TransferState): void {
+  const m = state.metrics;
+  if (!m || m.elapsedMs < (transferStore.metrics?.elapsedMs ?? 0)) transferStore.samples = [];
+  if (m && state.phase === "transferring") {
+    const samples = transferStore.samples;
+    samples.push({ ms: m.elapsedMs, rate: state.speed ?? 0, raw: m.pack?.speed ?? 0 });
+    while (samples.length > 245 || (samples[0] && samples[0].ms < m.elapsedMs - 60000)) samples.shift();
+  }
+  transferStore.metrics = m ?? null;
   transferStore.ipFamily = state.ipFamily ?? null;
   transferStore.direction = state.direction;
   transferStore.phase = state.phase;
@@ -57,11 +69,15 @@ export function applyTransferState(state: TransferState): void {
 }
 
 export function showTransferStatus(direction: NonNullable<TransferState["direction"]>): boolean {
-  return isTransferBusy(transferStore.phase) ||
-    (transferStore.direction === direction && isTransferFinished(transferStore.phase));
+  return (
+    isTransferBusy(transferStore.phase) ||
+    (transferStore.direction === direction && isTransferFinished(transferStore.phase))
+  );
 }
 
 export function resetTransfer(): void {
+  transferStore.metrics = null;
+  transferStore.samples = [];
   transferStore.ipFamily = null;
   transferStore.direction = null;
   transferStore.phase = "idle";

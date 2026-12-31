@@ -27,7 +27,7 @@ pub async fn sender_dual_session(
     opts.validate_for(opts.transport.unwrap_or(TransportKind::Quic))
         .map_err(SessionError::Options)?;
     let mut code_door = Box::pin(sender_session_with_ready(config, code, opts, on_ready));
-    let control = DeviceControl::connect(config, opts.family, identity, true);
+    let control = DeviceControl::connect(config, crate::options::IpFamily::Auto, identity, true);
     tokio::pin!(control);
     let mut code_error = None;
     let control = tokio::select! {
@@ -124,7 +124,7 @@ async fn listen_devices(
         };
         control.accept(&call_id).await.map_err(device_error)?;
         let attempt = async {
-            let mut ws = open(config, opts.family).await?;
+            let mut ws = open(config).await?;
             let observed = client::join(&mut ws, channel_id).await?;
             let password = super::device::pairing_password(&peer);
             let key =
@@ -178,9 +178,10 @@ pub async fn receiver_device_session(
         stage = "device_control_connect",
         "Starting paired-device receive"
     );
-    let mut control = DeviceControl::connect(config, opts.family, identity, false)
-        .await
-        .map_err(device_error)?;
+    let mut control =
+        DeviceControl::connect(config, crate::options::IpFamily::Auto, identity, false)
+            .await
+            .map_err(device_error)?;
     crate::log_debug!(
         stage = "device_control_ready",
         "Device control authenticated"
@@ -191,7 +192,7 @@ pub async fn receiver_device_session(
         let mut random = [0; 2];
         getrandom::fill(&mut random).map_err(device_error)?;
         let channel = u16::from_be_bytes(random).max(1);
-        let mut ws = open(config, opts.family).await?;
+        let mut ws = open(config).await?;
         if let Ok((observed, token)) =
             crate::signal::device::allocate_channel(&mut ws, channel).await
         {

@@ -9,3 +9,5 @@ pub mod settings;
 pub mod state;
 pub mod transfer;
 pub mod trust;
+
+pub mod metrics;

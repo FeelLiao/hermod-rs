@@ -11,3 +11,21 @@ export function formatBytes(bytes: number): string {
   const rounded = unit === 0 ? value : Math.round(value * 10) / 10;
   return `${rounded} ${units[unit]}`;
 }
+
+export function throughput(rate: number, bits = false): string {
+  if (rate > 0 && rate < 50_000 && !bits) return (rate / 1000).toFixed(1) + " kB/s";
+  if (rate > 0 && rate < 6250 && bits) return ((rate * 8) / 1000).toFixed(1) + " kbps";
+  if (bits) return ((rate * 8) / 1_000_000).toFixed(1) + " Mbps";
+  return (rate / 1_000_000).toFixed(1) + " MB/s";
+}
+export function duration(ms: number): string {
+  if (ms > 0 && ms < 1000) return Math.max(1, Math.floor(ms)) + " ms";
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return (
+    (seconds >= 3600 ? pad(Math.floor(seconds / 3600)) + ":" : "") +
+    pad(Math.floor(seconds / 60) % 60) +
+    ":" +
+    pad(seconds % 60)
+  );
+}

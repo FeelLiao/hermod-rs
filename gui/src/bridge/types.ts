@@ -70,7 +70,25 @@ export interface ReceiptPayload {
   sha256: string;
 }
 
+export interface TransferMetrics {
+  elapsedMs: number;
+  peak: number;
+  average: number;
+  peerIp: string | null;
+  localIp: string | null;
+  routeHint: string | null;
+  streams: number;
+  congestion: string | null;
+  rttMs: number | null;
+  loss: number | null;
+  pack: {
+    bytes: number; speed: number; files: number; folders: number;
+    filesPerSec: number; current: string; level: number; workers: number;
+  } | null;
+}
+
 export interface TransferState {
+  metrics?: TransferMetrics | null;
   ipFamily?: "IPv4" | "IPv6" | null;
   direction: "send" | "receive" | null;
   phase: TransferPhase;

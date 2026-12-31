@@ -136,12 +136,8 @@ fn settings_path(state: &State<'_, AppState>) -> PathBuf {
 // ---------- 信任 ----------
 
 #[tauri::command]
-pub async fn fetch_server_fingerprint(
-    state: State<'_, AppState>,
-    server: String,
-) -> Result<String, String> {
-    let family = get_settings(state)?.network.family()?;
-    trust::fetch_fingerprint(&server, family).await
+pub async fn fetch_server_fingerprint(server: String) -> Result<String, String> {
+    trust::fetch_fingerprint(&server).await
 }
 
 #[tauri::command]
@@ -611,4 +607,10 @@ pub async fn refresh_system_colors(window: WebviewWindow) -> Result<(), String> 
 #[tauri::command]
 pub async fn local_addresses() -> Result<crate::platform::windows::Addresses, String> {
     crate::platform::windows::addresses().map_err(|e| e.to_string())
+}
+
+#[cfg(target_os = "android")]
+#[tauri::command]
+pub async fn android_network_info(window: WebviewWindow) -> Result<serde_json::Value, String> {
+    hermod_android_plugin::network_info(&window).await
 }

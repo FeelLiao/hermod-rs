@@ -328,3 +328,78 @@ fn export_rejects_unsafe_members_without_leaving_partial_output() {
         assert_eq!(dest.read_dir().unwrap().count(), 0);
     }
 }
+
+#[tokio::test]
+async fn paginated_reads_are_concurrent_ordered_and_measured() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let doc = tmp.path().join("fixture");
+    fs::write(&doc, b"hello").unwrap();
+    let live = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let maximum = peak.clone();
+    let stats = archive::PackProgress::default();
+    let (_, PayloadSource::Stream(mut r)) = archive::prepare_paged(
+        vec![(tmp.path().join("photos"), true)],
+        1,
+        stats.clone(),
+        |_, offset| {
+            Ok(Some(
+                (offset..(offset + 256).min(269))
+                    .map(|i| (format!("{i}.txt"), false))
+                    .collect(),
+            ))
+        },
+        move |_| {
+            let n = live.fetch_add(1, Ordering::SeqCst) + 1;
+            maximum.fetch_max(n, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(2));
+            live.fetch_sub(1, Ordering::SeqCst);
+            Ok((5, fs::File::open(&doc)?))
+        },
+    )
+    .unwrap() else {
+        panic!()
+    };
+    let mut bytes = vec![];
+    r.read_to_end(&mut bytes).await.unwrap();
+    assert!(peak.load(Ordering::SeqCst) > 1);
+    let snapshot = stats.snapshot();
+    assert_eq!(
+        (snapshot.files, snapshot.folders, snapshot.bytes),
+        (269, 1, 1345)
+    );
+    let mut tar = tar::Archive::new(zstd::Decoder::new(bytes.as_slice()).unwrap());
+    let names: Vec<_> = tar
+        .entries()
+        .unwrap()
+        .skip(1)
+        .map(|e| e.unwrap().path().unwrap().into_owned())
+        .collect();
+    assert_eq!(names.len(), 269);
+    for (i, n) in names.iter().enumerate() {
+        assert_eq!(n, &Path::new("photos").join(format!("{i}.txt")));
+    }
+}
+#[tokio::test]
+async fn partial_batches_never_commit_an_archive() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_, PayloadSource::Stream(mut r)) = archive::prepare_batched(
+        vec![tmp.path().into()],
+        1,
+        Default::default(),
+        |_| Ok(Some((0..300).map(|i| (i.to_string(), false)).collect())),
+        |_| Ok(vec![]),
+    )
+    .unwrap() else {
+        panic!()
+    };
+    let err = tokio::time::timeout(Duration::from_secs(5), r.read_to_end(&mut vec![]))
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+}

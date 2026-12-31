@@ -22,9 +22,9 @@ export const settingsStore: SettingsStore = reactive({
 /** bootstrap / get_settings / save 之后统一灌入。 */
 export function applySettingsToStores(settings: Settings): void {
   settingsStore.settings = settings;
+  if (typeof document !== 'undefined') document.documentElement.toggleAttribute('data-reduce-motion', !!settings.reduceMotion);
   if (__HERMOD_PLATFORM__ === 'windows') {
     setTheme(settings.theme);
-    document.documentElement.toggleAttribute('data-reduce-motion', !!settings.reduceMotion);
     toastState.quiet = !!settings.quiet;
   }
   if (settings.locale === "zh-CN" || settings.locale === "en") {

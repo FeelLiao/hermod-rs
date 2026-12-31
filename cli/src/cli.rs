@@ -79,7 +79,7 @@ pub struct Cli {
         long,
         global = true,
         conflicts_with = "ipv6",
-        help = "Use IPv4 only"
+        help = "Use IPv4 only for P2P or server listeners (signaling clients always auto)"
     )]
     pub ipv4: bool,
     #[arg(
@@ -87,7 +87,7 @@ pub struct Cli {
         long,
         global = true,
         conflicts_with = "ipv4",
-        help = "Use IPv6 only"
+        help = "Use IPv6 only for P2P or server listeners (signaling clients always auto)"
     )]
     pub ipv6: bool,
     #[command(flatten)]

@@ -135,10 +135,17 @@ internal class SendSelections(private val context: Context) {
         sources[path]?.let { materialize(path, it) }
     }
 
-    fun open(path: File): Pair<Long, ParcelFileDescriptor> {
+    // Snapshot mutable selection state on the SAF worker. Only immutable
+    // references and the thread-safe resolver cross into descriptor workers.
+    fun opener(path: File): () -> Pair<Long, ParcelFileDescriptor> {
         val source = sources[path]
+        require(source != null || path in roots)
+        return { open(path, source) }
+    }
+
+    private fun open(path: File, source: Source?): Pair<Long, ParcelFileDescriptor> {
         if (source == null) {
-            require(path in roots && path.isFile && path == path.canonicalFile)
+            require(path.isFile && path == path.canonicalFile)
             return path.length() to ParcelFileDescriptor.open(path, ParcelFileDescriptor.MODE_READ_ONLY)
         }
         // A provider can expose a pipe, or only an asset slice that cannot be opened as an fd.

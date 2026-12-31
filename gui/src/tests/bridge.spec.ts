@@ -3,13 +3,20 @@ import { describe, expect, it } from "vitest";
 
 import en from "@/i18n/locales/en";
 import zhCN from "@/i18n/locales/zh-CN";
-import { formatBytes } from "@/ui/shared/format";
+import { duration, formatBytes, throughput } from "@/ui/shared/format";
 import { navItems } from "@/ui/shared/nav";
 import type { TransferState } from "@/bridge/types";
 import { applyTransferState, resetTransfer, showTransferStatus, transferStore } from "@/stores/transfer";
 import { isTransferCode } from "@/features/receive/transferCode";
 
 describe("formatBytes", () => {
+  it("distinguishes sub-second transfers and decimal network rates", () => {
+    expect(duration(499)).toBe("499 ms");
+    expect(duration(3723000)).toBe("01:02:03");
+    expect(throughput(125000000)).toBe("125.0 MB/s");
+    expect(throughput(125000000, true)).toBe("1000.0 Mbps");
+    expect(throughput(4096)).toBe("4.1 kB/s");
+  });
   it("uses binary units and rounds to one decimal", () => {
     expect(formatBytes(0)).toBe("0 B");
     expect(formatBytes(512)).toBe("512 B");

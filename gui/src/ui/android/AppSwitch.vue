@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { useId } from 'vue';
+import OptionLabel from '../shared/OptionLabel.vue';
 import Icon from '../shared/Icon.vue';
 import type { IconName } from '../shared/icons';
 const model = defineModel<boolean>({ default: false });
@@ -9,7 +10,8 @@ defineProps<{ label?: string; disabled?: boolean; icon?: IconName; description?:
 
 <template>
   <label class="md-switch">
-    <span class="copy">
+    <OptionLabel v-if="icon" :icon="icon" :title="label ?? ''" :desc="description" :description-id="descriptionId" />
+    <span v-else class="copy">
       <span class="title">{{ label }}</span>
       <span v-if="description" :id="descriptionId" class="hint">{{ description }}</span>
     </span>

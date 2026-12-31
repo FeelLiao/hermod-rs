@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { settingsStore } from "@/stores/settings";
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 
@@ -72,7 +73,7 @@ async function copyValue(value: string): Promise<void> {
       </dl>
     </AppCard>
 
-    <AppCard :title="t(appStore.platform === 'windows' ? 'shell.windowsId' : 'about.device')">
+    <AppCard v-if="settingsStore.settings?.hideNetwork === false" :title="t(appStore.platform === 'windows' ? 'shell.windowsId' : 'about.device')">
       <div class="flex min-w-0 items-center gap-2">
         <span class="h-mono text-caption-1 min-w-0 flex-1 select-all break-all text-neutral-foreground-1">
           {{ appStore.deviceId || t('shell.unavailable') }}

@@ -19,7 +19,8 @@
   --h-on-accent: var(--md-on-primary);
   --h-background: var(--md-surface);
   --h-foreground: var(--md-on-surface);
-  --md-shape: 24px;
+  --md-shape: 18px;
+  --hm-path-bg: var(--md-surface-container-high);
   --md-spring: cubic-bezier(.2,.9,.24,1.07);
   --md-arrive: cubic-bezier(.2,0,0,1);
   --md-exit: cubic-bezier(.4,0,1,1);
@@ -80,7 +81,8 @@ body:has(.md-shell) {
 .md-shell { background:var(--md-surface); color:var(--md-on-surface); }
 .md-navigation {
   background: var(--md-surface-container);
-  padding: 8px 4px calc(8px + var(--md-inset-bottom));
+  padding: 5px 4px calc(5px + var(--md-inset-bottom));
+  border-top: 1px solid color-mix(in srgb, var(--md-outline-variant) 60%, transparent);
   gap: 2px;
 }
 .md-destination { padding-block: 4px; font-weight: 500; transition:color .18s; }
@@ -96,8 +98,19 @@ body:has(.md-shell) {
 .md-destination:is([aria-current], .md-parent) .md-indicator { color: var(--md-on-secondary-container); }
 .md-destination:is([aria-current], .md-parent, :active) .md-indicator::before { opacity: 1; transform: scaleX(1); }
 .md-busy { position: absolute; top: 2px; right: 8px; width: 9px; height: 9px; background: var(--md-primary); border: 1px solid var(--md-surface); border-radius: 50%; }
-.md-content { position:relative; overflow-x:hidden; overflow-anchor:none; padding: 10px 16px 24px; scroll-padding-block: 16px; scrollbar-width: thin; }
-.md-content .h-page { gap: 16px; max-width: 720px; margin-inline: auto; overflow-wrap: anywhere; }
+.md-content { position:relative; overflow-x:hidden; overflow-anchor:none; padding: 6px 16px 0; scroll-padding-block: 20px; scrollbar-width: none; }
+.md-content::-webkit-scrollbar { display:none; width:0; }
+.md-content .receive-form { gap:12px; }
+.md-content .inbox-items > li { display:grid; grid-template-columns:auto minmax(0,1fr); gap:6px 10px; }
+.md-content .inbox-items > li > div:last-child { grid-column:1 / -1; gap:4px; }
+.md-content .inbox-items .md-action { padding-inline:10px; }
+.md-content .h-page { gap: 12px; padding-bottom: 24px; max-width: 720px; margin-inline: auto; overflow-wrap: anywhere; }
+.md-content .transfer-status { gap: 10px; }
+.md-content .md-card > header:has(.h-card-heading) { min-height: 26px; }
+.md-content .md-card:has(> .md-empty) { gap: 10px; }
+.md-content .md-card:has(> .md-empty) .md-empty { padding-block: 4px; gap: 4px; }
+.md-content .md-card:has(> .md-empty) .md-empty .md-emblem { display: none; }
+.md-content .md-empty p { font-size: 14px; line-height: 20px; }
 .md-card { background: var(--md-surface-container); border-radius: var(--md-shape); }
 .md-card.md-tonal, .md-tonal { color: var(--md-on-primary-container); background: var(--md-primary-container); }
 .md-emblem { background: var(--md-primary-container); color: var(--md-on-primary-container); border-radius: 45% 55% 40% 60% / 55% 38% 62% 45%; }
@@ -117,7 +130,7 @@ body:has(.md-shell) {
 .md-content .md-action--secondary:enabled { background-color: var(--md-primary-container); color: var(--md-on-primary-container); }
 .md-content .md-action:disabled { color:color-mix(in srgb,var(--md-on-surface) 55%,transparent); background:color-mix(in srgb,var(--md-on-surface) 12%,transparent); opacity:1; }
 .md-content .md-card:has(> .md-switch:only-child) { padding-block:12px; }
-.md-card > .md-switch:not(:only-child) { padding-top:12px; border-top:1px solid var(--md-outline-variant); }
+.md-card > .md-switch:not(:first-child) { padding-top:12px; border-top:1px solid var(--md-outline-variant); }
 .md-content .md-card dl { grid-template-columns: minmax(0, 40%) minmax(0, 1fr); }
 .md-content .md-card dl dd { overflow-wrap: anywhere; }
 .md-content .md-field { width: 100%; min-width: 0; }
@@ -134,12 +147,14 @@ body:has(.md-shell) {
 .md-field input:disabled { opacity: .55; }
 .md-content .md-settings-group { gap: 3px; }
 .md-content .md-setting { border: 0; border-radius: 6px; }
+.md-setting > .md-switch { padding:10px 16px; min-height:64px; gap:8px; }
+.md-setting > .md-switch:active { background:var(--md-secondary-container); border-radius:inherit; }
 .md-setting:first-child { border-start-start-radius: var(--md-shape); border-start-end-radius: var(--md-shape); }
 .md-setting:last-child { border-end-start-radius: var(--md-shape); border-end-end-radius: var(--md-shape); }
 .md-setting > .grid:first-child { border-radius:inherit; min-height:64px; padding-block:10px; }
-.md-setting > .grid:first-child > span { gap:12px; }
-.md-setting > .grid:first-child > span > span { gap:2px; }
-.md-setting > .grid:first-child .text-caption-1 { font-size:.8125rem; line-height:1.38; }
+.md-setting > :is(.grid,.md-switch):first-child > span:first-child { gap:12px; }
+.md-setting > :is(.grid,.md-switch):first-child > span:first-child > span { gap:2px; }
+.md-setting > :is(.grid,.md-switch):first-child .text-caption-1 { font-size:.8125rem; line-height:1.38; }
 .md-setting > .grid:has(.md-choice) { position:relative; grid-template-columns:minmax(0,1fr) fit-content(42%); gap:8px; }
 .md-setting > .grid > div:has(.md-choice) { grid-column:2; width:auto; max-width:100%; }
 .md-content .md-setting .md-choice { background:transparent; color:var(--md-primary); padding:0; gap:4px; }
@@ -196,7 +211,7 @@ body .toast-host .toast-close { width: 48px; height: 48px; }
 }
 @media (min-width: 720px), (min-width: 540px) and (max-height: 480px) {
   .md-layout { flex-direction: row-reverse; padding-bottom: var(--md-inset-bottom); }
-  .md-navigation { width: 88px; flex-direction: column; justify-content: start; padding: 8px; overflow-y: auto; background: none; }
+  .md-navigation { border-top: 0; width: 88px; flex-direction: column; justify-content: start; padding: 8px; overflow-y: auto; background: none; }
   .md-destination { flex: none; min-height: 68px; }
   .md-content { padding-inline: 24px; }
   body .toast-host.toast-host { left: auto; width: min(400px, 75vw); bottom: calc(var(--md-inset-bottom) + 16px); max-height:calc(100dvh - var(--md-inset-bottom) - var(--md-inset-top) - 32px); }
@@ -208,3 +223,15 @@ body .toast-host .toast-close { width: 48px; height: 48px; }
 @media (prefers-reduced-motion: reduce) {
   .md-shell *, .md-shell *::before, .md-shell *::after { transition:none !important; animation:none !important; }
 }
+
+/* Only the new destination paints; its final layout is never scaled. */
+.md-content > .h-page {animation: destination-in .17s var(--md-arrive)}
+@keyframes destination-in { from {opacity:.55; translate:0 4px} }
+.md-shell .chosen-enter-active,.md-shell .chosen-leave-active,.md-shell .chosen-move{transition:opacity .16s,transform .2s var(--md-arrive)}
+.md-shell .chosen-enter-from,.md-shell .chosen-leave-to{opacity:0;transform:translateY(5px)}
+.md-shell .verified svg{animation:confirm-in .3s var(--md-spring)}
+@keyframes confirm-in{from{opacity:0;transform:scale(.6) rotate(-20deg)}}
+.hm-live-link{display:flex;align-items:center;gap:10px;min-height:48px;border-radius:22px;margin:4px 16px;padding-inline:16px;color:var(--md-on-primary-container);background:var(--md-primary-container)}
+.md-shell .md-indicator:before{transition:transform .24s var(--md-spring),opacity .14s}
+.md-shell .md-destination:active .md-indicator:before{transform:scaleX(.8)}
+html[data-reduce-motion] .md-shell *,html[data-reduce-motion] .md-shell *:before,html[data-reduce-motion] .md-shell *:after{animation:none!important;transition:none!important}

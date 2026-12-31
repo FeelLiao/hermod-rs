@@ -1738,7 +1738,7 @@ checksum = "e17592d60ebacc7d5e169f4663c5f84f9161cc90328abcfe8456f41e4dfcb284"
 
 [[package]]
 name = "hermod-android-plugin"
-version = "0.5.6"
+version = "0.5.7"
 dependencies = [
  "serde",
  "serde_json",
@@ -1748,7 +1748,7 @@ dependencies = [
 
 [[package]]
 name = "hermod-core"
-version = "0.5.6"
+version = "0.5.7"
 dependencies = [
  "aes-gcm",
  "base64ct",
@@ -1786,7 +1786,7 @@ dependencies = [
 
 [[package]]
 name = "hermod-gui"
-version = "0.5.6"
+version = "0.5.7"
 dependencies = [
  "getrandom 0.4.4",
  "hermod-android-plugin",

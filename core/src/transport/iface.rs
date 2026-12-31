@@ -28,7 +28,12 @@ impl<T> TransportStream for T where T: AsyncRead + AsyncWrite + Unpin + Send {}
 /// 传输层网络统计快照（由实现上报；不支持的实现返回 None）。
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NetworkStats {
-    /// Actual QUIC peer family. No address is sent to UI clients.
+    /// Current authenticated peer and local interface when known.
+    pub peer_ip: Option<std::net::IpAddr>,
+    pub local_ip: Option<std::net::IpAddr>,
+    pub route_hint: Option<std::net::IpAddr>,
+    pub streams: usize,
+    pub congestion: Option<&'static str>,
     pub ip_family: Option<&'static str>,
     /// 已发到 UDP 的字节数（含 QUIC 头、ACK、重传）。
     pub wire_bytes: u64,
@@ -62,8 +67,14 @@ impl NetworkStatsHandle {
     }
 
     /// 由传输层后台任务更新。
-    pub(crate) fn update(&self, stats: NetworkStats) {
+    pub(crate) fn streams(&self, streams: usize) {
         if let Ok(mut current) = self.0.lock() {
+            current.streams = current.streams.max(streams);
+        }
+    }
+    pub(crate) fn update(&self, mut stats: NetworkStats) {
+        if let Ok(mut current) = self.0.lock() {
+            stats.streams = current.streams.max(stats.streams);
             *current = stats;
         }
     }

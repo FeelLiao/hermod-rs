@@ -68,6 +68,10 @@ async fn files_and_directory() {
         let root = temp.0.join(role);
         config::save_to(&cfg, &root.join("hermod/config.yaml")).unwrap();
         let mut child = Process::new(std::env::current_exe().unwrap());
+        // Exercise IPv6-only P2P through an IPv4-only signaling listener where available.
+        if std::net::UdpSocket::bind("[::1]:0").is_ok() {
+            child.env("HERMOD_TEST_P2P_V6", "1");
+        }
         child
             .args([
                 "--exact",
@@ -140,17 +144,19 @@ async fn peer(role: &str) {
     hermod_core::identity::install_storage_permissions(Arc::new(crate::windows::NativePermissions))
         .unwrap();
     let code = std::env::var("HERMOD_TEST_CODE").unwrap_or_default();
+    let ipv6 = std::env::var_os("HERMOD_TEST_P2P_V6").is_some();
+    let family = if ipv6 { "-6" } else { "-4" };
     let args = match role {
         "sender" => Cli::parse_from([
             "hermod",
-            "-4",
+            family,
             "tx",
             "a file.txt",
             "photos",
             "--zstd-level",
             "-3",
         ]),
-        "receiver" => Cli::parse_from(["hermod", "-4", "rx", &code, "-d", "inbox"]),
+        "receiver" => Cli::parse_from(["hermod", family, "rx", &code, "-d", "inbox"]),
         _ => panic!("unexpected test role"),
     };
     args.validate().unwrap();
@@ -158,7 +164,11 @@ async fn peer(role: &str) {
         .network
         .options(role == "receiver", args.family())
         .unwrap();
-    options.udp_bind = Some("127.0.0.1:0".parse().unwrap());
+    options.udp_bind = Some(
+        if ipv6 { "[::1]:0" } else { "127.0.0.1:0" }
+            .parse()
+            .unwrap(),
+    );
     match args.cmd {
         Command::Tx(args) => tx::run(args, options, Default::default()).await.unwrap(),
         Command::Rx(args) => {

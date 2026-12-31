@@ -411,7 +411,7 @@ pub async fn sender_device_session(
     opts.validate_for(opts.transport.unwrap_or(TransportKind::Quic))
         .map_err(SessionError::Options)?;
     let (channel, words) = wordlist::parse_transfer_code(code)?;
-    let mut ws = open(config, opts.family).await?;
+    let mut ws = open(config).await?;
     let (k, observed) =
         client::sender_handshake_with_ready(&mut ws, channel, &words.join("-"), on_ready).await?;
     let candidate = authenticate_device_candidate(
@@ -444,7 +444,7 @@ pub async fn receiver_pairing_session(
     opts.validate_for(opts.transport.unwrap_or(TransportKind::Quic))
         .map_err(SessionError::Options)?;
     let (channel, words) = wordlist::parse_transfer_code(code)?;
-    let mut ws = open(config, opts.family).await?;
+    let mut ws = open(config).await?;
     let (k, observed) = client::receiver_handshake(&mut ws, channel, &words.join("-")).await?;
     authenticate_device_candidate(
         &mut ws,

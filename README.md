@@ -37,7 +37,11 @@ Connect both devices to the **same IPv4 LAN** or use **mutually reachable IPv6**
 
 1. On the sending device, open **Send**, add files or folders and select **Generate code**. In the Microsoft Store build, use **Choose files** or **Choose folder** to grant access. Unpackaged Windows builds also support drag and drop.
 2. Share the **complete code** privately with the intended recipient. On the other device, open **Receive**, enter the code and select **Receive**.
-3. The transfer card shows whether the connection uses IPv4 or IPv6. Keep both apps open until verification finishes. In **Receive → Inbox**, choose **Export** for a file or **Extract to folder** or **Save archive** for a package. Each action keeps the original in the inbox.
+3. The transfer card shows whether the connection uses IPv4 or IPv6. Wait for verification to finish. In **Receive → Inbox**, choose **Export** for a file or **Extract to folder** or **Save archive** for a package. Each action keeps the original in the inbox.
+
+**Reading the transfer card** — Tap the speed to switch between MB/s and Mbps. For folders, processing speed measures original file bytes while transfer speed measures compressed payload bytes. Highly compressible code can show a low transfer rate even as thousands of files are processed. Receivers show the bytes received without estimating a percentage for an archive.
+
+**Network and privacy** — IP preferences apply only to P2P traffic. Signaling, fingerprint retrieval and device pairing choose an IP family automatically. On Android, tap the network on Send or Receive to see local addresses. The transfer card shows sender and receiver addresses, with ≈ marking an OS route estimate. Hide network details in Settings before screen sharing. Android notifications let you check progress and cancel a transfer. Power restrictions can still interrupt background transfers.
 
 **Sending to the same device often?** Enable **Pair with this device** on both ends before starting. Next time, start sending first, then pick the sender under **Receive from**. Pairing never gives the other device access to browse your files.
 

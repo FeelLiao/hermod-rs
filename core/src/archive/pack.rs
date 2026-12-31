@@ -1,4 +1,8 @@
-use super::{BLOCK, Budget, component, invalid, validate_level};
+use super::{
+    Budget, component, invalid,
+    pipeline::{self, PackProgress, Queue},
+    validate_level,
+};
 use crate::{
     orchestrate::PayloadSource,
     transfer::{Kind, TransferOffer},
@@ -8,44 +12,59 @@ use futures_util::StreamExt;
 use std::{
     collections::{HashMap, HashSet},
     fs::{self, File},
-    io::{self, BufReader, Read, Write},
+    io::{self, Write},
     path::{Path, PathBuf},
+    sync::Mutex,
 };
 use tokio::sync::mpsc;
 use tokio_util::io::StreamReader;
 
 /// Check only the top-level selections before rendezvous. No recursive size pass.
 pub fn prepare(paths: Vec<PathBuf>, level: i32) -> io::Result<(TransferOffer, PayloadSource)> {
-    prepare_with_provider(
+    prepare_tracked(paths, level, PackProgress::default())
+}
+
+pub fn prepare_tracked(
+    paths: Vec<PathBuf>,
+    level: i32,
+    progress: PackProgress,
+) -> io::Result<(TransferOffer, PayloadSource)> {
+    prepare_batched(
         paths,
         level,
+        progress,
         |_| Ok(None),
-        |path| {
-            #[cfg(unix)]
-            let file = {
-                use rustix::fs::{Mode, OFlags, open};
-                File::from(open(
-                    path,
-                    OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
-                    Mode::empty(),
-                )?)
-            };
-            #[cfg(windows)]
-            let file = {
-                use std::os::windows::fs::OpenOptionsExt;
-                // FILE_FLAG_OPEN_REPARSE_POINT prevents following a replaced path.
-                File::options()
-                    .read(true)
-                    .custom_flags(0x0020_0000)
-                    .open(path)?
-            };
-            #[cfg(not(any(unix, windows)))]
-            let file = File::open(path)?;
-            let meta = file.metadata()?;
-            if is_directory(path, &meta)? {
-                return Err(invalid("expected a regular file"));
-            }
-            Ok((meta.len(), file))
+        |paths| {
+            paths
+                .iter()
+                .map(|path| {
+                    #[cfg(unix)]
+                    let file = {
+                        use rustix::fs::{Mode, OFlags, open};
+                        File::from(open(
+                            path,
+                            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+                            Mode::empty(),
+                        )?)
+                    };
+                    #[cfg(windows)]
+                    let file = {
+                        use std::os::windows::fs::OpenOptionsExt;
+                        // FILE_FLAG_OPEN_REPARSE_POINT prevents following a replaced path.
+                        File::options()
+                            .read(true)
+                            .custom_flags(0x0020_0000)
+                            .open(path)?
+                    };
+                    #[cfg(not(any(unix, windows)))]
+                    let file = File::open(path)?;
+                    let meta = file.metadata()?;
+                    if is_directory(path, &meta)? {
+                        return Err(invalid("expected a regular file"));
+                    }
+                    Ok((meta.len(), file))
+                })
+                .collect()
         },
     )
 }
@@ -68,11 +87,37 @@ where
     L: Fn(&Path) -> io::Result<ProviderListing> + Send + 'static,
     F: Fn(&Path) -> io::Result<(u64, File)> + Send + 'static,
 {
+    let open = Mutex::new(open);
+    prepare_batched(paths, level, PackProgress::default(), list, move |batch| {
+        batch.iter().map(|p| open.lock().unwrap()(p)).collect()
+    })
+}
+
+/// The batch opener returns independent descriptors in the requested order.
+pub fn prepare_batched<L, F>(
+    paths: Vec<PathBuf>,
+    level: i32,
+    progress: PackProgress,
+    list: L,
+    open: F,
+) -> io::Result<(TransferOffer, PayloadSource)>
+where
+    L: Fn(&Path) -> io::Result<ProviderListing> + Send + 'static,
+    F: Fn(&[PathBuf]) -> io::Result<Vec<(u64, File)>> + Send + Sync + 'static,
+{
     let roots = paths.into_iter().map(|path| {
         let directory = check_type(&path)?;
         Ok((fs::canonicalize(path)?, directory))
     });
-    prepare_roots(roots, Origin::Local, level, list, open)
+    prepare_roots(
+        roots,
+        Origin::Local,
+        level,
+        progress,
+        move |p, _| list(p),
+        false,
+        open,
+    )
 }
 
 /// Archive picker-authorized virtual roots as (absolute path, is_directory).
@@ -89,6 +134,35 @@ where
     L: Fn(&Path) -> io::Result<ProviderListing> + Send + 'static,
     F: Fn(&Path) -> io::Result<(u64, File)> + Send + 'static,
 {
+    let open = Mutex::new(open);
+    prepare_paged(
+        paths,
+        level,
+        PackProgress::default(),
+        move |path, offset| {
+            if offset == 0 {
+                list(path)
+            } else {
+                Ok(Some(vec![]))
+            }
+        },
+        move |p| open.lock().unwrap()(p),
+    )
+}
+
+/// Paged virtual listings. Offset is the number of children already consumed.
+/// A page shorter than 256 entries ends a folder.
+pub fn prepare_paged<L, F>(
+    paths: Vec<(PathBuf, bool)>,
+    level: i32,
+    progress: PackProgress,
+    list: L,
+    open: F,
+) -> io::Result<(TransferOffer, PayloadSource)>
+where
+    L: Fn(&Path, usize) -> io::Result<ProviderListing> + Send + 'static,
+    F: Fn(&Path) -> io::Result<(u64, File)> + Send + Sync + 'static,
+{
     let roots = paths.into_iter().map(|(path, directory)| {
         if !path.is_absolute()
             || path.to_str().is_none_or(|s| {
@@ -101,19 +175,29 @@ where
         name(&path)?;
         Ok((path, directory))
     });
-    prepare_roots(roots, Origin::Virtual, level, list, open)
+    prepare_roots(
+        roots,
+        Origin::Virtual,
+        level,
+        progress,
+        list,
+        true,
+        move |batch| batch.iter().map(|p| open(p)).collect(),
+    )
 }
 
 fn prepare_roots<L, F>(
     paths: impl ExactSizeIterator<Item = io::Result<(PathBuf, bool)>>,
     origin: Origin,
     level: i32,
+    progress: PackProgress,
     list: L,
+    paged: bool,
     open: F,
 ) -> io::Result<(TransferOffer, PayloadSource)>
 where
-    L: Fn(&Path) -> io::Result<ProviderListing> + Send + 'static,
-    F: Fn(&Path) -> io::Result<(u64, File)> + Send + 'static,
+    L: Fn(&Path, usize) -> io::Result<ProviderListing> + Send + 'static,
+    F: Fn(&[PathBuf]) -> io::Result<Vec<(u64, File)>> + Send + Sync + 'static,
 {
     validate_level(level)?;
     if paths.len() == 0 || paths.len() > super::MAX_ENTRIES {
@@ -147,53 +231,44 @@ where
         size: None,
     };
     let blocks = futures_util::stream::once(async move {
-        let (sender, receiver) = mpsc::channel::<Bytes>(2);
+        let (sender, receiver) =
+            mpsc::channel::<Bytes>(if cfg!(target_os = "android") { 32 } else { 64 });
         let worker = tokio::task::spawn_blocking(move || {
-            // Match the wire block size instead of splitting each Zstd block
-            // across multiple 32 KiB messages and waking the sender for each.
-            let mut encoder =
-                zstd::Encoder::with_writer(zstd::stream::zio::Writer::new_with_capacity(
-                    Output(sender),
-                    zstd::stream::raw::Encoder::new(level)?,
-                    BLOCK,
-                ));
-            encoder.include_checksum(true)?;
-            let mut pack = Package {
-                writer: tar::Builder::new(encoder),
-                budget: Budget::default(),
-                list,
-                open,
-            };
-            pack.directory(&root)?;
-            // Put a real Zstd block on the wire before opening the first member.
-            pack.writer.get_mut().flush()?;
-            if single_dir {
-                pack.children(&inputs[0].0, &root, origin)?;
-            } else {
-                let mut taken = HashSet::new();
-                for (path, directory) in inputs {
-                    if origin == Origin::Local && check_type(&path)? != directory {
-                        return Err(invalid("file type changed since selection"));
+            pipeline::run(Output(sender), level, progress, open, &root, |queue| {
+                let mut pack = Package {
+                    queue,
+                    budget: Budget::default(),
+                    list,
+                    paged,
+                };
+                pack.budget.add(&root, 0)?;
+                if single_dir {
+                    pack.children(&inputs[0].0, &root, origin)?;
+                } else {
+                    let mut taken = HashSet::new();
+                    for (path, directory) in inputs {
+                        if origin == Origin::Local && check_type(&path)? != directory {
+                            return Err(invalid("file type changed since selection"));
+                        }
+                        let base = name(&path)?;
+                        let mut candidate = base.to_owned();
+                        let mut index = 1;
+                        while !taken.insert(candidate.to_lowercase()) {
+                            index += 1;
+                            candidate = match path.extension().and_then(|s| s.to_str()) {
+                                Some(ext) if !directory => {
+                                    let stem = &base[..base.len() - ext.len() - 1];
+                                    format!("{stem} ({index}).{ext}")
+                                }
+                                _ => format!("{base} ({index})"),
+                            };
+                        }
+                        component(&candidate)?;
+                        pack.entry(&path, &format!("{root}/{candidate}"), directory, origin)?;
                     }
-                    let base = name(&path)?;
-                    let mut candidate = base.to_owned();
-                    let mut index = 1;
-                    while !taken.insert(candidate.to_lowercase()) {
-                        index += 1;
-                        candidate = match path.extension().and_then(|s| s.to_str()) {
-                            Some(ext) if !directory => {
-                                let stem = &base[..base.len() - ext.len() - 1];
-                                format!("{stem} ({index}).{ext}")
-                            }
-                            _ => format!("{base} ({index})"),
-                        };
-                    }
-                    component(&candidate)?;
-                    pack.entry(&path, &format!("{root}/{candidate}"), directory, origin)?;
                 }
-            }
-            pack.writer.into_inner()?.finish()?;
-            Ok::<_, io::Error>(())
+                Ok(())
+            })
         });
         // Closing the channel alone is not success. Propagate any encoder
         // error or panic before the transport is allowed to send its trailer.
@@ -245,7 +320,7 @@ fn is_directory(path: &Path, m: &fs::Metadata) -> io::Result<bool> {
 
 // Backpressure reaches the directory walker. Dropping the receiver releases
 // even a blocked writer, without ever retaining a whole compressed archive.
-struct Output(mpsc::Sender<Bytes>);
+pub(super) struct Output(pub(super) mpsc::Sender<Bytes>);
 impl Write for Output {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         if !buf.is_empty() {
@@ -260,11 +335,11 @@ impl Write for Output {
     }
 }
 
-struct Package<L, F> {
-    writer: tar::Builder<zstd::Encoder<'static, Output>>,
+struct Package<'a, L> {
+    queue: &'a mut Queue,
     budget: Budget,
     list: L,
-    open: F,
+    paged: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -280,42 +355,41 @@ fn reserve(taken: &mut HashSet<String>, name: &str) -> io::Result<()> {
     Ok(())
 }
 
-impl<L: Fn(&Path) -> io::Result<ProviderListing>, F: Fn(&Path) -> io::Result<(u64, File)>>
-    Package<L, F>
-{
-    fn directory(&mut self, member: &str) -> io::Result<()> {
-        self.budget.add(member, 0)?;
-        let mut header = tar::Header::new_gnu();
-        header.set_entry_type(tar::EntryType::Directory);
-        header.set_mode(0o755);
-        header.set_size(0);
-        self.writer.append_data(&mut header, member, io::empty())
-    }
+impl<L: Fn(&Path, usize) -> io::Result<ProviderListing>> Package<'_, L> {
     fn children(&mut self, path: &Path, parent: &str, origin: Origin) -> io::Result<()> {
         if origin == Origin::Local && !check_type(path)? {
             return Err(invalid("directory changed since selection"));
         }
         let mut taken = HashSet::new();
-        if let Some(children) = (self.list)(path)? {
-            if children.len() > super::MAX_ENTRIES - self.budget.entries {
-                return Err(invalid("archive exceeds entry limit"));
+        let mut offset = 0;
+        loop {
+            if let Some(children) = (self.list)(path, offset)? {
+                let count = children.len();
+                if children.len() > super::MAX_ENTRIES - self.budget.entries {
+                    return Err(invalid("archive exceeds entry limit"));
+                }
+                // Never resolve provider names on disk, even if a local file with
+                // the same name happens to exist underneath the selected root.
+                for (n, _) in &children {
+                    component(n)?;
+                    reserve(&mut taken, n)?;
+                }
+
+                for (n, dir) in children {
+                    self.entry(
+                        &path.join(&n),
+                        &format!("{parent}/{n}"),
+                        dir,
+                        Origin::Virtual,
+                    )?;
+                }
+                if !self.paged || count < 256 {
+                    return Ok(());
+                }
+                offset += count;
+                continue;
             }
-            // Never resolve provider names on disk, even if a local file with
-            // the same name happens to exist underneath the selected root.
-            for (n, _) in &children {
-                component(n)?;
-                reserve(&mut taken, n)?;
-            }
-            drop(taken);
-            for (n, dir) in children {
-                self.entry(
-                    &path.join(&n),
-                    &format!("{parent}/{n}"),
-                    dir,
-                    Origin::Virtual,
-                )?;
-            }
-            return Ok(());
+            break;
         }
         if origin == Origin::Virtual {
             return Err(invalid("missing virtual directory listing"));
@@ -327,7 +401,16 @@ impl<L: Fn(&Path) -> io::Result<ProviderListing>, F: Fn(&Path) -> io::Result<(u6
             reserve(&mut taken, n)?;
             // DirEntry caches the file attributes returned by FindNextFile
             // on Windows. Still recheck directories and opened file handles.
+            #[cfg(windows)]
             let dir = is_directory(&path, &child.metadata()?)?;
+            #[cfg(not(windows))]
+            let dir = {
+                let ty = child.file_type()?;
+                if !ty.is_dir() && !ty.is_file() {
+                    return Err(invalid("cannot archive link or special file"));
+                }
+                ty.is_dir()
+            };
             self.entry(&path, &format!("{parent}/{n}"), dir, Origin::Local)?;
         }
         Ok(())
@@ -339,35 +422,10 @@ impl<L: Fn(&Path) -> io::Result<ProviderListing>, F: Fn(&Path) -> io::Result<(u6
         directory: bool,
         origin: Origin,
     ) -> io::Result<()> {
-        if self.writer.get_ref().get_ref().0.is_closed() {
-            return Err(io::ErrorKind::BrokenPipe.into());
-        }
+        self.budget.add(member, 0)?;
+        self.queue.push(path, member, directory)?;
         if directory {
-            self.directory(member)?;
-            return self.children(path, member, origin);
-        }
-        let (size, mut file) = (self.open)(path)?;
-        self.budget.add(member, size)?;
-        let mut header = tar::Header::new_gnu();
-        header.set_entry_type(tar::EntryType::Regular);
-        header.set_mode(0o644);
-        header.set_size(size);
-        let mut content = (&mut file).take(size);
-        // tar copies via a small dyn Read buffer. Read ahead only on larger
-        // members, keeping the size guard beneath the buffer for provider FDs.
-        if size >= BLOCK as u64 {
-            self.writer.append_data(
-                &mut header,
-                member,
-                BufReader::with_capacity(BLOCK, &mut content),
-            )?;
-        } else {
-            self.writer.append_data(&mut header, member, &mut content)?;
-        }
-        if content.limit() != 0 || file.read(&mut [0u8; 1])? != 0 {
-            return Err(invalid(format!(
-                "file size changed during transfer: {member}"
-            )));
+            self.children(path, member, origin)?;
         }
         Ok(())
     }

@@ -77,14 +77,14 @@ pub fn format_eta(seconds: f64) -> String {
     }
 }
 
-/// 流式归档没有预告长度，只展示累计压缩字节数和速率。
+/// 流式归档没有预告长度，压缩后的累计字节与速率，发送端另附文件读取统计。
 pub fn spinner(quiet: bool) -> ProgressBar {
     if quiet || !crate::tty::stderr_is_tty() {
         return ProgressBar::hidden();
     }
     let pb = ProgressBar::new_spinner();
     pb.set_style(
-        ProgressStyle::with_template("{spinner} {bytes} ({bytes_per_sec})")
+        ProgressStyle::with_template("{spinner} {bytes} ({bytes_per_sec}) {msg}")
             .unwrap_or_else(|_| ProgressStyle::default_spinner()),
     );
     pb.enable_steady_tick(Duration::from_millis(120));

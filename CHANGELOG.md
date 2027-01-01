@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.5.8] - 2027-01-01
+
 ### Added
 
 - Check the saved signaling connection and pinned key from Settings.

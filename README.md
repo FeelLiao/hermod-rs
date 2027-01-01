@@ -5,6 +5,12 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/FeelLiao/hermod-rs/releases/latest"><img src="https://img.shields.io/github/v/release/FeelLiao/hermod-rs?color=067555" alt="Latest release"></a>
+  <a href="https://github.com/FeelLiao/hermod-rs/actions/workflows/ci.yml"><img src="https://github.com/FeelLiao/hermod-rs/actions/workflows/ci.yml/badge.svg?branch=master" alt="CI status"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/FeelLiao/hermod-rs" alt="MIT license"></a>
+</p>
+
+<p align="center">
   <strong>Encrypted file and folder transfers across computers, phones and terminals.</strong><br>
   No account needed. Pair your devices on the first transfer to skip the code next time.
 </p>
@@ -21,7 +27,7 @@
 </p>
 
 <details>
-<summary>System requirements, other platforms and upgrades</summary>
+<summary><strong>📱 Supported platforms and upgrades</strong></summary>
 
 **Windows**　Windows 10 version 2004 (build 19041) or newer on x64 or ARM64. Look for [HermodTransfer by FeelLiao](https://apps.microsoft.com/detail/9PMPWN3HMR3M) in the Microsoft Store. Store updates can arrive after a GitHub release.
 
@@ -33,15 +39,17 @@
 
 </details>
 
-## Send your first file
+<a name="send-your-first-file"></a>
 
-Start with both devices on the same Wi-Fi network. You can also use mutually reachable IPv6 addresses. Both devices need access to the same signaling service and a direct UDP path to each other.
+## 🍿 Send your first file
+
+Try sending a video from your computer to your phone. The easiest way to start is to connect both devices to the same Wi-Fi network.
 
 **01　Pick what to send**<br>
-Open **Send**, choose a document, an album or several folders, then generate a transfer code. Use the system picker to grant access in the Microsoft Store app.
+On your computer, open **Send**, choose the video and generate a transfer code. You can also select several files or folders at once. Use the system picker to grant access in the Microsoft Store app.
 
-**02　Share the code privately**<br>
-Enter the full code on the other device under **Receive** and start the transfer. The transfer card shows both endpoints, the negotiated IP version and a live speed graph.
+**02　Enter the code**<br>
+On your phone, open **Receive**, enter the full code and start the transfer. The transfer card shows both IP addresses, the IP version and a live speed graph. If you're sending to someone else, share the code privately.
 
 **03　Verify and export**<br>
 Open **Receive → Inbox**. Export a file, or choose **Extract to folder** or **Save archive** for a package. The original stays in your inbox for future exports.
@@ -49,14 +57,17 @@ Open **Receive → Inbox**. Export a file, or choose **Extract to folder** or **
 > [!TIP]
 > Often move files between the same phone and computer? Enable pairing on both devices for the first transfer. Next time, start sending and choose the sender on the receiving device. Pairing only gives access to items the sender chooses to share.
 
-## Send a project folder as it is
+## 📦 Compress folders as you send them
 
 Hermod reads small files in parallel, puts them into an ordered TAR stream and compresses with Zstd as it sends. You can start without scanning for a total size or creating a full archive on disk. **Readable hidden files are included.** Check for secrets such as `.env` files before sharing a project.
 
-**Why are there two speeds?**<br>
-Processing speed counts original file bytes. Transfer speed measures compressed payload bytes, which can be much lower for source code. Tap the rate to switch between MB/s and Mbps. File sizes use KiB, MiB and GiB. The header uses example data. Actual speeds depend on your network, storage and files.
+### 📈 Why are there two speeds?
 
-### From the terminal
+**Processing speed** counts original file bytes. **Transfer speed** counts compressed payload bytes. If Hermod reads 100 MB of source code and sends 20 MB of compressed data in one second, the two rates are 100 MB/s and 20 MB/s.
+
+Tap the rate to switch between MB/s and Mbps. File sizes use KiB, MiB and GiB. The header uses example data. Actual speeds depend on your network, storage and files.
+
+## 💻 From the terminal
 
 With the executable on your `PATH` as `hermod`, send a folder to a phone or another computer.
 
@@ -73,14 +84,18 @@ hermod export ./received/photos.tar.zst -d ./downloads
 
 [Install the CLI, send text, pipe standard input or pair devices →](docs/cli.md)
 
-## Where do my files go?
+## 🔒 Where do my files go?
 
 A signaling server introduces the two devices and can see connection metadata. The devices transfer content directly over QUIC and TLS 1.3 and verify it with SHA-256. Hermod provides no file relay or public IPv4 NAT traversal.
 
+You can also transfer over IPv6 if the devices can reach each other. Both devices need access to the same signaling service and a direct UDP path to each other.
+
 Starting with 0.5.8 the default server is `wss://oracle.feelt.dpdns.org:4376`. Hermod pins its public key. Clients using the previous built-in address and key migrate automatically. Custom settings are preserved. [Run your own server](docs/server.md) · [Privacy policy](PRIVACY.md#english)
 
+## 🧭 Help and documentation
+
 <details>
-<summary><strong>Having trouble connecting, retrying or exporting?</strong></summary>
+<summary><strong>🛠️ Connection, retry and export issues</strong></summary>
 
 **No code appeared**　Open **Settings → Server trust → Check connection** to verify the saved signaling server and key. This check covers signaling only. P2P IP preferences apply independently.
 
@@ -94,12 +109,6 @@ Starting with 0.5.8 the default server is `wss://oracle.feelt.dpdns.org:4376`. H
 
 </details>
 
----
-
 [Build from source](docs/build.md)　·　[Core architecture](core/README.md)　·　[Changelog](CHANGELOG.md)　·　[Migration guide](docs/migration.md)
-
-[![Latest release](https://img.shields.io/github/v/release/FeelLiao/hermod-rs?color=067555)](https://github.com/FeelLiao/hermod-rs/releases/latest)
-[![CI](https://github.com/FeelLiao/hermod-rs/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/FeelLiao/hermod-rs/actions/workflows/ci.yml)
-[![MIT](https://img.shields.io/github/license/FeelLiao/hermod-rs)](LICENSE)
 
 Inspired by [Magic Wormhole](https://github.com/magic-wormhole/magic-wormhole).

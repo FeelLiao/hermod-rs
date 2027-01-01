@@ -146,7 +146,7 @@ jobs:
           body: |
             Both peers need the same IPv4 LAN or reachable IPv6, plus signaling access. See README.md / README.zh-CN.md for setup and migration.
             Linux: x64 / ARM64 static musl CLI.
-            Android: signed ARM64 APK, Android 15 or newer. Back up inbox files before uninstalling a test build signed with another key.
+            Android: signed ARM64 APK, Android 15 or newer.
             Windows: HermodTransfer (x64 / ARM64) via Microsoft Store, ID 9PMPWN3HMR3M.
 
   store:

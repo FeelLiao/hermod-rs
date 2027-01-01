@@ -5,6 +5,12 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/FeelLiao/hermod-rs/releases/latest"><img src="https://img.shields.io/github/v/release/FeelLiao/hermod-rs?color=067555" alt="最新正式版"></a>
+  <a href="https://github.com/FeelLiao/hermod-rs/actions/workflows/ci.yml"><img src="https://github.com/FeelLiao/hermod-rs/actions/workflows/ci.yml/badge.svg?branch=master" alt="持续集成状态"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/FeelLiao/hermod-rs" alt="MIT 许可证"></a>
+</p>
+
+<p align="center">
   <strong>电脑、手机和终端之间，端到端加密直传。</strong><br>
   无需注册，常用设备配对后可免输码。
 </p>
@@ -21,7 +27,7 @@
 </p>
 
 <details>
-<summary>系统要求、其他平台和旧版升级</summary>
+<summary><strong>📱 支持的平台与升级说明</strong></summary>
 
 **Windows**　支持 Windows 10 版本 2004（内部版本 19041）及以上的 x64 和 ARM64 设备。微软商店应用名为 [HermodTransfer](https://apps.microsoft.com/detail/9PMPWN3HMR3M?hl=zh-CN)，发布者为 FeelLiao。商店更新可能稍晚于 GitHub。
 
@@ -33,15 +39,17 @@
 
 </details>
 
-## 第一次传文件
+<a name="第一次传文件"></a>
 
-先让两台设备连上同一个 Wi-Fi。也可以使用互通的 IPv6 网络。双方都需要能访问同一台信令服务器，并允许设备间的 UDP 通信。
+## 🍿 第一次传文件
+
+试试把电脑上的一段视频传到手机。最简单的方式是让两台设备连上同一个 Wi-Fi。
 
 **01　选择内容**<br>
-在「发送」里选一个文件、一整个相册，或把多个文件夹一起加入。点击「生成传输码」。微软商店版请通过系统选择器授权。
+在电脑的「发送」页选中视频，点击「生成传输码」。支持多选文件和文件夹。微软商店版请用系统选择器授权。
 
-**02　告诉对方传输码**<br>
-通过私密渠道分享完整传输码。对方在「接收」里输入后，点击「开始接收」。传输卡片会显示两端的连接地址、速度和实际使用的 IP 版本。
+**02　输入传输码**<br>
+在手机的「接收」页输入完整传输码，点击「开始接收」。传输卡片会显示两端的 IP 地址、所用协议（IPv4 或 IPv6）和实时速度。给别人传文件时，请私下分享传输码。
 
 **03　校验后再导出**<br>
 打开「接收 → 收件箱」。普通文件直接导出，文件夹可选「解包到文件夹」或「保存原包」。原件会留在收件箱，方便再次导出。
@@ -49,14 +57,17 @@
 > [!TIP]
 > 经常在手机和电脑之间传文件？首次传输时双方都打开「同时与对方配对」。下次发送方选好文件并发起传输，接收方就可以直接选设备。配对设备只能接收你主动发送的内容。
 
-## 整个项目目录，直接发过去
+## 📦 整个文件夹，边压缩边发送
 
 Hermod 会并行读取小文件，按顺序写入 TAR，再用 Zstd 边压缩边发送。无需预先统计目录总大小，也不用先在本地生成完整压缩包。**选中目录中的可读隐藏文件也会发送**，分享项目之前请检查 `.env` 等私密文件。
 
-**传输卡片上的两个速度有什么区别？**<br>
-文件处理速度按原始内容计算，传输速度按压缩后的有效数据计算。发送容易压缩的源码时，前者可能高得多。点击速度可以切换 MB/s 和 Mbps。容量按 KiB、MiB、GiB 显示。首图使用示例数据，实际速度取决于网络、磁盘和文件类型。
+### 📈 为什么有两个速度？
 
-### 在终端里收发
+**文件处理速度**按原始文件大小计算，**传输速度**按压缩后实际发送的数据量计算。比如一秒内读完 100 MB 源码，压缩后发出 20 MB，卡片上就会分别显示 100 MB/s 和 20 MB/s。
+
+点击速度可切换 MB/s 和 Mbps。容量按 KiB、MiB、GiB 显示。首图使用演示数据，实际速度取决于网络、磁盘和文件类型。
+
+## 💻 在终端里收发
 
 把可执行文件放进 `PATH` 并命名为 `hermod`，就能从终端向手机或另一台电脑发送目录。
 
@@ -73,14 +84,18 @@ hermod export ./received/photos.tar.zst -d ./downloads
 
 [安装 CLI、发送文本、读取标准输入和设备配对 →](docs/cli.zh-CN.md)
 
-## 文件经过哪里？
+## 🔒 文件经过哪里？
 
 信令服务器协助两端建立连接，能看到连接元数据。文件通过 QUIC 和 TLS 1.3 在设备间直传，接收后使用 SHA-256 校验。Hermod 不提供文件中转或公网 IPv4 NAT 打洞。
 
+两台设备也可以通过互通的 IPv6 网络传输。双方都需要能访问同一台信令服务器，并允许设备间的 UDP 通信。
+
 从 0.5.8 开始，默认信令地址为 `wss://oracle.feelt.dpdns.org:4376`。客户端内置服务器公钥指纹。使用旧版默认地址和原指纹的配置会自动迁移，自定义配置会保留。[自建服务器](docs/server.zh-CN.md) · [隐私政策](PRIVACY.md#简体中文)
 
+## 🧭 帮助与文档
+
 <details>
-<summary><strong>连接不上、重试或导出失败？</strong></summary>
+<summary><strong>🛠️ 连接、重试和导出问题</strong></summary>
 
 **没有传输码**　打开「设置 → 服务器信任 → 检查连接」，验证已保存的服务器地址和指纹。自检仅验证信令连接。P2P 的 IP 版本设置不会限制信令连接。
 
@@ -94,12 +109,6 @@ hermod export ./received/photos.tar.zst -d ./downloads
 
 </details>
 
----
-
 [从源码编译](docs/build.zh-CN.md)　·　[核心架构](core/README.md)　·　[更新日志](CHANGELOG.md)　·　[迁移指南](docs/migration.zh-CN.md)
-
-[![最新版本](https://img.shields.io/github/v/release/FeelLiao/hermod-rs?color=067555)](https://github.com/FeelLiao/hermod-rs/releases/latest)
-[![CI](https://github.com/FeelLiao/hermod-rs/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/FeelLiao/hermod-rs/actions/workflows/ci.yml)
-[![MIT](https://img.shields.io/github/license/FeelLiao/hermod-rs)](LICENSE)
 
 灵感来自 [Magic Wormhole](https://github.com/magic-wormhole/magic-wormhole)。

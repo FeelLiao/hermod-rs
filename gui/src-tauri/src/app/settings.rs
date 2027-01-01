@@ -9,7 +9,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use hermod_core::TransportKind;
-use hermod_core::config::{DEFAULT_SERVER_FINGERPRINT, DEFAULT_SERVER_URL};
+use hermod_core::config::{DEFAULT_SERVER_FINGERPRINT, DEFAULT_SERVER_URL, is_previous_default};
 use hermod_core::options::{IpFamily, Mtu, TransferTuning};
 use hermod_core::session::SessionOptions;
 
@@ -138,9 +138,14 @@ impl Settings {
                     ));
                 }
                 // 缺省字段兜底（旧文件可能缺新字段）。
-                let default = Settings::default();
                 if settings.trust.server.is_none() && settings.trust.fingerprint.is_none() {
-                    settings.trust = default.trust;
+                    settings.trust = Settings::default().trust;
+                } else if let (Some(server), Some(pin)) = (
+                    settings.trust.server.as_deref(),
+                    settings.trust.fingerprint.as_deref(),
+                ) && is_previous_default(server, pin)
+                {
+                    settings.trust.server = Some(DEFAULT_SERVER_URL.into());
                 }
                 Ok(settings)
             }
@@ -253,6 +258,36 @@ impl NetworkSettings {
 mod tests {
     use super::*;
     use hermod_core::options::{Congestion, LinkProfile};
+
+    #[test]
+    fn rename_requires_both_the_builtin_server_and_pin() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("settings.json");
+        let previous = "wss://oracle.stariverfeel.eu.org:4376";
+        let mut settings = Settings {
+            hide_network: true,
+            ..Settings::default()
+        };
+        settings.trust.server = Some(previous.into());
+        settings.save(&path).unwrap();
+        let renamed = Settings::load_or_default(&path).unwrap();
+        assert_eq!(renamed.trust.server.as_deref(), Some(DEFAULT_SERVER_URL));
+        assert!(renamed.hide_network);
+        assert_eq!(renamed.trust.fingerprint, settings.trust.fingerprint);
+        for (server, pin) in [
+            (previous, Some("ab".repeat(32))),
+            (previous, None),
+            (
+                "wss://own.example:4376",
+                Some(DEFAULT_SERVER_FINGERPRINT.into()),
+            ),
+        ] {
+            settings.trust.server = Some(server.into());
+            settings.trust.fingerprint = pin;
+            settings.save(&path).unwrap();
+            assert_eq!(Settings::load_or_default(&path).unwrap(), settings);
+        }
+    }
 
     #[test]
     fn partial_network_settings_inherit_cli_defaults() {

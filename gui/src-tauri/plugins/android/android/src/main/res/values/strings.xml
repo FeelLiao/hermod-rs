@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="hermod_transfer_complete">Completed transfers</string>
+    <string name="hermod_sent">Transfer sent</string>
+    <string name="hermod_received">Transfer received</string>
+    <string name="hermod_verified">The recipient verified the transfer.</string>
+    <string name="hermod_saved">Verified and saved to your inbox.</string>
+</resources>

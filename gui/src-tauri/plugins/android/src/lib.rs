@@ -138,8 +138,29 @@ pub fn open_send_files<R: Runtime>(
 pub async fn ensure_single_file<R: Runtime>(
     window: &WebviewWindow<R>,
     path: &Path,
+    id: u64,
 ) -> Result<(), String> {
-    call(window, "ensureSingleFile", json!({ "path": path })).await
+    call(
+        window,
+        "ensureSingleFile",
+        json!({ "path": path, "id": id }),
+    )
+    .await
+}
+
+pub async fn cancel_single_file<R: Runtime>(
+    window: &WebviewWindow<R>,
+    id: u64,
+) -> Result<(), String> {
+    call(window, "cancelSingleFile", json!({ "id": id })).await
+}
+
+/// Retry only. Check the real SAF grant behind a registered root.
+pub async fn validate_send_root<R: Runtime>(
+    window: &WebviewWindow<R>,
+    path: &str,
+) -> Result<(), String> {
+    call(window, "validateSendRoot", json!({ "path": path })).await
 }
 
 pub async fn cleanup_selection<R: Runtime>(
@@ -147,6 +168,18 @@ pub async fn cleanup_selection<R: Runtime>(
     paths: Vec<String>,
 ) -> Result<(), String> {
     call(window, "cleanupSelection", json!({ "paths": paths })).await
+}
+
+pub async fn reset_selection<R: Runtime>(
+    window: &WebviewWindow<R>,
+    paths: Vec<String>,
+) -> Result<(), String> {
+    call(
+        window,
+        "cleanupSelection",
+        json!({ "paths": paths, "retry": true }),
+    )
+    .await
 }
 
 pub async fn export_folder<R: Runtime>(

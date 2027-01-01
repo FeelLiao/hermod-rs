@@ -20,10 +20,10 @@ describe("formatBytes", () => {
   it("uses binary units and rounds to one decimal", () => {
     expect(formatBytes(0)).toBe("0 B");
     expect(formatBytes(512)).toBe("512 B");
-    expect(formatBytes(1024)).toBe("1 KB");
-    expect(formatBytes(1536)).toBe("1.5 KB");
-    expect(formatBytes(5 * 1024 * 1024)).toBe("5 MB");
-    expect(formatBytes(1024 ** 4)).toBe("1 TB");
+    expect(formatBytes(1024)).toBe("1 KiB");
+    expect(formatBytes(1536)).toBe("1.5 KiB");
+    expect(formatBytes(5 * 1024 * 1024)).toBe("5 MiB");
+    expect(formatBytes(1024 ** 4)).toBe("1 TiB");
   });
 
   it("ignores invalid input", () => {

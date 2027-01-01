@@ -18,6 +18,7 @@ export const commands = {
     invoke("save_settings", { settings }),
   resetSettings: (): Promise<Settings> => invoke("reset_settings"),
 
+  checkSignaling: (): Promise<number> => invoke("check_signaling"),
   fetchServerFingerprint: (server: string): Promise<string> =>
     invoke("fetch_server_fingerprint", { server }),
   saveTrust: (server: string, fingerprint: string): Promise<void> =>
@@ -33,8 +34,8 @@ export const commands = {
   cleanupSelection: (paths: string[]): Promise<void> => invoke("cleanup_selection", { paths }),
   networkInfo: (): Promise<{kind:string; addresses:string[]}> => invoke("android_network_info"),
   androidLocalNetwork: (): Promise<boolean> => invoke("android_local_network"),
-  validateSendFile: (path: string): Promise<SendFileInfo> =>
-    invoke("validate_send_file", { path }),
+  validateSendFile: (path: string, retry = false): Promise<SendFileInfo> =>
+    invoke("validate_send_file", { path, retry }),
 
   startSend: (paths: string[], pair: boolean, zstdLevel: number): Promise<void> =>
     invoke("start_send", { paths, pair, zstdLevel }),

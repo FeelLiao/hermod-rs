@@ -6,6 +6,21 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Check the saved signaling connection and pinned key from Settings.
+- Retry a failed send with the same selection and a fresh transfer code. Android can report verified transfers that finish in the background.
+
+### Changed
+
+- Switch the built-in signaling URL to `wss://oracle.feelt.dpdns.org:4376`. Existing clients migrate when both the previous URL and pinned key match.
+- Replace the download table with direct platform buttons and move detailed setup and CLI instructions into bilingual guides.
+
+### Fixed
+
+- Filter private fields before storing GUI diagnostic entries. Viewing and copying use the same filtered log.
+- Clear submitted receive codes and distinguish binary file sizes (KiB, MiB) from decimal transfer rates (MB/s, Mbps).
+
 ## [0.5.7] - 2027-01-01
 
 ### Changed

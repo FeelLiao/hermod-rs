@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="168" height="66" viewBox="0 -3 168 66">
+  <title>Windows · Microsoft Store</title>
+  <rect x="1" y="1" width="166" height="58" rx="13" fill="#102726" stroke="#4a7169"/>
+  <g fill="#79ccff" transform="translate(14 16)"><path d="M1 1h12v12H1zm14 0h12v12H15zM1 15h12v12H1zm14 0h12v12H15z"/></g>
+  <g font-family="Segoe UI,Arial,sans-serif">
+    <text x="52" y="27" fill="#fff" font-size="15.5" font-weight="bold">Windows</text>
+    <text x="52" y="44" fill="#c2d8d3" font-size="12.5">Microsoft Store</text>
+  </g>
+</svg>

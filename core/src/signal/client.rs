@@ -43,6 +43,61 @@ pub async fn connect_pinned(url: &str, expected_spki: [u8; 32]) -> Result<WsStre
     connect_pinned_with_family(url, expected_spki, IpFamily::Auto).await
 }
 
+/// User-facing failure categories. Never forward a server response or URL as UI text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ProbeError {
+    Configuration,
+    Timeout,
+    Dns,
+    Network,
+    Fingerprint,
+    Tls,
+    WebSocket,
+}
+
+/// Verify the same pinned WSS endpoint as a transfer without allocating a
+/// channel or sending application data. Returns the complete handshake time.
+pub async fn probe_pinned(url: &str, pin: [u8; 32]) -> Result<std::time::Duration, ProbeError> {
+    use std::time::{Duration, Instant};
+    use tokio_tungstenite::tungstenite::Error;
+
+    if !url.starts_with("wss://") {
+        return Err(ProbeError::Configuration);
+    }
+    let start = Instant::now();
+    let mut ws = tokio::time::timeout(Duration::from_secs(15), connect_pinned(url, pin))
+        .await
+        .map_err(|_| ProbeError::Timeout)?
+        .map_err(|error| match error {
+            ClientError::Ws(Error::Io(e)) => {
+                if let Some(tls) = e.get_ref().and_then(|e| e.downcast_ref::<rustls::Error>()) {
+                    if matches!(tls, rustls::Error::General(reason) if reason == "server fingerprint mismatch") {
+                        return ProbeError::Fingerprint;
+                    }
+                    return ProbeError::Tls;
+                }
+                if e.kind() == std::io::ErrorKind::TimedOut {
+                    return ProbeError::Timeout;
+                }
+                let message = e.to_string();
+                if message.starts_with("failed to lookup address information")
+                    || message.starts_with("No DNS candidates")
+                {
+                    ProbeError::Dns
+                } else {
+                    ProbeError::Network
+                }
+            }
+            ClientError::Ws(Error::Tls(_)) => ProbeError::Tls,
+            ClientError::Ws(Error::Url(_) | Error::HttpFormat(_)) => ProbeError::Configuration,
+            _ => ProbeError::WebSocket,
+        })?;
+    let elapsed = start.elapsed();
+    let _ = tokio::time::timeout(Duration::from_millis(250), ws.close(None)).await;
+    Ok(elapsed)
+}
+
 /// 自行解析 DNS 并限制 TCP 地址族；TLS 仍使用原 URL 主机名及 SPKI pin。
 pub async fn connect_pinned_with_family(
     url: &str,
@@ -274,6 +329,47 @@ fn parse_observed(payload: &[u8]) -> Result<ObservedAddrs, ClientError> {
 mod tests {
     use super::*;
     use crate::signal::protocol::MsgType;
+
+    #[tokio::test]
+    async fn probe_requires_pinned_tls_and_only_sends_a_close_frame() {
+        use crate::server::{cert, tls_acceptor};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let temp = tempfile::tempdir().unwrap();
+        let cert = cert::ensure(temp.path(), cert::CERT_AUTO_RENEW_THRESHOLD).unwrap();
+        let acceptor = tls_acceptor(&cert).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("wss://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(acceptor.accept(tcp).await.unwrap())
+                .await
+                .unwrap();
+            assert!(matches!(ws.next().await, Some(Ok(WsMessage::Close(_)))));
+            let (tcp, _) = listener.accept().await.unwrap();
+            assert!(acceptor.accept(tcp).await.is_err());
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut tls = acceptor.accept(tcp).await.unwrap();
+            tls.read_exact(&mut [0; 3]).await.unwrap();
+            tls.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
+                .await
+                .unwrap();
+            tls.shutdown().await.unwrap();
+        });
+        probe_pinned(&url, cert.spki_fingerprint).await.unwrap();
+        assert_eq!(
+            probe_pinned(&url, [0; 32]).await,
+            Err(ProbeError::Fingerprint)
+        );
+        assert_eq!(
+            probe_pinned(&url, cert.spki_fingerprint).await,
+            Err(ProbeError::WebSocket)
+        );
+        server.await.unwrap();
+        assert_eq!(
+            probe_pinned("ws://localhost", [0; 32]).await,
+            Err(ProbeError::Configuration)
+        );
+    }
 
     /// 本地起一个 WebSocket echo server，验证消息收发往返（不涉及 TLS，
     /// TLS pinning 的正确性已在 `signal::tls` 的测试里覆盖）。

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="hermod_transfer_complete">传输完成</string>
+    <string name="hermod_sent">发送完成</string>
+    <string name="hermod_received">接收完成</string>
+    <string name="hermod_verified">对方已接收并校验通过。</string>
+    <string name="hermod_saved">校验通过，已保存到收件箱。</string>
+</resources>

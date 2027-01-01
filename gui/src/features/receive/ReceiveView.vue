@@ -23,7 +23,7 @@ import { inboxStore } from "@/stores/inbox";
 import { devicesStore } from "@/stores/devices";
 import { isTransferBusy, resetTransfer, showTransferStatus, transferStore } from "@/stores/transfer";
 import { checkLocalNetwork } from "@/features/transfer/localNetwork";
-import { isTransferCode } from "./transferCode";
+import { isTransferCode, submitReceiveCode } from "./transferCode";
 import ExportActions from "./ExportActions.vue";
 import TransferStatusCard from "@/features/transfer/TransferStatusCard.vue";
 import PairOption from "@/features/transfer/PairOption.vue";
@@ -51,9 +51,6 @@ const deleting = ref(false);
 const busy = computed(() => isTransferBusy(transferStore.phase));
 const showStatus = computed(() => showTransferStatus("receive"));
 watch([receiveCode, source], () => { invalidCode.value = false; });
-watch(() => transferStore.phase, phase => {
-  if (phase === "completed" && transferStore.direction === "receive") receiveCode.value = "";
-});
 
 function formatDate(epochSeconds: number): string {
   const date = new Date(epochSeconds * 1000);
@@ -75,7 +72,7 @@ async function startReceive(): Promise<void> {
   try {
     await checkLocalNetwork();
     if (source.value) await commands.startReceiveDevice(source.value);
-    else await commands.startReceiveCode(code, pairReceive.value);
+    else await submitReceiveCode(receiveCode, pairReceive.value);
   } catch (error) {
     toast.error(t("transfer.error", { error: String(error) }));
   } finally {

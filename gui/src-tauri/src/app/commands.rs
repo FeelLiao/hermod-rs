@@ -136,6 +136,15 @@ fn settings_path(state: &State<'_, AppState>) -> PathBuf {
 // ---------- 信任 ----------
 
 #[tauri::command]
+pub async fn check_signaling(
+    state: State<'_, AppState>,
+) -> Result<u64, hermod_core::signal::client::ProbeError> {
+    let settings =
+        get_settings(state).map_err(|_| hermod_core::signal::client::ProbeError::Configuration)?;
+    trust::check_signaling(&settings).await
+}
+
+#[tauri::command]
 pub async fn fetch_server_fingerprint(server: String) -> Result<String, String> {
     trust::fetch_fingerprint(&server).await
 }
@@ -275,12 +284,19 @@ fn check_staged_path(path: &str, state: &AppState) -> Result<(), String> {
 #[tauri::command]
 pub async fn validate_send_file(
     path: String,
+    retry: bool,
+    window: WebviewWindow,
     state: State<'_, AppState>,
 ) -> Result<SendFileInfo, String> {
     #[cfg(target_os = "android")]
-    check_staged_path(&path, &state)?;
+    {
+        check_staged_path(&path, &state)?;
+        if retry {
+            hermod_android_plugin::validate_send_root(&window, &path).await?;
+        }
+    }
     #[cfg(not(target_os = "android"))]
-    let _ = state;
+    let _ = (state, window, retry);
     #[cfg(windows)]
     if picker::packaged() {
         let path = std::path::Path::new(&path);
@@ -346,16 +362,7 @@ pub async fn start_send(
         check_staged_path(path, &state)?;
     }
     let paths: Vec<_> = paths.into_iter().map(PathBuf::from).collect();
-    if state.transfer.has_active() {
-        return Err("another transfer is already active".into());
-    }
     let (config, options) = state.transfer_snapshot(true)?;
-    #[cfg(target_os = "android")]
-    if paths.len() == 1 && paths[0].is_file() {
-        let window =
-            tauri::Manager::get_webview_window(&app, "main").ok_or("missing Android webview")?;
-        hermod_android_plugin::ensure_single_file(&window, &paths[0]).await?;
-    }
     let slot = state
         .transfer
         .acquire()

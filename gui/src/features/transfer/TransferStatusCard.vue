@@ -8,6 +8,7 @@ import { formatBytes } from "@/ui/shared/format";
 import { isTransferBusy, resetTransfer, transferStore } from "@/stores/transfer";
 
 import TransferMetrics from "./TransferMetrics.vue";
+import { selection } from "./selection";
 const { t } = useI18n();
 const failure = computed(()=>{
  const message = transferStore.error ?? "";
@@ -165,6 +166,8 @@ onBeforeUnmount(() => {
     </div>
 
     <p v-if="transferStore.phase === 'failed'" class="f-body-1 text-neutral-foreground-2">{{ failure || t("transfer.recovery") }}</p>
+    <p v-if="transferStore.phase === 'failed' && transferStore.direction === 'send' && selection.retry"
+      class="f-body-1 text-neutral-foreground-2">{{ t('transfer.retryHint') }}</p>
 
   </AppCard>
 </template>

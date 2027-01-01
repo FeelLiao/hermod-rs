@@ -51,7 +51,8 @@ pub struct Config {
 }
 
 /// 默认认证（信令）服务器。
-pub const DEFAULT_SERVER_URL: &str = "wss://oracle.stariverfeel.eu.org:4376";
+pub const DEFAULT_SERVER_URL: &str = "wss://oracle.feelt.dpdns.org:4376";
+const PREVIOUS_DEFAULT_SERVER_URL: &str = "wss://oracle.stariverfeel.eu.org:4376";
 
 /// 默认服务器的 SPKI 指纹（SHA-256，hex）——内置信任，免去首次 `trust`。
 ///
@@ -59,6 +60,12 @@ pub const DEFAULT_SERVER_URL: &str = "wss://oracle.stariverfeel.eu.org:4376";
 /// 错误只出现在信令握手，用户看不出下一步该做什么。
 pub const DEFAULT_SERVER_FINGERPRINT: &str =
     "83af7f871a84195df2c37df14824df1ec5ce4cb1a9fa1cb3c5d6b1ccff98bff1";
+
+/// Only the previous built-in endpoint with its original pin may follow the rename.
+pub fn is_previous_default(server: &str, fingerprint: &str) -> bool {
+    fingerprint.eq_ignore_ascii_case(DEFAULT_SERVER_FINGERPRINT)
+        && normalize_server_url(server).is_ok_and(|url| url == PREVIOUS_DEFAULT_SERVER_URL)
+}
 
 impl Default for Config {
     /// 应用默认值：默认 server 为 [`DEFAULT_SERVER_URL`]，并内置信任其指纹。
@@ -193,6 +200,15 @@ pub fn load_from(p: &Path) -> Result<Config, ConfigError> {
         .map_err(ConfigError::Parse)?
         .unwrap_or_default();
     config.retain_active_trust()?;
+    // Apply on read, then persist on the next explicit save. A read-only config
+    // stays usable and an unrelated load never rewrites the user's YAML.
+    if config
+        .trusted_servers
+        .get(&config.server_url)
+        .is_some_and(|pin| is_previous_default(&config.server_url, pin))
+    {
+        config.replace_trust(DEFAULT_SERVER_URL, DEFAULT_SERVER_FINGERPRINT)?;
+    }
     Ok(config)
 }
 
@@ -312,6 +328,47 @@ pub enum ConfigError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_previous_builtin_server_and_pin_migrate_on_load() {
+        let path = temp_path("rename");
+        let custom = "f4".repeat(32);
+        for (server, pin, migrate) in [
+            (
+                PREVIOUS_DEFAULT_SERVER_URL,
+                DEFAULT_SERVER_FINGERPRINT,
+                true,
+            ),
+            (PREVIOUS_DEFAULT_SERVER_URL, custom.as_str(), false),
+            (
+                "wss://oracle.stariverfeel.eu.org:443",
+                DEFAULT_SERVER_FINGERPRINT,
+                false,
+            ),
+            ("wss://my.example:4376", DEFAULT_SERVER_FINGERPRINT, false),
+        ] {
+            let mut old = Config::default();
+            old.replace_trust(server, pin).unwrap();
+            old.tls.prefer_curves = vec!["X25519".into()];
+            save_to(&old, &path).unwrap();
+            let loaded = load_from(&path).unwrap();
+            if migrate {
+                old.replace_trust(DEFAULT_SERVER_URL, DEFAULT_SERVER_FINGERPRINT)
+                    .unwrap();
+            }
+            assert_eq!(loaded, old);
+            save_to(&loaded, &path).unwrap();
+            assert_eq!(load_from(&path).unwrap(), loaded);
+        }
+        let orphan = Config {
+            server_url: PREVIOUS_DEFAULT_SERVER_URL.into(),
+            trusted_servers: BTreeMap::new(),
+            ..Config::default()
+        };
+        save_to(&orphan, &path).unwrap();
+        assert_eq!(load_from(&path).unwrap(), orphan);
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn replacement_keeps_only_the_active_trust() {

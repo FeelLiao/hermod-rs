@@ -95,14 +95,72 @@ pub fn set_level(level: LogLevel) {
 
 struct MessageVisitor(String);
 
+// Filter before storing, so the live view, snapshots and clipboard all get
+// identical safe data. Keep message text static at call sites. Only include
+// known measurements and protocol labels, never arbitrary errors or paths.
 impl Visit for MessageVisitor {
     fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
-        if field.name() == "message" && self.0.is_empty() {
-            self.0 = format!("{value:?}");
-        } else if self.0.is_empty() {
-            self.0 = format!("{field}={value:?}");
-        } else {
-            self.0.push_str(&format!(" {field}={value:?}"));
+        if field.name() == "message" {
+            let text = format!("{value:?}");
+            // Static event descriptions are plain English. Omit accidental
+            // interpolation of paths, endpoints or numeric channel codes.
+            if text
+                .chars()
+                .all(|c| c.is_ascii_alphabetic() || " ,;()-".contains(c))
+            {
+                self.0.push_str(&text);
+            } else {
+                self.0.push_str("[redacted]");
+            }
+            return;
+        }
+        if matches!(field.name(), "role" | "mode" | "transport" | "congestion") {
+            let text = format!("{value:?}");
+            let label = text.trim_matches('"');
+            if matches!(
+                label,
+                "tx" | "rx"
+                    | "Sender"
+                    | "Receiver"
+                    | "single"
+                    | "multi"
+                    | "archive"
+                    | "stream"
+                    | "quic"
+                    | "bbr"
+                    | "cubic"
+                    | "newreno"
+                    | "auto"
+            ) {
+                self.0.push_str(&format!(" {field}={label}"));
+            }
+        }
+    }
+
+    fn record_u64(&mut self, field: &Field, value: u64) {
+        if matches!(
+            field.name(),
+            "size"
+                | "expected"
+                | "streams"
+                | "bytes"
+                | "wire_bytes"
+                | "lost_packets"
+                | "lost_bytes"
+                | "cwnd"
+                | "rtt_ms"
+                | "initial_mtu"
+                | "capacity"
+                | "attempt"
+                | "connection_window"
+        ) {
+            self.0.push_str(&format!(" {field}={value}"));
+        }
+    }
+
+    fn record_f64(&mut self, field: &Field, value: f64) {
+        if matches!(field.name(), "secs" | "mbps") {
+            self.0.push_str(&format!(" {field}={value:.3}"));
         }
     }
 }
@@ -230,6 +288,22 @@ mod tests {
                 assert_eq!(ring.snapshot().len(), before + count);
             }
         });
+    }
+
+    #[test]
+    fn log_snapshot_keeps_metrics_but_omits_identifiers_and_error_payloads() {
+        let ring = Arc::new(RingBuffer::default());
+        let subscriber = tracing_subscriber::registry().with(RingLayer { ring: ring.clone() });
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::info!(target: "hermod_core::transport", peer = "[2001:db8::1]:4376",
+                candidates = ?["192.0.2.1"], path = r"C:\Private\a.txt", channel_id = 12345u64,
+                device_id = "secret", code = "12345-cat-dog-owl", error = %"/home/demo/project",
+                rtt_ms = 6u64, "QUIC handshake complete");
+            tracing::warn!(target: "hermod_core", "Failure at {}", "/home/demo");
+        });
+        let entries = ring.snapshot();
+        assert!(entries[0].ends_with("INFO QUIC handshake complete rtt_ms=6"));
+        assert!(entries[1].ends_with("WARN [redacted]"));
     }
 
     #[test]

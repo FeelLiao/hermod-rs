@@ -71,6 +71,7 @@ pub fn run() {
             app::commands::get_settings,
             app::commands::save_settings,
             app::commands::reset_settings,
+            app::commands::check_signaling,
             app::commands::fetch_server_fingerprint,
             app::commands::save_trust,
             app::commands::list_devices,

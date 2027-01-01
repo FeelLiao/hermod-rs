@@ -35,10 +35,33 @@ const manualFingerprint = ref("");
 const fetching = ref(false);
 const savingTrust = ref(false);
 const savingPreferences = ref(false);
+const checkingSignal = ref(false);
+const probeErrors = ["configuration", "timeout", "dns", "network", "fingerprint", "tls", "webSocket"] as const;
+const probeResult = ref<number | (typeof probeErrors)[number] | "unknown" | null>(null);
 
 const resetOpen = ref(false);
 const resetting = ref(false);
 const writing = computed(() => savingTrust.value || savingPreferences.value || resetting.value);
+
+const savedEndpoint = computed(() => settings.value?.trust.server);
+const savedPin = computed(() => settings.value?.trust.fingerprint);
+watch([savedEndpoint, savedPin], () => { probeResult.value = null; });
+
+async function checkSignaling(): Promise<void> {
+  if (checkingSignal.value || writing.value || !settings.value) return;
+  const endpoint = savedEndpoint.value;
+  const pin = savedPin.value;
+  checkingSignal.value = true;
+  probeResult.value = null;
+  try {
+    probeResult.value = await commands.checkSignaling();
+  } catch (error) {
+    probeResult.value = probeErrors.find(code => code === error) ?? "unknown";
+  } finally {
+    if (endpoint !== savedEndpoint.value || pin !== savedPin.value) probeResult.value = null;
+    checkingSignal.value = false;
+  }
+}
 
 function syncDraft(): void {
   const current = settings.value;
@@ -285,6 +308,23 @@ async function confirmReset(): Promise<void> {
         <DesktopPreferences v-if="desktop && settings" :settings="settings" :disabled="writing" :save="savePreferences" />
         <SettingsCard icon="shield" :title="t('settings.trustTitle')" :desc="(settings?.trust.server ?? t('settings.serverUrl')) + ' · ' + t('stats.signal')">
           <template #details>
+            <section class="mb-4 flex flex-wrap items-center gap-3 border-b border-neutral-stroke-2 pb-4">
+              <div class="min-w-0 flex-[1_1_14rem]">
+                <p class="text-body-1 font-medium">{{ t("settings.probe.title") }}</p>
+                <p class="text-caption-1 text-neutral-foreground-2">{{ t("settings.probe.scope") }}</p>
+              </div>
+              <AppButton variant="secondary" :disabled="!settings || checkingSignal || writing" @click="checkSignaling">
+                <AppIcon name="globe" :size="16" />
+                {{ t(checkingSignal ? 'settings.probe.checking' : 'settings.probe.action') }}
+              </AppButton>
+              <div role="status" aria-live="polite" :class="probeResult === null ? 'sr-only' : 'w-full text-sm'">
+                <p v-if="typeof probeResult === 'number'" class="flex items-center gap-2">
+                  <AppIcon name="success" :size="16" />
+                  {{ t('settings.probe.success', { ms: probeResult }) }}
+                </p>
+                <p v-else-if="probeResult" class="text-danger">{{ t(`settings.probe.${probeResult}`) }}</p>
+              </div>
+            </section>
             <div class="md-trust-form flex flex-col gap-4">
               <div class="flex flex-col items-end gap-2 @md:flex-row">
                 <AppTextField

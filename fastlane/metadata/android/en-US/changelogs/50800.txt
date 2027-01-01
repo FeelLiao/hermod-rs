@@ -1,0 +1,1 @@
+Retry failed sends with a fresh code, check the saved signaling connection in Settings and get notified when background transfers finish. Updated the default server, filtered private details from diagnostic logs and clarified file size units.

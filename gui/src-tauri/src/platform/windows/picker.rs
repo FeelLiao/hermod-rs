@@ -174,7 +174,16 @@ pub fn info(path: &Path) -> Result<(bool, Option<u64>), String> {
                 .map_err(message)?;
             Ok((false, Some(props.Size().map_err(message)?)))
         }
-        Some(Item::Folder(_)) => Ok((true, None)),
+        Some(Item::Folder(folder)) => {
+            let folder = folder.resolve().map_err(message)?;
+            check_item(
+                path,
+                Path::new(&folder.Path().map_err(message)?.to_string_lossy()),
+                folder.Attributes().map_err(message)?.0,
+            )
+            .map_err(message)?;
+            Ok((true, None))
+        }
         None => Err("WINDOWS_PICKER_REQUIRED".into()),
     }
 }

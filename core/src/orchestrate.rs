@@ -1072,8 +1072,8 @@ where
 
     if !verified {
         crate::log_warn!(
-            "size mismatch vs announced offer, removing temp file {}",
-            temp.display()
+            path = %temp.display(),
+            "size mismatch vs announced offer, removing temp file"
         );
         crate::log_error!(
             expected = size,

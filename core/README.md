@@ -252,8 +252,8 @@ for tests and for any future app that already shares a secret out-of-band.
 The CLI now opts into long-term pairing on both sides with `--pair`. Ordinary
 code transfers keep their existing protocol and do not save contacts. New public
 session entry points are `sender_device_session`, `receiver_pairing_session`,
-`sender_dual_session` and `receiver_device_session`. See the [English CLI guide](../README.md#cli-device-pairing-and-remarks)
-or [Chinese CLI guide](../README.zh-CN.md#cli-设备配对与备注) for commands, file locations,
+`sender_dual_session` and `receiver_device_session`. See the [English CLI guide](../docs/cli.md#cli-device-pairing-and-remarks)
+or [Chinese CLI guide](../docs/cli.zh-CN.md#cli-设备配对与备注) for commands, file locations,
 platform permission requirements and recovery rules.
 
 A sender owns its normal `/ws` code connection and an independent authenticated
@@ -290,5 +290,5 @@ require a Go server extension or introduce a separate device-management interfac
 ## See also
 
 - [English](../README.md) / [简体中文](../README.zh-CN.md) — user-facing setup and migration.
-- [Build from source](../README.md#build-from-source) · [Windows Store packaging](../gui/STORE.md).
-- [CLI tuning and resource tradeoffs](../README.md#cli-transport-options).
+- [Build from source](../docs/build.md) · [Windows packaging](../docs/build.md#windows-gui).
+- [CLI tuning and resource tradeoffs](../docs/network.md).

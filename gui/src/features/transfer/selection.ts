@@ -1,4 +1,4 @@
-import { computed, reactive } from "vue";
+import { computed, reactive, watch } from "vue";
 import { commands } from "@/bridge/commands";
 import type { SendFileInfo } from "@/bridge/types";
 import { i18n } from "@/i18n";
@@ -12,6 +12,8 @@ export const compressionLevels = [-5, -1, 1, 3, 6, 9] as const;
 export const selection = reactive({
   items: [] as SendItem[],
   zstdLevel: 1,
+  pair: false,
+  retry: false,
   picking: false,
   submitting: false,
 });
@@ -27,18 +29,32 @@ function releaseUnused(paths: string[]) {
   }
 }
 
+function resetDraft() {
+  selection.items = [];
+  selection.zstdLevel = 1;
+  selection.pair = false;
+  selection.retry = false;
+}
+
+// SendPanel unmounts while the transfer is live. Retain the draft across tabs,
+// and let native completion/cancellation release the original picker grants.
+watch(() => transferStore.phase, phase => {
+  if (transferStore.direction !== "send") return;
+  if (phase === "completed" || phase === "cancelled") resetDraft();
+  if (phase === "failed" && selection.items.length) selection.retry = true;
+}, { flush: "sync" });
+
 export function removeItem(index: number) {
   if (editingDisabled.value) return;
   const removed = selection.items.splice(index, 1);
   releaseUnused(removed.map(item => item.path));
-  if (!selection.items.length) selection.zstdLevel = 1;
+  if (!selection.items.length) resetDraft();
 }
 
 export function clearSelection() {
   if (editingDisabled.value) return;
   releaseUnused(selection.items.map(item => item.path));
-  selection.items = [];
-  selection.zstdLevel = 1;
+  resetDraft();
 }
 
 // Never commit a partial batch if any of the inputs is inaccessible.
@@ -97,12 +113,27 @@ export async function addItems(source: "files" | "folder" | string[]): Promise<b
 export async function startSend(pair: boolean): Promise<void> {
   if (editingDisabled.value || !selection.items.length) return;
   selection.submitting = true;
+  selection.pair = pair;
   try {
+    if (selection.retry) {
+      // Never silently drop failed entries or substitute a directory for a file.
+      for (let i = 0; i < selection.items.length; i += 8) {
+        const batch = selection.items.slice(i, i + 8);
+        const checked = await Promise.all(batch.map(item => commands.validateSendFile(item.path, true).catch(() => null)));
+        const changed = batch.find((item, index) => {
+          const info = checked[index];
+          return !info || info.directory !== item.directory || info.name !== item.name || info.size !== item.size;
+        });
+        if (changed) {
+          toast.error(i18n.global.t("transfer.reselect", { name: changed.name }));
+          return;
+        }
+      }
+    }
     await checkLocalNetwork();
     await commands.startSend(selection.items.map(item => item.path), pair, archive.value ? selection.zstdLevel : 1);
-    selection.items = [];
-    selection.zstdLevel = 1;
   } catch (error) {
+    selection.retry = true;
     toast.error(i18n.global.t("transfer.error", { error: String(error) }));
   } finally {
     selection.submitting = false;

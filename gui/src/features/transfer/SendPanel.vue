@@ -10,7 +10,6 @@ import { addItems, archive, clearSelection, compressionLevels, editingDisabled, 
 
 const desktop = __HERMOD_PLATFORM__ === "windows";
 const { t } = useI18n();
-const pair = ref(false);
 const empty = computed(() => selection.items.length === 0);
 const folders = computed(() => selection.items.filter(item => item.directory).length);
 const summary = computed(() => {
@@ -139,12 +138,13 @@ onBeforeUnmount(() => {
       <span class="min-w-0 flex-[1_1_200px] text-caption-1 text-neutral-foreground-2">
         {{ t(archive ? 'transfer.oneCode' : 'transfer.original') }}
       </span>
-      <AppButton variant="primary" :class="!desktop && 'w-full'" :disabled="editingDisabled" @click="startSend(pair)">
-        <AppIcon name="send" />{{ t(selection.submitting ? 'transfer.status.preparing' : 'transfer.sendAction') }}
+      <AppButton variant="primary" :class="!desktop && 'w-full'" :disabled="editingDisabled" @click="startSend(selection.pair)">
+        <AppIcon :name="selection.retry ? 'refresh' : 'send'" />
+        {{ t(selection.submitting ? 'transfer.status.preparing' : selection.retry ? 'transfer.retry' : 'transfer.sendAction') }}
       </AppButton>
     </div>
     <div class="border-t border-neutral-stroke-2 pt-3">
-      <PairOption v-model="pair" :disabled="editingDisabled" />
+      <PairOption v-model="selection.pair" :disabled="editingDisabled" />
     </div>
   </AppCard>
 </template>

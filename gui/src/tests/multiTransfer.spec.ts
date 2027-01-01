@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createSSRApp, h } from "vue";
+import { createSSRApp, h, ref } from "vue";
 import { renderToString } from "vue/server-renderer";
 import { invoke } from "@tauri-apps/api/core";
 import { commands } from "@/bridge/commands";
@@ -15,6 +15,7 @@ import SendPanel from "@/features/transfer/SendPanel.vue";
 import TransferStatusCard from "@/features/transfer/TransferStatusCard.vue";
 import ExportActions from "@/features/receive/ExportActions.vue";
 import ReceiveView from "@/features/receive/ReceiveView.vue";
+import { submitReceiveCode } from "@/features/receive/transferCode";
 
 vi.mock("@tauri-apps/api/core", async importOriginal => ({
   ...await importOriginal<typeof import("@tauri-apps/api/core")>(),
@@ -24,6 +25,12 @@ vi.mock("@tauri-apps/api/core", async importOriginal => ({
 const ipc = vi.mocked(invoke);
 const android = __HERMOD_PLATFORM__ === "android";
 const folder = "photos";
+function sendEvent(phase: "preparing" | "waiting" | "failed" | "completed" | "cancelled") {
+  applyTransferState({
+    direction: "send", phase, code: phase === "waiting" ? "42-first-test-code" : null, file: folder,
+    bytes: 0, total: null, speed: null, error: phase === "failed" ? "timeout" : null, receipt: null,
+  });
+}
 
 beforeEach(() => {
   i18n.global.locale.value = "en";
@@ -81,6 +88,7 @@ describe("send selection", () => {
       expect(ipc).toHaveBeenCalledWith("cleanup_selection", { paths: ["b.txt"] });
       expect(ipc.mock.calls.filter(([cmd]) => cmd === "cleanup_selection")).toHaveLength(1);
     }
+    sendEvent("completed");
     expect(selection.items).toHaveLength(0);
     expect(selection.zstdLevel).toBe(1);
   });
@@ -141,6 +149,66 @@ describe("send selection", () => {
     } finally {
       start.mockRestore();
     }
+  });
+
+  it.each(["completed", "cancelled"] as const)("retries a failed send and clears the draft on %s", async phase => {
+    appStore.requiresPicker = true;
+    await addItems("folder");
+    selection.zstdLevel = -5;
+    await startSend(true);
+    sendEvent("waiting");
+    sendEvent("failed");
+    expect(transferStore.code).toBeNull();
+    expect(selection.items.map(i => i.path)).toEqual([folder]);
+    expect(selection.pair).toBe(true);
+    expect(selection.zstdLevel).toBe(-5);
+    const html = await renderToString(createSSRApp(SendPanel).use(i18n));
+    expect(html).toContain("Retry with a new code");
+    await startSend(selection.pair);
+    expect(ipc.mock.calls.filter(([cmd]) => cmd === "validate_send_file")).toEqual([
+      ["validate_send_file", { path: folder, retry: false }],
+      ["validate_send_file", { path: folder, retry: true }],
+    ]);
+    expect(ipc.mock.calls.filter(([cmd]) => cmd === "start_send")).toHaveLength(2);
+    expect(ipc).toHaveBeenLastCalledWith("start_send", { paths: [folder], pair: true, zstdLevel: -5 });
+    sendEvent("preparing");
+    sendEvent(phase);
+    expect(selection.items).toEqual([]);
+    expect(selection.pair).toBe(false);
+    expect(selection.retry).toBe(false);
+    expect(selection.zstdLevel).toBe(1);
+    // Native code owns final cleanup. A second IPC could revoke a fresh selection.
+    expect(ipc.mock.calls.some(([cmd]) => cmd === "cleanup_selection")).toBe(false);
+  });
+
+  it("stops a retry when a file has changed and releases retained grants on clear", async () => {
+    appStore.requiresPicker = true;
+    await addItems("files");
+    await startSend(false);
+    sendEvent("failed");
+    ipc.mockResolvedValueOnce({ name: "a.txt", directory: true, size: null });
+    await startSend(false);
+    expect(ipc.mock.calls.filter(([cmd]) => cmd === "start_send")).toHaveLength(1);
+    expect(selection.items).toHaveLength(2);
+    expect(toastState.items.at(-1)?.tone).toBe("error");
+    expect(toastState.items.at(-1)?.message).toContain("a.txt");
+    ipc.mockRejectedValueOnce(new Error("WINDOWS_PICKER_REQUIRED"));
+    await startSend(false);
+    expect(ipc.mock.calls.filter(([cmd]) => cmd === "start_send")).toHaveLength(1);
+    expect(selection.items).toHaveLength(2);
+    clearSelection();
+    expect(ipc).toHaveBeenLastCalledWith("cleanup_selection", { paths: ["a.txt", "b.txt"] });
+    expect(selection.retry).toBe(false);
+  });
+
+  it("clears a one-time code when the native task accepts it and keeps rejected input editable", async () => {
+    const input = ref("42-first-test-code");
+    ipc.mockRejectedValueOnce(new Error("busy"));
+    await expect(submitReceiveCode(input, false)).rejects.toThrow("busy");
+    expect(input.value).toBe("42-first-test-code");
+    ipc.mockResolvedValueOnce(null);
+    await submitReceiveCode(input, true);
+    expect(input.value).toBe("");
   });
 
   it("shows localized compression choices only for multi-item or folder selections", async () => {
@@ -260,8 +328,8 @@ describe("streamed archives", () => {
   it.each(["send", "receive"] as const)("shows actual throughput without inventing a total for %s", async direction => {
     Object.assign(transferStore, { phase: "transferring", direction, total: null, bytes: 2048, speed: 1024 });
     const html = await renderToString(createSSRApp(TransferStatusCard).use(i18n));
-    expect(html).toContain("2 KB");
-    expect(html).toContain("1 KB/s");
+    expect(html).toContain("2 KiB");
+    expect(html).toContain("1 KiB/s");
     expect(html).not.toContain("aria-valuenow");
     expect(html).not.toContain("/ 0 B");
   });

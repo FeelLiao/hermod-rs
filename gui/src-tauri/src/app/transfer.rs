@@ -48,6 +48,8 @@ struct RunningTask {
     abort: AbortHandle,
     cancelled: Arc<AtomicBool>,
     state: StateSlot,
+    #[cfg(any(target_os = "android", test))]
+    notification: Option<tokio::sync::oneshot::Sender<bool>>,
 }
 
 impl TransferManager {
@@ -71,6 +73,8 @@ impl TransferManager {
             abort: AbortHandle::new(move || wake.notify_one()),
             cancelled: slot.cancelled.clone(),
             state: slot.state.clone(),
+            #[cfg(any(target_os = "android", test))]
+            notification: None,
         });
         Some(slot)
     }
@@ -88,6 +92,25 @@ impl TransferManager {
         }
     }
 
+    /// The notification task may still be starting when a short transfer ends.
+    #[cfg(any(target_os = "android", test))]
+    fn watch_result(&self, generation: u64) -> Option<tokio::sync::oneshot::Receiver<bool>> {
+        let mut inner = self.inner.lock().ok()?;
+        let task = inner.as_mut().filter(|t| t.generation == generation)?;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        task.notification = Some(tx);
+        Some(rx)
+    }
+
+    #[cfg(any(target_os = "android", test))]
+    fn notification_action(&self, generation: u64, verified: bool) -> &'static str {
+        if verified && self.next_generation.load(Ordering::Relaxed) == generation.wrapping_add(1) {
+            "complete"
+        } else {
+            "stop"
+        }
+    }
+
     /// 仅当 generation 仍是当前任务时释放；新任务不受影响。
     pub fn release(&self, generation: u64) {
         if let Ok(mut inner) = self.inner.lock()
@@ -95,6 +118,17 @@ impl TransferManager {
                 .as_ref()
                 .is_some_and(|task| task.generation == generation)
         {
+            #[cfg(any(target_os = "android", test))]
+            if let Some(task) = inner.as_mut()
+                && let Some(tx) = task.notification.take()
+            {
+                let verified = !task.cancelled.load(Ordering::Relaxed)
+                    && task.state.lock().is_ok_and(|s| {
+                        s.as_ref()
+                            .is_some_and(|p| p.phase == "completed" && p.receipt.is_some())
+                    });
+                let _ = tx.send(verified);
+            }
             inner.take();
         }
     }
@@ -151,22 +185,24 @@ fn monitor_service(app: &AppHandle, manager: Arc<TransferManager>, slot: &TaskSl
         return;
     };
     let id = slot.generation;
+    let Some(mut finished) = manager.watch_result(id) else {
+        return;
+    };
+    let state = slot.state.clone();
     tauri::async_runtime::spawn(async move {
         use hermod_android_plugin::service;
         use serde_json::json;
-        if let Err(e) = service(&window, json!({"action":"start","id":id,"sending":sending})).await
-        {
+        let start = json!({"action": "start", "id": id, "sending": sending});
+        let started = service(&window, start).await;
+        if let Err(e) = &started {
             hermod_core::log_warn!(error=%e,"background transfer service unavailable");
-            return;
         }
-        loop {
-            tokio::time::sleep(std::time::Duration::from_millis(700)).await;
-            let state = manager.inner.lock().ok().and_then(|t| {
-                t.as_ref()
-                    .filter(|t| t.generation == id)
-                    .map(|t| t.state.clone())
-            });
-            let Some(state) = state else { break };
+        let verified = loop {
+            tokio::select! {
+                biased;
+                result = &mut finished => break result.unwrap_or(false),
+                _ = tokio::time::sleep(std::time::Duration::from_millis(700)), if started.is_ok() => {}
+            }
             let Some(p) = state.lock().ok().and_then(|p| p.clone()) else {
                 continue;
             };
@@ -180,10 +216,14 @@ fn monitor_service(app: &AppHandle, manager: Arc<TransferManager>, slot: &TaskSl
             });
             if service(&window, update).await.unwrap_or(false) {
                 manager.cancel_if(Some(id));
-                break;
+                break false;
             }
+        };
+        let action = manager.notification_action(id, verified);
+        let end = json!({"action": action, "id": id, "sending": sending});
+        if let Err(e) = service(&window, end).await {
+            hermod_core::log_warn!(error=%e,"could not finalize transfer notification");
         }
-        let _ = service(&window, json!({"action":"stop","id":id})).await;
     });
 }
 
@@ -324,17 +364,23 @@ impl Reporter {
     }
 }
 
-#[cfg(target_os = "android")]
-struct SelectionCleanup(AppHandle, Vec<std::path::PathBuf>);
-
-#[cfg(target_os = "android")]
-impl Drop for SelectionCleanup {
-    fn drop(&mut self) {
-        if let Some(window) = self.0.get_webview_window("main") {
-            let paths = self.1.iter().map(|p| p.display().to_string()).collect();
-            tauri::async_runtime::spawn(async move {
-                let _ = hermod_android_plugin::cleanup_selection(&window, paths).await;
-            });
+// Keep only the original picker grants after a failure. Complete the cleanup
+// before publishing the outcome so a quick retry never races the old task.
+async fn finish_selection(_app: &AppHandle, _paths: &[std::path::PathBuf], _retry: bool) {
+    #[cfg(windows)]
+    if !_retry {
+        crate::platform::windows::picker::forget(_paths);
+    }
+    #[cfg(target_os = "android")]
+    if let Some(window) = _app.get_webview_window("main") {
+        let paths = _paths.iter().map(|p| p.display().to_string()).collect();
+        let result = if _retry {
+            hermod_android_plugin::reset_selection(&window, paths).await
+        } else {
+            hermod_android_plugin::cleanup_selection(&window, paths).await
+        };
+        if let Err(err) = result {
+            hermod_core::log_warn!(error = %err, "Send selection cleanup failed");
         }
     }
 }
@@ -353,9 +399,81 @@ pub struct SendTask {
     pub pair: bool,
 }
 
+#[cfg(any(target_os = "android", test))]
+impl TaskSlot {
+    /// Keep ownership until the native worker has closed the provider and removed its temporary copy.
+    async fn stage_single(
+        &self,
+        copy: impl Future<Output = Result<(), String>>,
+        cancel: impl Future<Output = Result<(), String>>,
+    ) -> Result<(), String> {
+        if self.cancelled.load(Ordering::Relaxed) {
+            return Err(String::new());
+        }
+        tokio::pin!(copy);
+        let result = tokio::select! {
+            biased;
+            result = &mut copy => result,
+            _ = self.cancel_setup.notified() => {
+                if let Err(error) = cancel.await {
+                    hermod_core::log_warn!(%error, "Could not interrupt document preparation");
+                }
+                let _ = copy.await;
+                return Err(String::new());
+            }
+        };
+        if self.cancelled.load(Ordering::Relaxed) {
+            return Err(String::new());
+        }
+        result
+    }
+}
+
 impl SendTask {
-    /// 校验文件、生成传输码并启动任务。
     pub fn start(self) -> Result<(), String> {
+        #[cfg(target_os = "android")]
+        if let [path] = self.paths.as_slice()
+            && path.is_file()
+        {
+            let window = self
+                .app
+                .get_webview_window("main")
+                .ok_or("missing Android webview")?;
+            let name = path.file_name().and_then(|n| n.to_str()).map(str::to_owned);
+            let reporter = Reporter::new(
+                self.app.clone(),
+                self.slot.state.clone(),
+                TransferDirection::Send,
+            );
+            reporter.report(reporter.custom("preparing", None, name.clone(), 0, None, None, None));
+            monitor_service(&self.app, self.manager.clone(), &self.slot, true);
+            tauri::async_runtime::spawn(async move {
+                let id = self.slot.generation;
+                let manager = self.manager.clone();
+                let paths = self.paths.clone();
+                let cancelled = self.slot.cancelled.clone();
+                let staged = self
+                    .slot
+                    .stage_single(
+                        hermod_android_plugin::ensure_single_file(&window, &paths[0], id),
+                        hermod_android_plugin::cancel_single_file(&window, id),
+                    )
+                    .await;
+                // Read the exact file size only after the completed copy replaces its placeholder.
+                if let Err(error) = staged.and_then(|_| self.start_prepared()) {
+                    let cancelled = cancelled.load(Ordering::Relaxed);
+                    finish_selection(&reporter.app, &paths, !cancelled).await;
+                    reporter.finish_err(name, cancelled, error);
+                    manager.release(id);
+                }
+            });
+            return Ok(());
+        }
+        self.start_prepared()
+    }
+
+    /// 校验文件、生成传输码并启动任务。
+    fn start_prepared(self) -> Result<(), String> {
         let pack = hermod_core::archive::PackProgress::default();
         #[cfg(windows)]
         let selected = if crate::platform::windows::picker::packaged() {
@@ -416,8 +534,6 @@ impl SendTask {
             archive.map_err(|e| e.to_string())?
         };
         offer.validate()?;
-        #[cfg(windows)]
-        crate::platform::windows::picker::forget(&self.paths);
         let kind = offer.kind;
         let size = offer.size;
         let file_name = offer.name.clone();
@@ -444,7 +560,9 @@ impl SendTask {
         ));
 
         #[cfg(target_os = "android")]
-        monitor_service(&self.app, self.manager.clone(), &self.slot, true);
+        if kind != Kind::File {
+            monitor_service(&self.app, self.manager.clone(), &self.slot, true);
+        }
         let code_for_ready = code.clone();
         let file_for_ready = file_name.clone();
         let reporter_ready = reporter.clone();
@@ -464,9 +582,7 @@ impl SendTask {
         let generation = self.slot.generation;
         let cancelled = self.slot.cancelled.clone();
         tauri::async_runtime::spawn(async move {
-            #[cfg(target_os = "android")]
-            let _cleanup = SelectionCleanup(self.app.clone(), self.paths);
-            let reporter = reporter;
+            let mut reporter = reporter;
             let setup = hermod_core::session::device::sender_device_session(
                 &self.config,
                 &code,
@@ -478,22 +594,18 @@ impl SendTask {
             );
             let session = tokio::select! {
                 biased;
-                _ = self.slot.cancel_setup.notified() => {
-                    reporter.finish_err(Some(file_name), true, String::new());
-                    manager.release(generation);
-                    return;
-                }
-                result = setup => result,
+                _ = self.slot.cancel_setup.notified() => Err(String::new()),
+                result = setup => result.map_err(|error| error.to_string()),
             };
-            match session {
+            let result = match session {
                 Ok(mut session) => {
-                    let mut reporter = reporter.connected(&session.conn);
+                    reporter = reporter.connected(&session.conn);
                     if kind == Kind::Archive {
                         reporter.pack = Some(pack);
                     }
                     manager.set_abort(generation, session.conn.abort_handle());
                     let sent = reporter.bytes.clone();
-                    let result = reporter
+                    reporter
                         .track(
                             &file_name,
                             size,
@@ -510,40 +622,28 @@ impl SendTask {
                                 },
                             ),
                         )
-                        .await;
-                    match result {
-                        Ok(outcome) if outcome.verified => {
-                            reporter.finish_ok(
-                                &file_name,
-                                outcome.size,
-                                outcome.sha256,
-                                None,
-                                kind == Kind::Archive,
-                            );
-                        }
-                        Ok(_) => {
-                            reporter.finish_err(
-                                Some(file_name.clone()),
-                                false,
-                                "receiver verification failed".into(),
-                            );
-                        }
-                        Err(error) => {
-                            reporter.finish_err(
-                                Some(file_name.clone()),
-                                cancelled.load(Ordering::Relaxed),
-                                error.to_string(),
-                            );
-                        }
-                    }
+                        .await
+                        .map_err(|error| error.to_string())
+                        .and_then(|outcome| {
+                            outcome
+                                .verified
+                                .then_some(outcome)
+                                .ok_or_else(|| "receiver verification failed".to_string())
+                        })
                 }
-                Err(error) => {
-                    reporter.finish_err(
-                        Some(file_name.clone()),
-                        cancelled.load(Ordering::Relaxed),
-                        error.to_string(),
-                    );
-                }
+                Err(error) => Err(error),
+            };
+            let cancelled = cancelled.load(Ordering::Relaxed);
+            finish_selection(&self.app, &self.paths, result.is_err() && !cancelled).await;
+            match result {
+                Ok(outcome) => reporter.finish_ok(
+                    &file_name,
+                    outcome.size,
+                    outcome.sha256,
+                    None,
+                    kind == Kind::Archive,
+                ),
+                Err(error) => reporter.finish_err(Some(file_name), cancelled, error),
             }
             manager.release(generation);
         });
@@ -759,6 +859,88 @@ pub fn confirm_close(window: &tauri::Window) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn cancelling_single_file_preparation_waits_for_native_cleanup() {
+        let manager = TransferManager::default();
+        let slot = manager.acquire().unwrap();
+        let closed = Notify::new();
+        let interrupted = AtomicBool::new(false);
+        let stage = slot.stage_single(
+            async {
+                closed.notified().await;
+                Ok(())
+            },
+            async {
+                interrupted.store(true, Ordering::Relaxed);
+                Ok(())
+            },
+        );
+        tokio::pin!(stage);
+        for cancelled in [false, true] {
+            if cancelled {
+                assert!(manager.cancel_active());
+            }
+            tokio::select! {
+                biased;
+                _ = &mut stage => panic!("the copy still owns the staging path"),
+                _ = std::future::ready(()) => {}
+            }
+            assert_eq!(interrupted.load(Ordering::Relaxed), cancelled);
+            assert!(manager.acquire().is_none());
+        }
+        closed.notify_one();
+        assert!(stage.await.is_err());
+        manager.release(slot.generation);
+        assert!(manager.acquire().is_some());
+    }
+
+    #[tokio::test]
+    async fn simultaneous_copy_success_and_cancel_never_start_sending() {
+        let manager = TransferManager::default();
+        let slot = manager.acquire().unwrap();
+        let copy = async {
+            assert!(manager.cancel_active());
+            Ok(())
+        };
+        assert!(slot.stage_single(copy, async { Ok(()) }).await.is_err());
+    }
+
+    #[test]
+    fn only_current_verified_transfers_can_notify_even_before_the_first_tick() {
+        let manager = TransferManager::default();
+        for (phase, receipt, cancel, expected) in [
+            ("completed", true, false, "complete"),
+            ("completed", true, true, "stop"),
+            ("completed", false, false, "stop"),
+            ("failed", false, false, "stop"),
+            ("cancelled", false, false, "stop"),
+        ] {
+            let slot = manager.acquire().unwrap();
+            let id = slot.generation;
+            let mut result = manager.watch_result(id).unwrap();
+            let mut state = manager.snapshot();
+            state.phase = phase.into();
+            state.receipt = receipt.then(|| ReceiptPayload {
+                archive: false,
+                inbox_id: Some("inbox".into()),
+                file_name: "private".into(),
+                size: 1,
+                sha256: String::new(),
+            });
+            *slot.state.lock().unwrap() = Some(state);
+            if cancel {
+                assert!(manager.cancel_active());
+            }
+            manager.release(id);
+            let verified = result.try_recv().unwrap();
+            assert_eq!(manager.notification_action(id, verified), expected);
+            let next = manager.acquire().unwrap();
+            assert_eq!(manager.notification_action(id, verified), "stop");
+            assert!(manager.watch_result(id).is_none());
+            manager.release(next.generation);
+        }
+    }
 
     #[tokio::test]
     async fn cancellation_wakes_setup_and_does_not_affect_next_transfer() {

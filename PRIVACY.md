@@ -4,7 +4,7 @@
 
 ## 简体中文
 
-更新及生效日期：2026 年 12 月 29 日。
+本次更新日期为 2027 年 1 月 1 日。
 
 本政策适用于 FeelLiao 发布的 HermodTransfer（Microsoft Store ID：`9PMPWN3HMR3M`），
 以及同一项目的 Hermod 桌面端、Android 端和命令行客户端。下文“应用”指这些客户端，
@@ -23,12 +23,12 @@
 - **连接数据**：应用处理本机与对端的 IP 地址、端口、传输码、配对频道编号、协议和握手数据，用于找到对方、验证双方掌握相同传输码并建立连接。对端可以获知建立直连所需的网络地址；传输码不是实名身份认证。
 - **设备身份**：应用在本地保存配对密钥和联系人记录，按设备连接时使用公钥派生的标识进行路由。Windows 还读取发布者范围内的 WinRT 设备 ID 和网卡地址供界面显示。WinRT ID 不用于配对。隐藏底栏信息不会向对端隐藏网络地址。
 - **本地偏好及授权**：应用按平台保存语言、主题、网络参数、日志等级、信令服务器地址、信任指纹、导出路径或 Android 授权 URI。
-- **本地诊断**：启用日志时，应用可能记录连接地址、频道编号、文件名或路径、大小、进度及错误信息，用于排查问题。应用不会自动把这些日志发送给我们。
+- **本地诊断**　图形客户端记录传输阶段、大小、延迟和错误类别等信息。诊断日志在写入内存前会过滤连接地址、路径、文件名和传输码等字段，复制时使用相同的内容。CLI 详细日志可能包含地址、频道编号和路径，请先检查再分享。应用不会自动上传日志。
 - **你主动发送的反馈**：如果你通过邮件或 GitHub 联系我们，我们会收到你的邮箱地址或 GitHub 账号，以及你提供的问题描述和附件，用于回复、排错和处理隐私请求。请仅提供处理问题所需的信息。
 
 ### 3. 信令服务器和其他接收方
 
-默认信令地址是 `wss://oracle.stariverfeel.eu.org:4376`。这是第三方服务，并非由本应用发布者管理。
+默认信令地址是 `wss://oracle.feelt.dpdns.org:4376`。这是第三方服务，并非由本应用发布者管理。
 服务器能够看到你的连接来源地址、配对频道编号、请求时间和信令消息；它中继密码协商消息，以及加密的端点与文件预告信息（文件名、类型、大小）。
 客户端不会向信令服务器直接发送传输码的密码单词、明文文件内容或文本正文。
 我们无法确认该第三方服务器的实际日志内容、保存期限或服务器所在地，因此不承诺其“零日志”或立即删除数据。
@@ -50,7 +50,7 @@ Microsoft Store、操作系统、系统文件选择器、剪贴板或备份服�
 - **文件夹与传输包**　选中的目录会递归发送，包括可读取的隐藏文件。接收端只保存压缩包。选择解包导出后才会还原文件和目录，原包继续保留。
 - **临时数据**　CLI 发送标准输入前会先暂存内容。Android 在私有缓存中保存选择项的名称和占位文件。单文件发送会缓存所选文件，批量发送按需读取，文档提供者无法报告长度时可能临时缓存当前文件。Android 解包导出时会先在应用缓存还原内容，再写入授权目录。接收和导出时均可能写入临时数据，异常退出可能留下未清理的内容。
 - **设置和授权**：配置、信任记录及默认位置保留在设备上，直到你修改或清除相应数据。Android 的持久化目录授权由系统保管。卸载或重置后的残留、备份和同步副本取决于相应平台，不能承诺安全擦除。
-- **日志和当前任务**：GUI 诊断日志保存在进程内存中，最多保留最近 500 条，退出进程后不再由该内存缓冲保存。当前任务状态主要保存在内存中。CLI 输出、终端历史、你保存的日志以及操作系统生成的诊断文件，由你和相应系统管理。
+- **日志和当前任务**　发送失败后，图形客户端会暂时保留已选项目及其读取授权供重试，用户可以清空选择。GUI 诊断日志保存在进程内存中，最多保留最近 500 条，退出进程后不再由该内存缓冲保存。当前任务状态主要保存在内存中。CLI 输出、终端历史、你保存的日志以及操作系统生成的诊断文件，由你和相应系统管理。
 - **联系记录**：我们仅在回复问题、处理请求及满足适用法律要求所必需的期间保留你主动提交的联系记录。你可以通过下方邮箱询问或请求删除。第三方信令服务的记录不由我们控制。
 
 ### 5. 安全措施及其边界
@@ -68,7 +68,7 @@ Windows 版本以桌面程序运行；其网络及文件访问能力用于应用
 
 Android 使用系统 Storage Access Framework 授权读取选定文件和文件夹、写入选定目录，不申请全盘文件访问权限。
 在 Android 17 及以上，首次发起发送或接收时，应用会请求本地网络访问权限，用于和局域网内的另一台设备直连。拒绝后仍可尝试通过可达的公网 IPv6 地址传输。可在系统设置中更改权限。
-Android 在传输期间使用数据同步前台服务。允许通知后，可在通知栏查看方向、进度和速度并取消传输。通知不显示 IP 地址、传输码或文件名。系统省电策略可能中断后台传输。
+Android 在传输期间使用数据同步前台服务。允许通知后，可在通知栏查看方向、进度和速度并取消传输。在后台完成并校验成功时，应用还会发出完成通知。通知不显示 IP 地址、传输码或文件名。系统省电策略可能中断后台传输。
 选择默认导出目录会保存目录授权；在应用内清除默认目录仅停止使用该默认位置，
 不等于撤销系统保存的授权。需要彻底清除时，可使用系统提供的授权管理或清除应用数据功能，并先导出重要文件。
 应用不要求通讯录、麦克风、摄像头或精确位置权限来传输文件。
@@ -93,7 +93,7 @@ Android 在传输期间使用数据同步前台服务。允许通知后，可在
 
 ## English
 
-Updated and effective: December 29, 2026.
+Last updated January 1, 2027.
 
 This policy covers HermodTransfer, published by FeelLiao (Microsoft Store ID:
 `9PMPWN3HMR3M`), and the same project's Hermod desktop, Android and command-line
@@ -116,12 +116,12 @@ selected content, filenames and network addresses can themselves be personal inf
 - **Connection data:** local and peer IP addresses, ports, transfer codes, pairing channel numbers, protocol choices and handshake data are processed to find a peer, verify possession of the same code and connect. Peers learn network addresses needed for direct communication. A transfer code does not verify a person's real-world identity.
 - **Device identity:** the app stores a local key pair and contact records for pairing. Device routing uses public-key identifiers. Windows also reads a publisher-scoped WinRT ID and adapter addresses for display. The WinRT ID is not used for pairing. Hiding the status bar details does not conceal network addresses from peers.
 - **Local preferences and permissions:** depending on platform, the app stores language, theme, network tuning, log level, trusted server and fingerprint, and an export path or authorized Android URI.
-- **Local diagnostics:** when enabled, logs may include network addresses, channel numbers, filenames or paths, sizes, progress and errors for troubleshooting. The app does not automatically send these logs to us.
+- **Local diagnostics** — The GUI records transfer stages, sizes, latency and error categories. It filters fields such as addresses, paths, filenames and transfer codes before storing log entries in memory. Copies use the same filtered entries. CLI output may include addresses, channel numbers or paths. Review it before sharing. The app does not automatically upload logs.
 - **Feedback you send:** if you contact us by email or GitHub, we receive your email address or GitHub account and the description and attachments you provide, to respond, troubleshoot and handle privacy requests. Please provide only information needed to address the issue.
 
 ### 3. Signaling servers and other recipients
 
-The default signaling address is `wss://oracle.stariverfeel.eu.org:4376`. This is a
+The default signaling address is `wss://oracle.feelt.dpdns.org:4376`. This is a
 third-party service, not managed by the app publisher. The server can see connection
 source addresses, pairing channel numbers, request timing and signaling messages.
 It relays password-agreement messages and encrypted endpoint information and file offers (name, type and size). The client
@@ -152,7 +152,7 @@ the [GitHub Privacy Statement](https://docs.github.com/en/site-policy/privacy-po
 - **Folders and archives** include readable hidden files under the selected folders. The receiver saves the archive and extracts its contents only on request. Export keeps the original archive.
 - **Temporary data** includes staged CLI standard input, temporary downloads and export files. Android keeps selection names and placeholders in private cache. It stages a single file before sending and reads batch members on demand, temporarily caching a member if its length is unavailable. When extracting on Android, the app restores the folder in private cache before copying it to the authorized destination. An interrupted process may leave temporary data behind.
 - **Settings and authorizations:** configuration, trust records and destinations remain until changed or cleared. Android keeps persistent folder permissions in the system. Residual files, backups or synchronized copies after uninstall/reset depend on the platform; secure erasure is not promised.
-- **Logs and current tasks:** GUI diagnostic logs use an in-memory buffer of up to 500 recent entries, which is no longer retained by that buffer after process exit. Current task state is mainly held in memory. CLI output, terminal history, saved logs and OS-generated diagnostics are managed by you and the relevant systems.
+- **Logs and current tasks** — After a failed send, the GUI retains the selection and access grants for retry until cleared or released. GUI diagnostic logs use an in-memory buffer of up to 500 recent entries, which is no longer retained by that buffer after process exit. Current task state is mainly held in memory. CLI output, terminal history, saved logs and OS-generated diagnostics are managed by you and the relevant systems.
 - **Contact records:** we retain correspondence you submit only as long as needed to answer questions, handle requests and meet applicable legal requirements. You can inquire or request deletion using the contact below. Third-party signaling records are outside our control.
 
 ### 5. Security and its limits
@@ -179,7 +179,7 @@ decline, Hermod can still try a reachable public IPv6 address. You can change th
 permission in system settings.
 
 Android uses the Storage Access Framework to access selected documents and folders,
-without requesting all-files access. During transfers Android uses a data-sync foreground service. With notification permission, you can see the direction, progress and speed and cancel the task. Notifications omit IP addresses, transfer codes and file names. System power restrictions may interrupt transfers. Choosing
+without requesting all-files access. During transfers Android uses a data-sync foreground service. With notification permission, you can see the direction, progress and speed and cancel the task. A separate notification reports verified transfers that finish in the background. Notifications omit IP addresses, transfer codes and file names. System power restrictions may interrupt transfers. Choosing
 a default export folder saves a folder authorization. Clearing the default in the
 app stops using that destination but does not revoke the system's persisted grant.
 Use available system permission controls or clear app data to remove it, exporting

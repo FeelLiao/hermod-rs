@@ -1,6 +1,7 @@
 //! 服务器信任：获取指纹（不自动信任）与用户确认后落盘。
 
 use hermod_core::config::Config;
+use hermod_core::signal::client::{ProbeError, probe_pinned};
 use hermod_core::signal::tls::fetch_server_spki;
 
 use super::settings::{Settings, TrustSettings};
@@ -19,6 +20,15 @@ pub fn build_config(settings: &Settings) -> Result<Config, String> {
         return Err("no trusted signaling server configured".into());
     }
     Ok(config)
+}
+
+/// The probe uses the saved trust snapshot, never the unconfirmed editor fields.
+pub async fn check_signaling(settings: &Settings) -> Result<u64, ProbeError> {
+    let config = build_config(settings).map_err(|_| ProbeError::Configuration)?;
+    let (url, pin) =
+        hermod_core::session::expected_spki(&config).map_err(|_| ProbeError::Configuration)?;
+    let elapsed = probe_pinned(&url, pin).await?;
+    Ok(elapsed.as_millis().max(1) as u64)
 }
 
 /// 抓取服务器 SPKI 指纹（hex 小写）。抓取本身不落盘，由用户确认后保存。
@@ -46,6 +56,20 @@ pub fn save(settings: &mut Settings, server: &str, fingerprint: &str) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn check_requires_saved_trust_and_never_falls_back_to_plain_ws() {
+        let mut settings = Settings::default();
+        for server in [None, Some("ws://localhost:4376".to_owned())] {
+            settings.trust.server = server;
+            let original = settings.clone();
+            assert_eq!(
+                check_signaling(&settings).await,
+                Err(ProbeError::Configuration)
+            );
+            assert_eq!(settings, original);
+        }
+    }
 
     #[test]
     fn build_config_requires_trust() {

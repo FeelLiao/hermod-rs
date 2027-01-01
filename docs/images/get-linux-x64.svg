@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="168" height="66" viewBox="0 -3 168 66">
+  <title>Linux x64 · Static CLI</title>
+  <rect x="1" y="1" width="166" height="58" rx="13" fill="#102726" stroke="#4a7169"/>
+  <g fill="#ffcf86" transform="translate(14 16)"><g fill="none" stroke="#ffcf86" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"><rect x="1" y="3" width="26" height="22" rx="4"/><path d="m6 10 4 4-4 4m8 0h6"/></g></g>
+  <g font-family="Segoe UI,Arial,sans-serif">
+    <text x="52" y="27" fill="#fff" font-size="15.5" font-weight="bold">Linux x64</text>
+    <text x="52" y="44" fill="#c2d8d3" font-size="12.5">Static CLI</text>
+  </g>
+</svg>

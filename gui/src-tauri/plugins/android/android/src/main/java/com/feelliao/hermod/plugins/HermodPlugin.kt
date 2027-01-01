@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.net.Uri
 import android.os.Build
+import android.os.CancellationSignal
 import android.provider.DocumentsContract
 import androidx.activity.result.ActivityResult
 import app.tauri.PermissionState
@@ -105,6 +106,9 @@ class HermodPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     private val selections = SendSelections(activity.applicationContext)
+    private val copyGuard = Any()
+    private var preparing: Pair<Long, CancellationSignal>? = null
+    private var cancelledThrough = -1L
 
     private fun background(invoke: Invoke, operation: String, task: () -> JSObject?) {
         documents.execute {
@@ -210,7 +214,7 @@ class HermodPlugin(private val activity: Activity) : Plugin(activity) {
         val a = invoke.getArgs()
         val id = a.getLong("id")
         try {
-            val cancel = TransferForegroundService.control(activity, id, a.getString("action"),
+            val cancel = TransferForegroundService.control(invoke.activity ?: activity, id, a.getString("action"),
                 a.optLong("bytes"), a.optLong("speed"), a.optInt("percent",-1), a.optBoolean("sending"))
             invoke.resolve(JSObject().put("cancel",cancel))
         } catch (e: Exception) {
@@ -221,7 +225,38 @@ class HermodPlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun ensureSingleFile(invoke: Invoke) {
         background(invoke, "prepare selected document") {
-            selections.ensureSingle(File(invoke.getArgs().getString("path")))
+            val args = invoke.getArgs()
+            val id = args.getLong("id")
+            val signal = CancellationSignal()
+            synchronized(copyGuard) {
+                check(id > cancelledThrough)
+                preparing = id to signal
+            }
+            try {
+                selections.ensureSingle(File(args.getString("path")), signal)
+            } finally {
+                synchronized(copyGuard) { preparing = null }
+            }
+            null
+        }
+    }
+
+    @Command
+    fun cancelSingleFile(invoke: Invoke) {
+        val id = invoke.getArgs().getLong("id")
+        val signal = synchronized(copyGuard) {
+            cancelledThrough = maxOf(cancelledThrough, id)
+            preparing?.takeIf { it.first == id }?.second
+        }
+        // The serial SAF worker may be blocked opening a cloud-backed document.
+        if (signal != null) readers.execute { signal.cancel() }
+        invoke.resolve()
+    }
+
+    @Command
+    fun validateSendRoot(invoke: Invoke) {
+        background(invoke, "check selected document") {
+            selections.validateRoot(File(invoke.getArgs().getString("path")))
             null
         }
     }
@@ -229,8 +264,9 @@ class HermodPlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun cleanupSelection(invoke: Invoke) {
         background(invoke, "clear selection") {
-            val array = invoke.getArgs().getJSONArray("paths")
-            selections.cleanup(List(array.length()) { array.getString(it) })
+            val args = invoke.getArgs()
+            val array = args.getJSONArray("paths")
+            selections.cleanup(List(array.length()) { array.getString(it) }, args.optBoolean("retry", false))
             null
         }
     }

@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.5.7] - 2027-01-01
+
 ### Changed
 
 - Overlap bounded file reads, ordered TAR generation, Zstd compression and disk writes. Keep the single-stream archive format and level 1 default.

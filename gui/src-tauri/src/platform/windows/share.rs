@@ -1,6 +1,5 @@
-//! Explorer's Share UI activates a new process even with a running Tauri window.
-//! Only OS-granted StorageItems may cross the AppContainer boundary. Use the
-//! package's access list for a one-shot handoff, never a path from another process.
+//! The Store share target (windows-share/ShareTarget.cpp) hands over one-shot
+//! StorageItem grants. Only unpackaged builds may use --share paths.
 use super::picker;
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -8,15 +7,7 @@ use std::{
     sync::Mutex,
     time::{SystemTime, UNIX_EPOCH},
 };
-use windows::{
-    ApplicationModel::{
-        Activation::ShareTargetActivatedEventArgs, AppInstance,
-        DataTransfer::ShareTarget::ShareOperation,
-    },
-    Storage::AccessCache::StorageApplicationPermissions,
-    Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize},
-    core::{HSTRING, Interface, Result as WinResult},
-};
+use windows::{Storage::AccessCache::StorageApplicationPermissions, core::Result as WinResult};
 
 const PREFIX: &str = "hermod-share-v1/";
 const MAX_ITEMS: u32 = 1000;
@@ -28,25 +19,6 @@ fn now() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
-}
-
-pub fn capture() {
-    // This one-shot activation query must precede the single instance plugin.
-    // Run in an MTA so synchronous WinRT data retrieval cannot block the UI STA.
-    let _ = std::thread::spawn(|| {
-        // SAFETY: fresh thread, balanced below after all native objects are released.
-        if unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_err() {
-            return;
-        }
-        let _ = capture_activation();
-        unsafe { RoUninitialize() };
-    })
-    .join();
-    enqueue_arguments(
-        std::env::args_os()
-            .skip(1)
-            .filter_map(|s| s.into_string().ok()),
-    );
 }
 
 pub fn enqueue_arguments(mut args: impl Iterator<Item = String>) {
@@ -62,48 +34,6 @@ pub fn enqueue_arguments(mut args: impl Iterator<Item = String>) {
     {
         queue.push_back(paths);
     }
-}
-
-fn capture_activation() -> WinResult<()> {
-    let args = AppInstance::GetActivatedEventArgs()?.cast::<ShareTargetActivatedEventArgs>()?;
-    let operation = args.ShareOperation()?;
-    operation.ReportStarted()?;
-    if save_grants(&operation).is_err() {
-        return operation.ReportError(&HSTRING::from(
-            "Hermod could not open these files. Try the file picker.",
-        ));
-    }
-    // This acknowledges the handoff into the draft, never a network transfer.
-    operation.ReportCompleted()
-}
-
-fn save_grants(operation: &ShareOperation) -> WinResult<()> {
-    let items = operation.Data()?.GetStorageItemsAsync()?.join()?;
-    let count = items.Size()?;
-    if !(1..=MAX_ITEMS).contains(&count) {
-        return Err(windows::Win32::Foundation::E_INVALIDARG.into());
-    }
-    let list = StorageApplicationPermissions::FutureAccessList()?;
-    let key = format!(
-        "{PREFIX}{}/{:016x}/{count}",
-        now(),
-        getrandom::u64().map_err(|_| windows::Win32::Foundation::E_FAIL)?
-    );
-    let mut tokens = Vec::new();
-    let result = (|| {
-        for index in 0..count {
-            let item = items.GetAt(index)?;
-            let metadata = HSTRING::from(format!("{key}/{index}"));
-            tokens.push(list.Add(&item, &metadata)?);
-        }
-        operation.ReportDataRetrieved()
-    })();
-    if result.is_err() {
-        for token in tokens {
-            let _ = list.Remove(&token);
-        }
-    }
-    result
 }
 
 fn entry(metadata: &str) -> Option<(&str, u32, u32, u64)> {

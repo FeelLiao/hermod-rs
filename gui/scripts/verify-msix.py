@@ -38,19 +38,30 @@ def verify(path, architecture):
         require(app.get(uap10 + "TrustLevel") == "appContainer", "GUI must run in AppContainer")
         require(not any(node.get("Name") == "runFullTrust" for node in manifest.iter()), "Full Trust capability is forbidden")
         require(not any("fulltrust" in str(value).lower() for node in manifest.iter() for value in node.attrib.values()), "Full Trust entry/helper is forbidden")
-        share = app.find("f:Extensions/uap:Extension[@Category='windows.shareTarget']/uap:ShareTarget", NS)
+        require(app.get("Id") == "Hermod", "Share target cannot find the main app")
+        extension = app.find("f:Extensions/uap:Extension[@Category='windows.shareTarget']", NS)
+        require(extension is not None and extension.get("EntryPoint") == "Hermod.Share"
+                and extension.get("Executable") == "HermodShare.exe", "Missing dedicated share activation")
+        require(extension.get(uap10 + "RuntimeBehavior") == "windowsApp"
+                and extension.get(uap10 + "TrustLevel") == "appContainer", "Share target must run in AppContainer")
+        share = extension.find("uap:ShareTarget", NS)
         require(share is not None and share.find("uap:SupportedFileTypes/uap:SupportsAnyFileType", NS) is not None,
                 "Missing Explorer share target for files")
         visual = app.find("uap:VisualElements", NS)
         require(visual is not None and visual.get("DisplayName") == "HermodTransfer", "Reserved Store name mismatch")
         expected_machine = {"x64": 0x8664, "arm64": 0xAA64}[architecture]
-        for name in ("HermodTransfer.exe",):
+        for name in ("HermodTransfer.exe", "HermodShare.exe"):
+            require(name in names, f"Missing {name}")
             with package.open(name) as executable:
                 header = executable.read(4096)
             require(header[:2] == b"MZ", f"Invalid PE image inside {name}")
             pe = struct.unpack_from("<I", header, 60)[0]
+            require(header[pe:pe + 4] == b"PE\0\0", f"Invalid PE signature inside {name}")
             machine = struct.unpack_from("<H", header, pe + 4)[0]
             require(machine == expected_machine, f"Wrong architecture inside {name}")
+            if name == "HermodShare.exe":
+                dll_flags = struct.unpack_from("<H", header, pe + 24 + 70)[0]
+                require(dll_flags & 0x1000, "Share target must be linked with /APPCONTAINER")
         return identity.get("Version")
 
 

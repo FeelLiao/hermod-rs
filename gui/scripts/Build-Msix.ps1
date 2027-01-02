@@ -41,6 +41,13 @@ if (!$SkipBuild) {
 }
 $target = if ($env:CARGO_TARGET_DIR) { [IO.Path]::GetFullPath($env:CARGO_TARGET_DIR, $gui) } else { "$gui/src-tauri/target" }
 $exe = Join-Path $target 'release/hermod-gui.exe'
+$share = Join-Path $target 'release/HermodShare.exe'
+if (!$SkipBuild -or !(Test-Path -LiteralPath $share)) {
+    # Isolate the MSVC developer environment from subsequent packaging steps.
+    & pwsh -NoProfile -NonInteractive -File "$PSScriptRoot/Build-ShareTarget.ps1" `
+        -Architecture $Architecture -OutputDirectory (Split-Path $share)
+    if ($LASTEXITCODE) { throw 'Could not build the Windows share target.' }
+}
 $pe = [IO.BinaryReader]::new([IO.File]::OpenRead($exe))
 try {
     $pe.BaseStream.Position = 60
@@ -55,6 +62,7 @@ if ($Preview) { $package = Join-Path $out "$Name`_$Version`_$Architecture.msix" 
 New-Item -ItemType Directory -Path "$stage/Assets" -Force | Out-Null
 try {
     Copy-Item -LiteralPath $exe -Destination "$stage/HermodTransfer.exe"
+    Copy-Item -LiteralPath $share -Destination "$stage/HermodShare.exe"
     foreach ($asset in 'StoreLogo','Square44x44Logo','Square150x150Logo') {
         Copy-Item -LiteralPath "$gui/src-tauri/icons/$asset.png" -Destination "$stage/Assets"
     }
@@ -78,7 +86,8 @@ try {
       <uap:VisualElements DisplayName="Hermod" Description="Encrypted peer-to-peer file transfer"
         Square44x44Logo="Assets\Square44x44Logo.png" Square150x150Logo="Assets\Square150x150Logo.png" BackgroundColor="transparent" />
       <Extensions>
-        <uap:Extension Category="windows.shareTarget">
+        <uap:Extension Category="windows.shareTarget" EntryPoint="Hermod.Share" Executable="HermodShare.exe"
+                       uap10:RuntimeBehavior="windowsApp" uap10:TrustLevel="appContainer">
           <uap:ShareTarget>
             <uap:SupportedFileTypes><uap:SupportsAnyFileType /></uap:SupportedFileTypes>
           </uap:ShareTarget>
@@ -100,7 +109,8 @@ try {
     & $tool.FullName pack /o /d $stage /p $package
     if ($LASTEXITCODE) { throw 'MakeAppx validation or packaging failed.' }
     & $tool.FullName unpack /o /p $package /d "$stage/verification"
-    if ($LASTEXITCODE -or (Get-FileHash $exe).Hash -ne (Get-FileHash "$stage/verification/HermodTransfer.exe").Hash) {
+    if ($LASTEXITCODE -or (Get-FileHash $exe).Hash -ne (Get-FileHash "$stage/verification/HermodTransfer.exe").Hash -or
+        (Get-FileHash $share).Hash -ne (Get-FileHash "$stage/verification/HermodShare.exe").Hash) {
         throw 'MSIX extraction or executable verification failed.'
     }
     Write-Host "Unsigned $Architecture MSIX: $package"

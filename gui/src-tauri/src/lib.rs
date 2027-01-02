@@ -17,9 +17,12 @@ use crate::app::state::AppState;
 /// 前端只通过命令/事件交互，绝不接触文件系统、设备私钥或 core。
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    // A second instance exits inside the plugin. Retrieve the OS activation first.
     #[cfg(windows)]
-    platform::windows::share::capture();
+    platform::windows::share::enqueue_arguments(
+        std::env::args_os()
+            .skip(1)
+            .filter_map(|s| s.into_string().ok()),
+    );
     let builder = tauri::Builder::default();
 
     #[cfg(target_os = "android")]

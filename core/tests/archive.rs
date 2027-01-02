@@ -403,3 +403,78 @@ async fn partial_batches_never_commit_an_archive() {
         .unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::InvalidData);
 }
+
+#[cfg(windows)]
+fn junction(link: &Path, target: &Path) {
+    // Directory junctions require no symlink privilege on Windows CI.
+    let status=std::process::Command::new("powershell.exe")
+        .args(["-NoProfile","-NonInteractive","-Command","New-Item -ItemType Junction -Path $env:HERMOD_TEST_LINK -Target $env:HERMOD_TEST_TARGET -ErrorAction Stop | Out-Null"])
+        .env("HERMOD_TEST_LINK",link)
+        .env("HERMOD_TEST_TARGET",target)
+        .status().unwrap();
+    assert!(status.success());
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_junctions_keep_names_and_exclude_cycles_and_external_content() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("selected");
+    let data = root.join("data");
+    let outside = tmp.path().join("private");
+    fs::create_dir_all(&data).unwrap();
+    fs::create_dir(&outside).unwrap();
+    fs::write(data.join("hello.txt"), b"hello").unwrap();
+    fs::write(outside.join("private.txt"), b"private").unwrap();
+    let alias = tmp.path().join("renamed");
+    junction(&alias, &root);
+    junction(&root.join("copy"), &data);
+    junction(&root.join("cycle"), &root);
+    junction(&root.join("outside"), &outside);
+    let stats = archive::PackProgress::default();
+    let (offer, PayloadSource::Stream(mut reader)) =
+        archive::prepare_tracked(vec![alias], 1, stats.clone()).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(offer.name, "renamed.tar.zst");
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes).await.unwrap();
+    let package = tmp.path().join(offer.name);
+    fs::write(&package, bytes).unwrap();
+    let output = export(&package, &tmp.path().join("out")).unwrap();
+    assert_eq!(fs::read(output.join("copy/hello.txt")).unwrap(), b"hello");
+    assert_eq!(fs::read(output.join("data/hello.txt")).unwrap(), b"hello");
+    assert!(!output.join("copy").is_symlink());
+    assert!(!output.join("cycle").exists());
+    assert!(!output.join("outside").exists());
+    assert_eq!(stats.snapshot().skipped_links, 2);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_file_link_is_exported_as_plain_data() {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("original.txt");
+    let alias = tmp.path().join("alias.txt");
+    fs::write(&source, b"content").unwrap();
+    if let Err(err) = std::os::windows::fs::symlink_file(&source, &alias) {
+        if err.raw_os_error() == Some(1314) {
+            eprintln!("File symlinks require Developer Mode or SeCreateSymbolicLinkPrivilege");
+            return;
+        }
+        panic!("{err}");
+    }
+    let (_, PayloadSource::Stream(mut reader)) = prepare(vec![source, alias], 1).unwrap() else {
+        panic!()
+    };
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes).await.unwrap();
+    let package = tmp.path().join("links.tar.zst");
+    fs::write(&package, bytes).unwrap();
+    let output = export(&package, &tmp.path().join("out")).unwrap();
+    for name in ["alias.txt", "original.txt"] {
+        assert_eq!(fs::read(output.join(name)).unwrap(), b"content");
+        assert!(!output.join(name).is_symlink());
+    }
+}

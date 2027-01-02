@@ -8,7 +8,8 @@ import { inboxStore } from "@/stores/inbox";
 import { logsStore } from "@/stores/logs";
 import { applySettingsToStores, settingsStore } from "@/stores/settings";
 import { applyTransferState, isTransferBusy, isTransferFinished, transferStore, waitingPaused } from "@/stores/transfer";
-import { addItems } from "@/features/transfer/selection";
+import { watch } from "vue";
+import { addItems, editingDisabled, importShare } from "@/features/transfer/selection";
 import { transferFailure } from "@/features/transfer/failure";
 import { applySystemColors } from "@/platform/colors";
 import { i18n } from "@/i18n";
@@ -73,6 +74,35 @@ export async function initBridge(): Promise<void> {
   logsStore.entries = snapshot.logs;
   if (!receivedState) applyTransferState(snapshot.transfer);
   appStore.bootstrapped = true;
+
+  // Listen before draining the cold-start queue. Serialize wakeups so a batch
+  // cannot be applied twice, or silently merged into an active transfer.
+  let pending = false;
+  let draining = false;
+  async function drainShares() {
+    if (!pending || draining || editingDisabled.value) return;
+    draining = true;
+    try {
+      while (pending && !editingDisabled.value) {
+        pending = false;
+        if (await importShare()) {
+          pending = true;
+          await router.push("/transfer");
+        }
+      }
+    } finally {
+      draining = false;
+    }
+  }
+  const wake = (notify = true) => {
+    pending = true;
+    if (notify && editingDisabled.value && !draining) toast.info(i18n.global.t("transfer.shareQueued"));
+    void drainShares();
+  };
+  watch(editingDisabled, busy => { if (!busy) void drainShares(); });
+  if (__HERMOD_PLATFORM__ === "android") window.addEventListener("hermod-share-ready", () => wake());
+  else await events.shareReady(() => wake());
+  wake(false);
 
   if (__HERMOD_PLATFORM__ === "android") {
     const showPaused = () => {

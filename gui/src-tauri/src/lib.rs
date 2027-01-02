@@ -17,14 +17,21 @@ use crate::app::state::AppState;
 /// 前端只通过命令/事件交互，绝不接触文件系统、设备私钥或 core。
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // A second instance exits inside the plugin. Retrieve the OS activation first.
+    #[cfg(windows)]
+    platform::windows::share::capture();
     let builder = tauri::Builder::default();
 
     #[cfg(target_os = "android")]
     let builder = builder.plugin(hermod_android_plugin::init());
 
     #[cfg(all(desktop, windows))]
-    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+        use tauri::Emitter;
+        platform::windows::share::enqueue_arguments(argv.into_iter().skip(1));
+        let _ = app.emit("share-ready", ());
         if let Some(window) = app.get_webview_window("main") {
+            let _ = window.show();
             let _ = window.unminimize();
             let _ = window.set_focus();
         }
@@ -77,6 +84,7 @@ pub fn run() {
             app::commands::list_devices,
             app::commands::rename_device,
             app::commands::remove_device,
+            app::commands::take_share,
             app::commands::pick_send_files,
             app::commands::pick_send_folder,
             #[cfg(any(windows, target_os = "android"))]

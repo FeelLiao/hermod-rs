@@ -65,14 +65,29 @@ struct Selection {
 }
 
 pub async fn pick_send_files<R: Runtime>(window: &WebviewWindow<R>) -> Result<Vec<String>, String> {
+    send_paths(window, "pickSendFiles").await
+}
+
+pub async fn take_share<R: Runtime>(window: &WebviewWindow<R>) -> Result<Vec<String>, String> {
+    send_paths(window, "takeShare").await
+}
+
+async fn send_paths<R: Runtime>(
+    window: &WebviewWindow<R>,
+    command: &str,
+) -> Result<Vec<String>, String> {
     #[derive(Deserialize)]
     struct Files {
         #[serde(default)]
         paths: Vec<String>,
+        #[serde(default)]
+        unreadable: bool,
     }
-    Ok(call::<_, Files>(window, "pickSendFiles", json!({}))
-        .await?
-        .paths)
+    let files = call::<_, Files>(window, command, json!({})).await?;
+    if files.unreadable {
+        return Err("SHARE_UNREADABLE".into());
+    }
+    Ok(files.paths)
 }
 
 pub async fn pick_send_folder<R: Runtime>(

@@ -52,6 +52,8 @@ hermod export ./received/photos.tar.zst -d ./downloads
 
 Zstd defaults to **level 1** for speed. The CLI accepts `-5` through `-1` and `1` through `9`. The GUI offers six presets. Archives always use one stream and show bytes transferred. Extraction preserves empty directories, adds a number if the destination folder exists and keeps the original package. Use `--files` to require paths or `--text` to send a literal string.
 
+The Windows CLI sends the contents of selected symbolic links and junctions. Archives retain the link name and store ordinary files and folders. Cycles, broken links and targets outside the selection are skipped and counted. Include an external target explicitly to authorize it.
+
 ## CLI device pairing and remarks
 
 Use the same trusted signaling service on both devices. Paired transfers require both clients and a server with the new device protocol.

@@ -20,11 +20,18 @@ pub struct PackStats {
     pub bytes: u64,
     pub files: u64,
     pub folders: u64,
+    /// Links outside the selection, inaccessible links and directory cycles.
+    pub skipped_links: u64,
     pub current: String,
     pub level: i32,
     pub workers: u32,
 }
 impl PackProgress {
+    #[cfg(windows)]
+    pub fn skip_link(&self) {
+        self.0.lock().unwrap().skipped_links += 1;
+    }
+
     pub fn snapshot(&self) -> PackStats {
         self.0.lock().unwrap().clone()
     }

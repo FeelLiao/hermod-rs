@@ -43,6 +43,8 @@ pnpm tauri build --no-bundle
 
 生成的程序位于 `gui/src-tauri/target/release/hermod-gui.exe`。使用 `pnpm tauri dev` 开启热更新。`pnpm build:windows` 只构建前端。
 
+商店版在资源管理器的「右键 → 共享」中注册 HermodTransfer。源码构建的独立程序支持 `hermod-gui.exe --share "C:\Pictures\photo.jpg"`。如果希望从右键菜单调用，可在 `shell:sendto` 下创建指向该程序的快捷方式，目标路径后加 ` --share`。使用「发送到」会先打开待发送列表。
+
 Windows 设置包括主题、日志等级、导出目录、QUIC 参数和底栏隐私。网络参数从下次传输开始生效。底栏里的 Windows 设备 ID 是 WinRT 标识。使用 `rx --from` 时，请从 `hermod device list` 查找配对 ID。
 
 ### Android GUI

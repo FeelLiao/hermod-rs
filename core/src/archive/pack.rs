@@ -106,6 +106,13 @@ where
     F: Fn(&[PathBuf]) -> io::Result<Vec<(u64, File)>> + Send + Sync + 'static,
 {
     let roots = paths.into_iter().map(|path| {
+        // Retain an explicitly selected Windows alias as the archive name.
+        // Its resolved path is pinned separately before the stream is created.
+        #[cfg(windows)]
+        if reparse(&path.symlink_metadata()?) {
+            let target = fs::canonicalize(&path)?;
+            return Ok((std::path::absolute(path)?, check_type(&target)?));
+        }
         let directory = check_type(&path)?;
         Ok((fs::canonicalize(path)?, directory))
     });
@@ -230,6 +237,8 @@ where
         name: format!("{file_stem}.tar.zst"),
         size: None,
     };
+    #[cfg(windows)]
+    let links = LinkScope::new(&inputs, origin, progress.clone())?;
     let blocks = futures_util::stream::once(async move {
         let (sender, receiver) =
             mpsc::channel::<Bytes>(if cfg!(target_os = "android") { 32 } else { 64 });
@@ -240,22 +249,30 @@ where
                     budget: Budget::default(),
                     list,
                     paged,
+                    #[cfg(windows)]
+                    links,
                 };
                 pack.budget.add(&root, 0)?;
                 if single_dir {
-                    pack.children(&inputs[0].0, &root, origin)?;
+                    let path = &inputs[0].0;
+                    #[cfg(windows)]
+                    let path = &pack.links.resolve_root(path);
+                    pack.children(path, &root, origin)?;
                 } else {
                     let mut taken = HashSet::new();
                     for (path, directory) in inputs {
+                        let base = name(&path)?.to_owned();
+                        #[cfg(windows)]
+                        let path = pack.links.resolve_root(&path);
                         if origin == Origin::Local && check_type(&path)? != directory {
                             return Err(invalid("file type changed since selection"));
                         }
-                        let base = name(&path)?;
-                        let mut candidate = base.to_owned();
+                        let mut candidate = base.clone();
                         let mut index = 1;
                         while !taken.insert(candidate.to_lowercase()) {
                             index += 1;
-                            candidate = match path.extension().and_then(|s| s.to_str()) {
+                            candidate = match Path::new(&base).extension().and_then(|s| s.to_str())
+                            {
                                 Some(ext) if !directory => {
                                     let stem = &base[..base.len() - ext.len() - 1];
                                     format!("{stem} ({index}).{ext}")
@@ -295,6 +312,66 @@ fn name(path: &Path) -> io::Result<&str> {
         .ok_or_else(|| invalid("select a named UTF-8 path"))?;
     component(n)?;
     Ok(n)
+}
+
+#[cfg(windows)]
+fn reparse(meta: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    meta.file_attributes() & 0x400 != 0
+}
+
+#[cfg(windows)]
+struct LinkScope {
+    targets: HashMap<PathBuf, PathBuf>,
+    directories: HashSet<PathBuf>,
+    files: HashSet<PathBuf>,
+    ancestors: Vec<PathBuf>,
+    progress: PackProgress,
+}
+
+#[cfg(windows)]
+impl LinkScope {
+    fn new(inputs: &[(PathBuf, bool)], origin: Origin, progress: PackProgress) -> io::Result<Self> {
+        let mut scope = Self {
+            targets: HashMap::new(),
+            directories: HashSet::new(),
+            files: HashSet::new(),
+            ancestors: Vec::new(),
+            progress,
+        };
+        if origin == Origin::Local {
+            for (path, directory) in inputs {
+                let target = fs::canonicalize(path)?;
+                if check_type(&target)? != *directory {
+                    return Err(invalid("selected link target changed type"));
+                }
+                if *directory {
+                    scope.directories.insert(target.clone());
+                } else {
+                    scope.files.insert(target.clone());
+                }
+                scope.targets.insert(path.clone(), target);
+            }
+        }
+        Ok(scope)
+    }
+    fn resolve_root(&self, path: &Path) -> PathBuf {
+        self.targets
+            .get(path)
+            .cloned()
+            .unwrap_or_else(|| path.to_owned())
+    }
+    fn follow(&self, path: &Path) -> Option<(PathBuf, bool)> {
+        let target = fs::canonicalize(path).ok()?;
+        if self.ancestors.contains(&target)
+            || !(self.files.contains(&target)
+                || target.ancestors().any(|p| self.directories.contains(p)))
+        {
+            return None;
+        }
+        let dir = check_type(&target).ok()?;
+        Some((target, dir))
+    }
 }
 
 fn check_type(path: &Path) -> io::Result<bool> {
@@ -337,6 +414,8 @@ impl Write for Output {
 
 struct Package<'a, L> {
     queue: &'a mut Queue,
+    #[cfg(windows)]
+    links: LinkScope,
     budget: Budget,
     list: L,
     paged: bool,
@@ -360,6 +439,17 @@ impl<L: Fn(&Path, usize) -> io::Result<ProviderListing>> Package<'_, L> {
         if origin == Origin::Local && !check_type(path)? {
             return Err(invalid("directory changed since selection"));
         }
+        #[cfg(windows)]
+        if origin == Origin::Local {
+            self.links.ancestors.push(path.to_owned());
+            let result = self.contents(path, parent, origin);
+            self.links.ancestors.pop();
+            return result;
+        }
+        self.contents(path, parent, origin)
+    }
+
+    fn contents(&mut self, path: &Path, parent: &str, origin: Origin) -> io::Result<()> {
         let mut taken = HashSet::new();
         let mut offset = 0;
         loop {
@@ -402,7 +492,20 @@ impl<L: Fn(&Path, usize) -> io::Result<ProviderListing>> Package<'_, L> {
             // DirEntry caches the file attributes returned by FindNextFile
             // on Windows. Still recheck directories and opened file handles.
             #[cfg(windows)]
-            let dir = is_directory(&path, &child.metadata()?)?;
+            let dir = {
+                let metadata = child.metadata()?;
+                if reparse(&metadata) {
+                    // Flatten links into ordinary entries, retaining their display names.
+                    // A redirect must stay within the roots authorized for this send.
+                    if let Some((target, dir)) = self.links.follow(&path) {
+                        self.entry(&target, &format!("{parent}/{n}"), dir, Origin::Local)?;
+                    } else {
+                        self.links.progress.skip_link();
+                    }
+                    continue;
+                }
+                is_directory(&path, &metadata)?
+            };
             #[cfg(not(windows))]
             let dir = {
                 let ty = child.file_type()?;

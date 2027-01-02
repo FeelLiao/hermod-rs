@@ -90,7 +90,7 @@ onBeforeUnmount(() => {
           {{ desktop && !appStore.requiresPicker ? t(dragging ? 'transfer.releaseHint' : 'transfer.chooseHint') : t('mobile.choose') }}
         </h2>
         <p :class="desktop ? 'f-body-1 text-neutral-foreground-2' : 'max-w-xs text-sm'">
-          {{ t(desktop ? 'transfer.readyHint' : 'mobile.sendHint') }}
+          {{ t(!desktop ? 'mobile.sendHint' : appStore.requiresPicker ? 'mobile.explorerShare' : 'transfer.readyHint') }}
         </p>
       </div>
 
@@ -130,6 +130,7 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
+    <p v-if="desktop && folders" class="text-caption-1 text-neutral-foreground-2">{{ t('transfer.linkPolicy') }}</p>
     <div v-if="archive" class="flex flex-wrap items-center gap-3 border-t border-neutral-stroke-2 pt-3">
       <div class="min-w-0 flex-[1_1_220px]">
         <h3 class="text-body-1 font-medium">{{ t('transfer.compression') }}</h3>

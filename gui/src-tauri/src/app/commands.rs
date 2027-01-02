@@ -233,6 +233,21 @@ pub async fn remove_device(
 
 // ---------- 文件 ----------
 
+/// Only read native grants. The webview cannot supply paths to this command.
+#[tauri::command]
+pub async fn take_share(window: WebviewWindow) -> Result<Vec<String>, String> {
+    #[cfg(target_os = "android")]
+    return hermod_android_plugin::take_share(&window).await;
+    #[cfg(not(target_os = "android"))]
+    let _ = window;
+    #[cfg(windows)]
+    return tauri::async_runtime::spawn_blocking(crate::platform::windows::share::take)
+        .await
+        .map_err(|_| "SHARE_FAILED".to_string())?;
+    #[cfg(not(any(windows, target_os = "android")))]
+    Ok(Vec::new())
+}
+
 /// 打开系统文件多选对话框，取消返回空列表。
 #[cfg(desktop)]
 #[tauri::command]
@@ -352,6 +367,9 @@ pub async fn validate_send_file(
             size,
         });
     }
+    #[cfg(windows)]
+    let meta = std::fs::metadata(&path).map_err(|_| "WINDOWS_LINK_UNAVAILABLE")?;
+    #[cfg(not(windows))]
     let meta = std::fs::symlink_metadata(&path).map_err(|e| format!("stat file: {e}"))?;
     if !meta.is_file() && !meta.is_dir() {
         return Err("not a regular file".into());

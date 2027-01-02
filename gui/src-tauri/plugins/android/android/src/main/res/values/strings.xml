@@ -5,4 +5,5 @@
     <string name="hermod_received">Transfer received</string>
     <string name="hermod_verified">The recipient verified the transfer.</string>
     <string name="hermod_saved">Verified and saved to your inbox.</string>
+    <string name="share_queue_full">Finish adding the previous shares and try again.</string>
 </resources>

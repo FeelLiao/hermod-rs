@@ -65,6 +65,8 @@ Microsoft Store、操作系统、系统文件选择器、剪贴板或备份服�
 
 ### 6. 权限、剪贴板和通知
 
+系统分享只会把内容加入待发送列表，需用户确认发送。Android 将分享的文字和网址暂存为私有缓存中的文本文件。Windows 使用系统的文件访问列表在进程间交接授权，取回后移除临时记录。进程异常退出时，未取回的记录会在后续检查时按时限清理。
+
 Windows 版本以桌面程序运行；其网络及文件访问能力用于应用通信和你发起的文件操作。
 桌面 GUI 使用系统文件选择器；应用读写你选择的文件、导出位置及自身应用数据。
 点击复制时，应用会把所选传输码、设备 ID、地址等内容写入系统剪贴板，不会持续读取剪贴板。剪贴板历史或跨设备同步由系统设置控制。
@@ -164,6 +166,8 @@ the [GitHub Privacy Statement](https://docs.github.com/en/site-policy/privacy-po
 - **Devices and pairings** — The signing private key is kept with local identity data. Pairings remain until you remove the contact or clear the corresponding data. Upgrading preserves old contact remarks as legacy entries that require re-pairing. Removing a contact revokes local trust only. The other device retains its records. If keys are lost after a reinstall, you must pair again even if the ID is unchanged.
 - **Logs and current tasks** — After a failed send, the GUI retains the selection and access grants for retry until cleared or released. GUI diagnostic logs use an in-memory buffer of up to 500 recent entries, which is no longer retained by that buffer after process exit. Current task state is mainly held in memory. CLI output, terminal history, saved logs and OS-generated diagnostics are managed by you and the relevant systems.
 - **Contact records:** we retain correspondence you submit only as long as needed to answer questions, handle requests and meet applicable legal requirements. You can inquire or request deletion using the contact below. Third-party signaling records are outside our control.
+
+System shares add items to a draft that requires confirmation. Android stages shared text and URLs in private cache. Windows uses temporary file access list entries to hand off grants between instances and removes them after retrieval. A later check clears expired entries left by an interrupted process.
 
 ### 5. Security and its limits
 

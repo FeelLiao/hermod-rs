@@ -64,12 +64,24 @@ export function clearSelection() {
 
 // Never commit a partial batch if any of the inputs is inaccessible.
 export async function addItems(source: "files" | "folder" | string[]): Promise<boolean> {
+  return appendItems(source);
+}
+
+// Only the native command can introduce broker-authorized shares into a Store draft.
+// A DOM notification has no paths and cannot bypass picker validation.
+export async function importShare(): Promise<boolean> {
+  return appendItems("share");
+}
+
+async function appendItems(source: "files" | "folder" | "share" | string[]): Promise<boolean> {
+  const shared = source === "share";
   const { t } = i18n.global;
-  if (Array.isArray(source) && appStore.platform === "windows" && appStore.requiresPicker) {
+  if (!shared && Array.isArray(source) && appStore.platform === "windows" && appStore.requiresPicker) {
     toast.warning(t("transfer.windowsGrant"));
     return false;
   }
   if (editingDisabled.value) {
+    if (shared) return false;
     toast.warning(t("transfer.alreadyBusy"));
     return false;
   }
@@ -77,7 +89,8 @@ export async function addItems(source: "files" | "folder" | string[]): Promise<b
   let unique: string[] = [];
   try {
     let paths: string[];
-    if (source === "files") paths = await commands.pickSendFiles();
+    if (source === "share") paths = await commands.takeShare();
+    else if (source === "files") paths = await commands.pickSendFiles();
     else if (source === "folder") {
       const path = await commands.pickSendFolder();
       paths = path ? [path] : [];
@@ -85,7 +98,7 @@ export async function addItems(source: "files" | "folder" | string[]): Promise<b
     const existing = new Set(selection.items.map(item => item.path));
     unique = [...new Set(paths)].filter(path => !existing.has(path));
     if (unique.length !== paths.length) toast.info(t("transfer.duplicates"));
-    if (!unique.length) return false;
+    if (!unique.length) return shared && paths.length > 0;
     const batch: SendItem[] = [];
     // Bound simultaneous IPC requests when Explorer drops a large selection.
     for (let i = 0; i < unique.length; i += 8) {
@@ -101,10 +114,20 @@ export async function addItems(source: "files" | "folder" | string[]): Promise<b
     }
     resetTransfer();
     selection.items = selection.items.concat(batch);
+    if (shared) {
+      selection.pair = false;
+      selection.recipient = "";
+      toast.info(t("transfer.shared"));
+    }
     return true;
   } catch (error) {
     releaseUnused(unique);
-    if (String(error).includes("WINDOWS_PICKER_REQUIRED")) {
+    if (shared) {
+      toast.error(t("transfer.shareFailed"));
+      return unique.length > 0 || String(error) === "SHARE_UNREADABLE";
+    } else if (String(error).includes("WINDOWS_LINK_UNAVAILABLE")) {
+      toast.warning(t("transfer.linkUnavailable"));
+    } else if (String(error).includes("WINDOWS_PICKER_REQUIRED")) {
       toast.warning(t("transfer.windowsGrant"));
     } else {
       toast.error(t("transfer.error", { error: String(error) }));

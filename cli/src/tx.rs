@@ -261,6 +261,12 @@ pub async fn run(
     pb.finish_and_clear();
     if size.is_none() {
         let stats = pack.snapshot();
+        if stats.skipped_links > 0 {
+            eprintln!(
+                "Skipped {} inaccessible, cyclic or out-of-selection links. Select external targets explicitly to include them.",
+                stats.skipped_links
+            );
+        }
         verbosity::info(format!(
             "Archive: {} files, {} source bytes, {} compressed bytes",
             stats.files, stats.bytes, out.size

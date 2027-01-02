@@ -4,6 +4,8 @@ import android.app.Activity
 import android.content.Intent
 import android.content.res.Configuration
 import android.net.Uri
+import android.webkit.WebView
+import java.util.concurrent.ArrayBlockingQueue
 import android.os.Build
 import android.os.CancellationSignal
 import android.provider.DocumentsContract
@@ -116,6 +118,76 @@ class HermodPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     private val selections = SendSelections(activity.applicationContext)
+    private val shares = ArrayBlockingQueue<Intent>(16)
+    private var view: WebView? = null
+
+    override fun load(webView: WebView) {
+        view = webView
+        captureShare(activity.intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        captureShare(intent)
+    }
+
+    private fun captureShare(intent: Intent?) {
+        if (intent == null || (intent.action != Intent.ACTION_SEND &&
+                intent.action != Intent.ACTION_SEND_MULTIPLE)) return
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        // Never inject data into JS. Only wake the page, which also drains on bootstrap.
+        if (!shares.offer(Intent(intent))) {
+            android.widget.Toast.makeText(activity, R.string.share_queue_full, android.widget.Toast.LENGTH_LONG).show()
+        }
+        intent.action = null
+        view?.let { webView -> webView.post {
+            webView.evaluateJavascript("window.dispatchEvent(new Event('hermod-share-ready'))", null)
+        } }
+    }
+
+    @Command
+    fun takeShare(invoke: Invoke) {
+        background(invoke, "read shared items") {
+            val intent = shares.poll() ?: return@background JSObject()
+            val paths = try {
+                sharedPaths(intent)
+            } catch (_: Exception) {
+                // Mark the batch as consumed so a bad share does not block the next one.
+                return@background JSObject().put("unreadable", true)
+            }
+            JSObject().put("paths", JSONArray(paths))
+        }
+    }
+
+    private fun sharedPaths(intent: Intent): List<String> {
+        val uris = linkedSetOf<Uri>()
+        if (intent.hasExtra(Intent.EXTRA_STREAM)) {
+            if (intent.action == Intent.ACTION_SEND_MULTIPLE) {
+                val batch = requireNotNull(intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java))
+                require(batch.isNotEmpty())
+                uris.addAll(batch)
+            } else {
+                uris.add(requireNotNull(intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)))
+            }
+        }
+        // Many providers mirror EXTRA_STREAM in ClipData. Preserve the first occurrence.
+        intent.clipData?.let { clip ->
+            repeat(clip.itemCount) { clip.getItemAt(it).uri?.let(uris::add) }
+        }
+        if (uris.isEmpty()) intent.data?.takeIf { it.scheme == "content" }?.let(uris::add)
+        return if (uris.isNotEmpty()) {
+            require(uris.size <= 1000 && uris.all {
+                it.scheme == "content" && !it.authority.isNullOrBlank() &&
+                    it.authority?.substringAfterLast('@') != activity.packageName + ".fileprovider"
+            })
+            selections.select(uris.toList(), false, shared = true)
+        } else {
+            require(intent.action == Intent.ACTION_SEND && intent.type?.startsWith("text/") == true)
+            val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)
+                ?: intent.clipData?.takeIf { it.itemCount == 1 }?.getItemAt(0)?.text
+            listOf(selections.selectText(requireNotNull(text).toString()))
+        }
+    }
+
     private val copyGuard = Any()
     private var preparing: Pair<Long, CancellationSignal>? = null
     private var cancelledThrough = -1L

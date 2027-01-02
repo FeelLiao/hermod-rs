@@ -30,6 +30,7 @@ export const commands = {
     invoke("rename_device", { id, name }),
   removeDevice: (id: string): Promise<boolean> => invoke("remove_device", { id }),
 
+  takeShare: (): Promise<string[]> => invoke("take_share"),
   pickSendFiles: (): Promise<string[]> => invoke("pick_send_files"),
   pickSendFolder: (): Promise<string | null> => invoke("pick_send_folder"),
   cleanupSelection: (paths: string[]): Promise<void> => invoke("cleanup_selection", { paths }),

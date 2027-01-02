@@ -1,3 +1,5 @@
-Wait for a paired sender or choose a recipient before sending. Waiting reconnects after network interruptions. Hermod explains how to restart a wait stopped by Android and how to fix connection errors.
+Share files, photos, text and links to Hermod from other apps, then review the draft before sending.
 
-Signaling now uses WSS. Direct connections retry UDP probes. Device IDs use a system identifier. Update both devices and the signaling server, then pair again. Saved labels are preserved.
+Either paired device can start first. Waiting reconnects after a network interruption. Clearer messages explain how to resolve connection errors.
+
+This version uses WSS signaling v2 and retries UDP probes. Update both devices and any self-hosted server. Device IDs now use a system identifier. Pair again after upgrading. Saved labels are preserved.

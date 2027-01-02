@@ -8,6 +8,7 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 pub mod picker;
+pub mod share;
 
 use hermod_core::identity::StoragePermissions;
 use hermod_core::identity::windows_acl_policy::{Ace, Principals};

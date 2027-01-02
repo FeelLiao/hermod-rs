@@ -143,6 +143,7 @@ jobs:
             artifacts/hermod-linux-arm64-musl
           fail_on_unmatched_files: true
           generate_release_notes: true
+          body_path: ${{ hashFiles(format('docs/releases/{0}.md', github.ref_name)) != '' && format('docs/releases/{0}.md', github.ref_name) || '' }}
           body: |
             Both peers need the same IPv4 LAN or reachable IPv6, plus signaling access. See README.md / README.zh-CN.md for setup and migration.
             Linux: x64 / ARM64 static musl CLI.

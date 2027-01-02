@@ -11,7 +11,7 @@ import { applyTransferState, resetTransfer, transferStore } from "@/stores/trans
 import { inboxStore } from "@/stores/inbox";
 import { deviceOptions, devicesStore } from "@/stores/devices";
 import { clearToasts, toastState } from "@/ui/shared/toast";
-import { addItems, archive, clearSelection, compressionLevels, removeItem, selection, startSend } from "@/features/transfer/selection";
+import { addItems, importShare, archive, clearSelection, compressionLevels, removeItem, selection, startSend } from "@/features/transfer/selection";
 import SendPanel from "@/features/transfer/SendPanel.vue";
 import TransferStatusCard from "@/features/transfer/TransferStatusCard.vue";
 import ExportActions from "@/features/receive/ExportActions.vue";
@@ -58,6 +58,34 @@ afterEach(() => {
   appStore.requiresPicker = android;
   clearToasts();
   ipc.mockReset();
+});
+
+describe("system shares", () => {
+  it("stages a native share once without inheriting a recipient or auto-sending", async () => {
+    appStore.requiresPicker = true;
+    selection.recipient = "private";
+    selection.pair = true;
+    ipc.mockResolvedValueOnce(["one.txt", "two.txt", "one.txt"]);
+    expect(await importShare()).toBe(true);
+    expect(selection.items.map(item => item.path)).toEqual(["one.txt", "two.txt"]);
+    expect(selection.recipient).toBe("");
+    expect(selection.pair).toBe(false);
+    ipc.mockResolvedValueOnce([]);
+    expect(await importShare()).toBe(false);
+    expect(ipc.mock.calls.filter(([cmd]) => cmd === "start_send")).toHaveLength(0);
+  });
+
+  it("does not consume pending shares while busy or accept an invalid partial batch", async () => {
+    appStore.requiresPicker = true;
+    sendEvent("waiting");
+    expect(await importShare()).toBe(false);
+    expect(ipc).not.toHaveBeenCalled();
+    resetTransfer();
+    ipc.mockResolvedValueOnce(["one.txt", "missing"]);
+    await importShare();
+    expect(selection.items).toHaveLength(0);
+    expect(ipc).toHaveBeenCalledWith("cleanup_selection", { paths: ["one.txt", "missing"] });
+  });
 });
 
 describe("paired device routes", () => {

@@ -38,6 +38,9 @@ def verify(path, architecture):
         require(app.get(uap10 + "TrustLevel") == "appContainer", "GUI must run in AppContainer")
         require(not any(node.get("Name") == "runFullTrust" for node in manifest.iter()), "Full Trust capability is forbidden")
         require(not any("fulltrust" in str(value).lower() for node in manifest.iter() for value in node.attrib.values()), "Full Trust entry/helper is forbidden")
+        share = app.find("f:Extensions/uap:Extension[@Category='windows.shareTarget']/uap:ShareTarget", NS)
+        require(share is not None and share.find("uap:SupportedFileTypes/uap:SupportsAnyFileType", NS) is not None,
+                "Missing Explorer share target for files")
         visual = app.find("uap:VisualElements", NS)
         require(visual is not None and visual.get("DisplayName") == "HermodTransfer", "Reserved Store name mismatch")
         expected_machine = {"x64": 0x8664, "arm64": 0xAA64}[architecture]

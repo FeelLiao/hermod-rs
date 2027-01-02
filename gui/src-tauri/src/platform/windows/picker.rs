@@ -27,7 +27,8 @@ use windows::{
             FILE_ATTRIBUTE_REPARSE_POINT, FILE_NAME_NORMALIZED, GetFinalPathNameByHandleW,
         },
         System::WinRT::Storage::{
-            HAO_READ, HO_SEQUENTIAL_SCAN, HSO_SHARE_READ, IStorageItemHandleAccess,
+            HAO_READ, HAO_READ_ATTRIBUTES, HO_NONE, HO_SEQUENTIAL_SCAN, HSO_SHARE_DELETE,
+            HSO_SHARE_READ, HSO_SHARE_WRITE, IStorageItemHandleAccess,
         },
         UI::Shell::IInitializeWithWindow,
     },
@@ -129,6 +130,20 @@ async fn folder(window: &WebviewWindow) -> Result<Option<Folder>, String> {
     .await
 }
 
+pub(super) fn shared(items: Vec<windows::Storage::IStorageItem>) -> Result<Vec<String>, String> {
+    let mut grants = Vec::with_capacity(items.len());
+    for item in items {
+        let path = item.Path().map_err(message)?.to_string_lossy();
+        let grant = if item.IsOfType(StorageItemTypes::Folder).map_err(message)? {
+            Item::Folder(AgileReference::new(&item.cast().map_err(message)?).map_err(message)?)
+        } else {
+            Item::File(AgileReference::new(&item.cast().map_err(message)?).map_err(message)?)
+        };
+        grants.push((path, grant));
+    }
+    remember(grants)
+}
+
 fn remember(items: Vec<(String, Item)>) -> Result<Vec<String>, String> {
     if items.iter().any(|(p, _)| !Path::new(p).is_absolute()) {
         return Err("Choose a file or folder with a local path".into());
@@ -167,21 +182,17 @@ pub fn info(path: &Path) -> Result<(bool, Option<u64>), String> {
     let item = SELECTION.lock().map_err(message)?.get(path).cloned();
     match item {
         Some(Item::File(f)) => {
-            let props = f
-                .resolve()
-                .and_then(|s| s.GetBasicPropertiesAsync())
-                .and_then(|op| op.join())
-                .map_err(message)?;
-            Ok((false, Some(props.Size().map_err(message)?)))
+            // Shell properties can describe a link itself (zero bytes). Use
+            // the same brokered handle as the actual transfer to size the target.
+            let (_, file) = open_grant(&f).map_err(|_| "WINDOWS_LINK_UNAVAILABLE")?;
+            Ok((false, Some(file.metadata().map_err(message)?.len())))
         }
         Some(Item::Folder(folder)) => {
             let folder = folder.resolve().map_err(message)?;
-            check_item(
-                path,
-                Path::new(&folder.Path().map_err(message)?.to_string_lossy()),
-                folder.Attributes().map_err(message)?.0,
-            )
-            .map_err(message)?;
+            if Path::new(&folder.Path().map_err(message)?.to_string_lossy()) != path {
+                return Err("WINDOWS_LINK_UNAVAILABLE".into());
+            }
+            folder_target(&folder).map_err(|_| "WINDOWS_LINK_UNAVAILABLE")?;
             Ok((true, None))
         }
         None => Err("WINDOWS_PICKER_REQUIRED".into()),
@@ -190,7 +201,7 @@ pub fn info(path: &Path) -> Result<(bool, Option<u64>), String> {
 
 // WinRT can mask reparse flags. Verify the actual opened handle as well as
 // the directory entry so an intervening junction cannot redirect a read.
-fn check_handle(handle: HANDLE, expected: &Path) -> io::Result<()> {
+fn final_path(handle: HANDLE) -> io::Result<PathBuf> {
     let mut buf = vec![0; 512];
     loop {
         // SAFETY: the owning File remains alive and the slice is writable.
@@ -204,32 +215,51 @@ fn check_handle(handle: HANDLE, expected: &Path) -> io::Result<()> {
             continue;
         }
         let path = String::from_utf16(&buf[..n]).map_err(io_error)?;
-        let path = if let Some(unc) = path.strip_prefix(r"\\?\UNC\") {
-            PathBuf::from(format!(r"\\{unc}"))
-        } else {
-            PathBuf::from(path.strip_prefix(r"\\?\").unwrap_or(&path))
+        return Ok(normalize(&path));
+    }
+}
+fn normalize(path: &str) -> PathBuf {
+    if let Some(unc) = path.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{unc}"))
+    } else {
+        PathBuf::from(path.strip_prefix(r"\\?\").unwrap_or(path))
+    }
+}
+
+fn folder_target(folder: &StorageFolder) -> io::Result<PathBuf> {
+    // Authorization always comes from the StorageFolder, including when Windows
+    // hides the REPARSE_POINT attribute on an item returned by the broker.
+    if let Ok(access) = folder.cast::<IStorageItemHandleAccess>() {
+        // SAFETY: only request metadata and take sole ownership of a valid handle.
+        let handle = unsafe {
+            access.Create(
+                HAO_READ_ATTRIBUTES,
+                HSO_SHARE_READ | HSO_SHARE_WRITE | HSO_SHARE_DELETE,
+                HO_NONE,
+                None,
+            )
         };
-        return check_item(expected, &path, 0);
+        if let Ok(handle) = handle
+            && !handle.is_invalid()
+        {
+            let _owner = unsafe { File::from_raw_handle(handle.0) };
+            return final_path(handle);
+        }
+    }
+    let path = PathBuf::from(folder.Path().map_err(io_error)?.to_string_lossy());
+    match path.canonicalize() {
+        Ok(path) => Ok(normalize(&path.to_string_lossy())),
+        Err(_)
+            if folder.Attributes().map_err(io_error)?.0 & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0 =>
+        {
+            Ok(path)
+        }
+        Err(e) => Err(e),
     }
 }
 
-fn check_item(expected: &Path, actual: &Path, attrs: u32) -> io::Result<()> {
-    if expected != actual || attrs & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "Cannot send a link or redirected folder entry",
-        ));
-    }
-    Ok(())
-}
-
-fn read_file(grant: &AgileReference<StorageFile>, expected: &Path) -> io::Result<File> {
+fn open_grant(grant: &AgileReference<StorageFile>) -> io::Result<(PathBuf, File)> {
     let item = grant.resolve().map_err(io_error)?;
-    check_item(
-        expected,
-        Path::new(&item.Path().map_err(io_error)?.to_string_lossy()),
-        item.Attributes().map_err(io_error)?.0,
-    )?;
     let access: IStorageItemHandleAccess = item.cast().map_err(io_error)?;
     // SAFETY: Create transfers ownership of a fresh synchronous file handle.
     // File is its only owner and closes it on all return paths.
@@ -240,65 +270,269 @@ fn read_file(grant: &AgileReference<StorageFile>, expected: &Path) -> io::Result
     }
     // SAFETY: the valid handle returned by Create has no other owner.
     let file = unsafe { File::from_raw_handle(handle.0) };
-    check_handle(handle, expected)?;
-    Ok(file)
+    Ok((final_path(handle)?, file))
+}
+
+// Keep virtual member paths separate from their resolved NTFS targets.
+// A grant for an alias can never widen the scope of its containing folder.
+#[derive(Default)]
+struct Scope {
+    roots: Vec<(PathBuf, bool)>,
+}
+impl Scope {
+    fn allows(&self, actual: &Path) -> bool {
+        self.roots
+            .iter()
+            .any(|(root, directory)| actual == root || (*directory && actual.starts_with(root)))
+    }
+}
+
+// StorageFolder.GetItemsAsync silently omits file symlinks on NTFS. Query
+// only missing names on the user's directory handle. Open every such item
+// through StorageFolder again so the OS still enforces the picker grant.
+fn file_links(
+    folder: &StorageFolder,
+    expected: &Path,
+) -> io::Result<std::collections::BTreeSet<String>> {
+    use std::mem::offset_of;
+    use windows::Win32::Storage::FileSystem::{
+        FILE_ID_BOTH_DIR_INFO as Entry, FileIdBothDirectoryInfo, GetFileInformationByHandleEx,
+    };
+    let mut links = std::collections::BTreeSet::new();
+    let Ok(access) = folder.cast::<IStorageItemHandleAccess>() else {
+        return Ok(links);
+    };
+    // SAFETY: a fresh read-only directory handle is exclusively owned here.
+    let Ok(handle) = (unsafe {
+        access.Create(
+            HAO_READ,
+            HSO_SHARE_READ | HSO_SHARE_WRITE | HSO_SHARE_DELETE,
+            HO_NONE,
+            None,
+        )
+    }) else {
+        // Non-filesystem providers only support their WinRT listing.
+        return Ok(links);
+    };
+    if handle.is_invalid() {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let _owner = unsafe { File::from_raw_handle(handle.0) };
+    if final_path(handle)? != expected {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let mut data = vec![0u8; 32768];
+    let mut scanned = 0;
+    loop {
+        // SAFETY: writable buffer sized in bytes, valid until the synchronous call returns.
+        if let Err(e) = unsafe {
+            GetFileInformationByHandleEx(
+                handle,
+                FileIdBothDirectoryInfo,
+                data.as_mut_ptr().cast(),
+                data.len() as u32,
+            )
+        } {
+            if e.code() == windows::Win32::Foundation::ERROR_NO_MORE_FILES.to_hresult() {
+                break;
+            }
+            if scanned == 0 {
+                return Ok(links);
+            }
+            return Err(io_error(e));
+        }
+        let mut record = &data[..];
+        loop {
+            scanned += 1;
+            if scanned > 100_002 || record.len() < offset_of!(Entry, FileName) {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            // Read scalar fields from byte slices, without casting variable-length
+            // records to aligned Rust structs.
+            let field = |at| u32::from_le_bytes(record[at..at + 4].try_into().unwrap());
+            let attr = field(offset_of!(Entry, FileAttributes));
+            if attr & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 && attr & 0x10 == 0 {
+                let len = field(offset_of!(Entry, FileNameLength)) as usize;
+                let raw = record[offset_of!(Entry, FileName)..]
+                    .get(..len)
+                    .ok_or(io::ErrorKind::InvalidData)?;
+                if !len.is_multiple_of(2) {
+                    return Err(io::ErrorKind::InvalidData.into());
+                }
+                let wide = raw
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .copied()
+                    .map(u16::from_le_bytes)
+                    .collect::<Vec<_>>();
+                let name = String::from_utf16(&wide).map_err(io_error)?;
+                hermod_core::transfer::validate_filename(&name).map_err(io_error)?;
+                links.insert(name);
+            }
+            let next = field(offset_of!(Entry, NextEntryOffset)) as usize;
+            if next == 0 {
+                break;
+            }
+            record = record.get(next..).ok_or(io::ErrorKind::InvalidData)?;
+        }
+    }
+    Ok(links)
+}
+
+struct PendingFolder {
+    folder: Folder,
+    ancestors: Vec<PathBuf>,
+    cursor: u32,
+    missing: Option<std::collections::BTreeSet<String>>,
+}
+
+#[derive(Default)]
+struct Tree {
+    files: HashMap<PathBuf, (AgileReference<StorageFile>, PathBuf)>,
+    folders: HashMap<PathBuf, PendingFolder>,
 }
 
 fn list(
-    grants: &Mutex<Grants>,
+    tree: &Mutex<Tree>,
+    scope: &Scope,
+    progress: &archive::PackProgress,
     path: &Path,
-    offset: usize,
 ) -> io::Result<archive::ProviderListing> {
-    let Some(Item::Folder(folder)) = grants.lock().map_err(io_error)?.get(path).cloned() else {
+    let mut pending = tree
+        .lock()
+        .map_err(io_error)?
+        .folders
+        .remove(path)
+        .ok_or(io::ErrorKind::PermissionDenied)?;
+    let folder = pending.folder.resolve().map_err(io_error)?;
+    let parent = folder_target(&folder)?;
+    if pending.ancestors.last() != Some(&parent) {
         return Err(io::ErrorKind::PermissionDenied.into());
-    };
-    let folder = folder.resolve().map_err(io_error)?;
-    check_item(
-        path,
-        Path::new(&folder.Path().map_err(io_error)?.to_string_lossy()),
-        folder.Attributes().map_err(io_error)?.0,
-    )?;
+    }
+    if pending.missing.is_none() {
+        pending.missing = Some(file_links(&folder, &parent)?);
+    }
+    let missing = pending.missing.as_mut().unwrap();
     let mut names = Vec::new();
-    {
+    // A skipped entry advances the provider cursor, not the number of emitted
+    // TAR members. Fill the page so a skipped link never truncates the directory.
+    while names.len() < 256 {
+        let request = 256 - names.len() as u32;
         let batch = folder
-            .GetItemsAsync(offset as u32, 256)
-            .and_then(|operation| operation.join())
-            .map_err(|e| io_error(format!("Windows cannot list the selected folder ({e})")))?;
+            .GetItemsAsync(pending.cursor, request)
+            .and_then(|op| op.join())
+            .map_err(io_error)?;
         let count = batch.Size().map_err(io_error)?;
-
-        if offset + count as usize > 100_000 {
+        pending.cursor += count;
+        if pending.cursor > 100_000 {
             return Err(io::Error::other("too many entries"));
         }
-        let mut page = Vec::with_capacity(count as usize);
         for i in 0..count {
             let item = batch.GetAt(i).map_err(io_error)?;
             let name = item.Name().map_err(io_error)?.to_string_lossy();
-            let child_path = path.join(&name);
-            check_item(
-                &child_path,
-                Path::new(&item.Path().map_err(io_error)?.to_string_lossy()),
-                item.Attributes().map_err(io_error)?.0,
-            )?;
-            let is_dir = item.IsOfType(StorageItemTypes::Folder).map_err(io_error)?;
-            let child = if is_dir {
-                Item::Folder(
-                    AgileReference::new(&item.cast().map_err(io_error)?).map_err(io_error)?,
-                )
+            hermod_core::transfer::validate_filename(&name).map_err(io_error)?;
+            let child = path.join(&name);
+            let directory = item.IsOfType(StorageItemTypes::Folder).map_err(io_error)?;
+            let attributes = item.Attributes().map_err(io_error)?.0;
+            let reparse = missing.remove(&name) || attributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0;
+            let expected = parent.join(&name);
+            if directory {
+                let sub: StorageFolder = item.cast().map_err(io_error)?;
+                let target = match folder_target(&sub) {
+                    Ok(target) if scope.allows(&target) && !pending.ancestors.contains(&target) => {
+                        target
+                    }
+                    Err(e) if !reparse => return Err(e),
+                    _ => {
+                        progress.skip_link();
+                        continue;
+                    }
+                };
+                let mut ancestors = pending.ancestors.clone();
+                ancestors.push(target);
+                let sub = PendingFolder {
+                    folder: AgileReference::new(&sub).map_err(io_error)?,
+                    ancestors,
+                    cursor: 0,
+                    missing: None,
+                };
+                if tree
+                    .lock()
+                    .map_err(io_error)?
+                    .folders
+                    .insert(child, sub)
+                    .is_some()
+                {
+                    return Err(io::Error::other("duplicate folder entry"));
+                }
             } else {
-                Item::File(AgileReference::new(&item.cast().map_err(io_error)?).map_err(io_error)?)
-            };
-            page.push((child_path, child));
-            names.push((name, is_dir));
-        }
-        let mut state = grants.lock().map_err(io_error)?;
-        for (child_path, child) in page {
-            if state.insert(child_path, child).is_some() {
-                return Err(io::Error::other("duplicate folder entry"));
+                let grant =
+                    AgileReference::new(&item.cast().map_err(io_error)?).map_err(io_error)?;
+                let actual = PathBuf::from(item.Path().map_err(io_error)?.to_string_lossy());
+                let target = if reparse || (actual != expected && actual != child) {
+                    match open_grant(&grant) {
+                        Ok((resolved, _)) if scope.allows(&resolved) => resolved,
+                        _ => {
+                            progress.skip_link();
+                            continue;
+                        }
+                    }
+                } else {
+                    expected
+                };
+                if tree
+                    .lock()
+                    .map_err(io_error)?
+                    .files
+                    .insert(child, (grant, target))
+                    .is_some()
+                {
+                    return Err(io::Error::other("duplicate file entry"));
+                }
             }
+            names.push((name, directory));
         }
-        if count < 256 {
-            state.remove(path);
+        if count < request {
+            break;
         }
+    }
+    while names.len() < 256 {
+        let Some(name) = missing.pop_first() else {
+            break;
+        };
+        let grant = folder
+            .GetFileAsync(&HSTRING::from(&name))
+            .and_then(|op| op.join())
+            .and_then(|file| AgileReference::new(&file));
+        let Ok(grant) = grant else {
+            progress.skip_link();
+            continue;
+        };
+        let Ok((target, _)) = open_grant(&grant) else {
+            progress.skip_link();
+            continue;
+        };
+        if !scope.allows(&target) {
+            progress.skip_link();
+            continue;
+        }
+        if tree
+            .lock()
+            .map_err(io_error)?
+            .files
+            .insert(path.join(&name), (grant, target))
+            .is_some()
+        {
+            return Err(io::Error::other("duplicate linked file"));
+        }
+        names.push((name, false));
+    }
+    if names.len() == 256 {
+        tree.lock()
+            .map_err(io_error)?
+            .folders
+            .insert(path.to_owned(), pending);
     }
     Ok(Some(names))
 }
@@ -325,18 +559,21 @@ pub fn prepare(
             .and_then(|f| f.Name())
             .map_err(message)?
             .to_string_lossy();
-        let size = read_file(&file, path)
-            .and_then(|f| f.metadata())
-            .map_err(message)?
-            .len();
-        let expected = path.clone();
+        let (expected, original) = open_grant(&file).map_err(message)?;
+        let size = original.metadata().map_err(message)?.len();
         return Ok((
             TransferOffer {
                 kind: Kind::File,
                 name,
                 size: Some(size),
             },
-            PayloadSource::Reopen(Arc::new(move || read_file(&file, &expected))),
+            PayloadSource::Reopen(Arc::new(move || {
+                let (actual, file) = open_grant(&file)?;
+                if actual != expected {
+                    return Err(io::ErrorKind::PermissionDenied.into());
+                }
+                Ok(file)
+            })),
         ));
     }
     let roots = paths
@@ -350,18 +587,51 @@ pub fn prepare(
         .map(|(path, _)| path.clone())
         .collect();
     items.retain(|path, _| !path.ancestors().skip(1).any(|a| dirs.contains(a)));
-    let files = Arc::new(Mutex::new(items));
-    let folders = files.clone();
+    let mut scope = Scope::default();
+    let mut tree = Tree::default();
+    for (path, item) in items {
+        match item {
+            Item::Folder(folder) => {
+                let target = folder_target(&folder.resolve().map_err(message)?).map_err(message)?;
+                scope.roots.push((target.clone(), true));
+                tree.folders.insert(
+                    path,
+                    PendingFolder {
+                        folder,
+                        ancestors: vec![target],
+                        cursor: 0,
+                        missing: None,
+                    },
+                );
+            }
+            Item::File(file) => {
+                let (target, _) = open_grant(&file).map_err(message)?;
+                scope.roots.push((target.clone(), false));
+                tree.files.insert(path, (file, target));
+            }
+        }
+    }
+    let tree = Arc::new(Mutex::new(tree));
+    let folders = tree.clone();
+    let scope = Arc::new(scope);
+
+    let stats = progress.clone();
     archive::prepare_paged(
         roots,
         level,
         progress,
-        move |p, offset| list(&folders, p, offset),
+        move |p, _| list(&folders, &scope, &stats, p),
         move |p| {
-            let Some(Item::File(grant)) = files.lock().map_err(io_error)?.remove(p) else {
+            let (grant, expected) = tree
+                .lock()
+                .map_err(io_error)?
+                .files
+                .remove(p)
+                .ok_or(io::ErrorKind::PermissionDenied)?;
+            let (actual, f) = open_grant(&grant)?;
+            if actual != expected {
                 return Err(io::ErrorKind::PermissionDenied.into());
-            };
-            let f = read_file(&grant, p)?;
+            }
             Ok((f.metadata()?.len(), f))
         },
     )
@@ -511,13 +781,86 @@ mod tests {
         assert!(prepare(&[file.path().to_owned()], 1, Default::default()).is_err());
     }
 
+    #[tokio::test]
+    async fn winrt_shared_folder_follows_internal_links_and_skips_cycles() {
+        use std::os::windows::fs::{symlink_dir, symlink_file};
+        use tokio::io::AsyncReadExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("Source");
+        let inside = path.join("files");
+        let outside = tmp.path().join("private");
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(inside.join("a.txt"), b"hello").unwrap();
+        std::fs::write(outside.join("outside.txt"), b"no").unwrap();
+        if let Err(e) = symlink_dir(&inside, path.join("copy")) {
+            if e.raw_os_error() == Some(1314) {
+                return;
+            }
+            panic!("{e}");
+        }
+        symlink_dir(&path, path.join("cycle")).unwrap();
+        symlink_dir(&outside, path.join("outside")).unwrap();
+        symlink_file(inside.join("a.txt"), path.join("file.txt")).unwrap();
+        symlink_file(outside.join("outside.txt"), path.join("private.txt")).unwrap();
+        let folder = StorageFolder::GetFolderFromPathAsync(&HSTRING::from(path.as_path()))
+            .unwrap()
+            .join()
+            .unwrap();
+        // The page boundary must not truncate the last item or omit a file
+        // symlink that GetItemsAsync does not include in the directory list.
+        for i in 0..260 {
+            std::fs::write(path.join(format!("entry-{i}.bin")), b"page").unwrap();
+        }
+        let linked = folder.GetFileAsync(h!("file.txt")).unwrap().join().unwrap();
+        let selected = shared(vec![linked.cast().unwrap()]).unwrap();
+        let linked_path = PathBuf::from(&selected[0]);
+        assert_eq!(info(&linked_path).unwrap(), (false, Some(5)));
+        let (offer, PayloadSource::Reopen(open)) =
+            prepare(std::slice::from_ref(&linked_path), 1, Default::default()).unwrap()
+        else {
+            panic!()
+        };
+        let mut content = Vec::new();
+        std::io::Read::read_to_end(&mut open().unwrap(), &mut content).unwrap();
+        assert_eq!(offer.size, Some(5));
+        assert_eq!(content, b"hello");
+        forget(&[linked_path]);
+        let grants = shared(vec![folder.cast().unwrap()]).unwrap();
+        assert_eq!(grants[0], path.to_string_lossy());
+        let stats = archive::PackProgress::default();
+        let (_, PayloadSource::Stream(mut stream)) =
+            prepare(std::slice::from_ref(&path), 1, stats.clone()).unwrap()
+        else {
+            panic!()
+        };
+        forget(&[path]);
+        let mut bytes = Vec::new();
+        stream.read_to_end(&mut bytes).await.unwrap();
+        let package = tmp.path().join("test.tar.zst");
+        std::fs::write(&package, bytes).unwrap();
+        let output = archive::export(&package, &tmp.path().join("out")).unwrap();
+        for name in ["files/a.txt", "copy/a.txt", "file.txt"] {
+            assert_eq!(std::fs::read(output.join(name)).unwrap(), b"hello");
+        }
+        assert!(!output.join("cycle").exists());
+        assert!(!output.join("private.txt").exists());
+        assert!(!output.join("outside").exists());
+        assert_eq!(stats.snapshot().skipped_links, 3);
+        assert_eq!(stats.snapshot().files, 263);
+    }
     #[test]
     fn reject_redirected_entries_and_mismatched_handles() {
         let file = tempfile::NamedTempFile::new().unwrap();
         let path = file.path();
         let handle = HANDLE(file.as_raw_handle());
-        check_handle(handle, path).unwrap();
-        assert!(check_handle(handle, &path.with_extension("different")).is_err());
-        assert!(check_item(path, path, FILE_ATTRIBUTE_REPARSE_POINT.0).is_err());
+        let actual = final_path(handle).unwrap();
+        assert_eq!(actual, path);
+        let allow = Scope {
+            roots: vec![(path.to_owned(), false)],
+        };
+        assert!(allow.allows(&actual));
+        assert!(!allow.allows(&path.with_extension("different")));
+        assert!(!allow.allows(&path.join("child")));
     }
 }

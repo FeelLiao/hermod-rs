@@ -687,7 +687,11 @@ impl SendTask {
         } else if let [path] = self.paths.as_slice()
             && path.is_file()
         {
-            let meta = path.symlink_metadata().map_err(|e| e.to_string())?;
+            #[cfg(windows)]
+            let target = path.canonicalize().map_err(|e| e.to_string())?;
+            #[cfg(not(windows))]
+            let target = path.clone();
+            let meta = target.symlink_metadata().map_err(|e| e.to_string())?;
             if !meta.is_file() {
                 return Err("not a regular file".into());
             }
@@ -702,7 +706,7 @@ impl SendTask {
                     name,
                     size: Some(meta.len()),
                 },
-                PayloadSource::File(path.clone()),
+                PayloadSource::File(target),
             )
         } else {
             #[cfg(target_os = "android")]

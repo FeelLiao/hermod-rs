@@ -77,6 +77,13 @@ try {
     <Application Id="Hermod" Executable="HermodTransfer.exe" uap10:RuntimeBehavior="packagedClassicApp" uap10:TrustLevel="appContainer">
       <uap:VisualElements DisplayName="Hermod" Description="Encrypted peer-to-peer file transfer"
         Square44x44Logo="Assets\Square44x44Logo.png" Square150x150Logo="Assets\Square150x150Logo.png" BackgroundColor="transparent" />
+      <Extensions>
+        <uap:Extension Category="windows.shareTarget">
+          <uap:ShareTarget>
+            <uap:SupportedFileTypes><uap:SupportsAnyFileType /></uap:SupportedFileTypes>
+          </uap:ShareTarget>
+        </uap:Extension>
+      </Extensions>
     </Application>
   </Applications>
   <Capabilities><Capability Name="internetClientServer"/><Capability Name="privateNetworkClientServer"/></Capabilities>

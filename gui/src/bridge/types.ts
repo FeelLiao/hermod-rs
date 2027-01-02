@@ -92,7 +92,7 @@ export interface TransferMetrics {
   rttMs: number | null;
   loss: number | null;
   pack: {
-    bytes: number; speed: number; files: number; folders: number;
+    bytes: number; speed: number; files: number; folders: number; skippedLinks?: number;
     filesPerSec: number; current: string; level: number; workers: number;
   } | null;
 }

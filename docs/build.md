@@ -43,6 +43,8 @@ pnpm tauri build --no-bundle
 
 The executable is `gui/src-tauri/target/release/hermod-gui.exe`. Use `pnpm tauri dev` for hot reload. `pnpm build:windows` builds only the frontend.
 
+The Store package registers HermodTransfer in Explorer's **Share** menu. Unpackaged builds accept `hermod-gui.exe --share "C:\Pictures\photo.jpg"`. For a **Send to** entry, create a shortcut to the executable under `shell:sendto` and append ` --share` to its target. The files appear in a draft for review.
+
 Settings include the theme, log level, export folder, QUIC tuning and status bar privacy. Network changes apply to the next transfer. The Windows device ID in the status bar is a WinRT identifier. For `rx --from`, use a pairing ID from `hermod device list`.
 
 ### Android GUI

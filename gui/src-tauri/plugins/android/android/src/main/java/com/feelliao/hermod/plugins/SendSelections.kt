@@ -31,12 +31,32 @@ internal class SendSelections(private val context: Context) {
     )
     private val resolver = context.contentResolver
     private val roots = mutableSetOf<File>()
+    private val sharedText = mutableSetOf<File>()
+    private val sharedDocuments = mutableSetOf<File>()
     private val sources = mutableMapOf<File, Source>()
     private val materialized = mutableSetOf<File>()
     private val directories = mutableMapOf<File, Directory>()
     private val staging by lazy { File(context.cacheDir.canonicalFile, "hermod-send") }
 
-    fun select(uris: List<Uri>, folder: Boolean): List<String> {
+    // Plain text has no source URI. Keep a private, short-lived UTF-8 file
+    // with exactly the same retry and removal lifetime as a selected document.
+    fun selectText(text: String): String {
+        require(text.isNotBlank() && text.length <= 1_048_576)
+        val slot = File(staging, UUID.randomUUID().toString())
+        check(slot.mkdirs())
+        val file = File(slot, "message.txt")
+        try {
+            file.writeText(text, Charsets.UTF_8)
+            roots.add(file)
+            sharedText.add(file)
+            return file.path
+        } catch (error: Exception) {
+            slot.deleteRecursively()
+            throw error
+        }
+    }
+
+    fun select(uris: List<Uri>, folder: Boolean, shared: Boolean = false): List<String> {
         require(uris.size in 1..MAX_ENTRIES && (!folder || uris.size == 1))
         val created = mutableListOf<File>()
         try {
@@ -45,9 +65,18 @@ internal class SendSelections(private val context: Context) {
                 val tree = if (folder) Documents.getTreeDocumentId(uri) else null
                 val document = if (tree != null) Documents.buildDocumentUriUsingTree(uri, tree) else uri
                 val columns = arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
-                val (name, size) = checkNotNull(resolver.query(document, columns, null, null, null)).use {
-                    check(it.moveToFirst())
-                    it.getString(0) to if (it.isNull(1)) null else it.getLong(1).takeIf { n -> n >= 0 }
+                val metadata = resolver.query(document, columns, null, null, null)?.use { cursor ->
+                    if (!cursor.moveToFirst()) return@use null
+                    val label = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME).takeIf { it >= 0 }
+                        ?.let { cursor.getString(it) }
+                    val length = cursor.getColumnIndex(OpenableColumns.SIZE).takeIf { it >= 0 && !cursor.isNull(it) }
+                        ?.let { cursor.getLong(it) }?.takeIf { it >= 0 }
+                    label to length
+                }
+                val size = metadata?.second
+                val name = metadata?.first?.takeIf { it.isNotBlank() } ?: run {
+                    require(shared)
+                    "shared-" + (created.size + 1) + ".bin"
                 }
                 require(validName(name))
                 val slot = File(staging, UUID.randomUUID().toString())
@@ -62,6 +91,7 @@ internal class SendSelections(private val context: Context) {
                 }
             }
             roots.addAll(created)
+            if (shared) sharedDocuments.addAll(created)
             return created.map { it.path }
         } catch (error: Exception) {
             discard(created)
@@ -73,6 +103,21 @@ internal class SendSelections(private val context: Context) {
     // rename or deletion. Query one document per selected root, never its children.
     fun validateRoot(root: File) {
         require(root in roots && root == root.canonicalFile)
+        if (root in sharedText) { check(root.isFile); return }
+        if (root in sharedDocuments) {
+            // A shared provider need not implement DocumentsContract or expose a MIME column.
+            val source = requireNotNull(sources[root])
+            check(root.isFile && (source.size == null || root.length() == source.size))
+            // Leave one-shot provider streams unopened until the transfer.
+            resolver.query(source.uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+                check(cursor.moveToFirst())
+                val index = cursor.getColumnIndex(OpenableColumns.SIZE)
+                if (source.size != null && index >= 0 && !cursor.isNull(index)) {
+                    check(cursor.getLong(index) == source.size)
+                }
+            }
+            return
+        }
         val directory = directories[root]
         val file = sources[root]
         val uri = if (directory != null) Documents.buildDocumentUriUsingTree(directory.tree, directory.id)
@@ -179,12 +224,16 @@ internal class SendSelections(private val context: Context) {
 
     fun ensureSingle(path: File, signal: CancellationSignal) {
         require(path in roots && path.isFile && path == path.canonicalFile)
-        materialize(path, requireNotNull(sources[path]), signal)
+        if (path !in sharedText) materialize(path, requireNotNull(sources[path]), signal)
     }
 
     // Snapshot mutable selection state on the SAF worker. Only immutable
     // references and the thread-safe resolver cross into descriptor workers.
     fun opener(path: File): () -> Pair<Long, ParcelFileDescriptor> {
+        if (path in sharedText) {
+            require(path == path.canonicalFile)
+            return { path.length() to ParcelFileDescriptor.open(path, ParcelFileDescriptor.MODE_READ_ONLY) }
+        }
         val source = requireNotNull(sources[path])
         return { open(source) }
     }
@@ -249,6 +298,8 @@ internal class SendSelections(private val context: Context) {
     private fun discard(selected: List<File>) {
         val removed = selected.toHashSet()
         roots.removeAll(removed)
+        sharedText.removeAll(removed)
+        sharedDocuments.removeAll(removed)
         materialized.removeAll(removed)
         sources.values.removeAll { it.root in removed }
         directories.values.removeAll { it.root in removed }

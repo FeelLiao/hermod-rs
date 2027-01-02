@@ -194,6 +194,9 @@ onBeforeUnmount(() => {
     <slot v-if="transferStore.receipt?.inboxId" name="received" :id="transferStore.receipt.inboxId"
       :archive="transferStore.receipt.archive" :fileName="transferStore.receipt.fileName" />
 
+    <p v-if="transferStore.metrics?.pack?.skippedLinks" role="status" class="text-body-1">
+      {{ t('transfer.skippedLinks', { count: transferStore.metrics.pack.skippedLinks }) }}
+    </p>
     <TransferMetrics v-if="transferStore.metrics && showProgress" />
     <p v-if="showBytes && transferStore.total == null" class="text-caption-1 text-neutral-foreground-2">
       {{ t(transferStore.direction === 'send' ? 'transfer.streamingSend' : 'transfer.streamingReceive') }}

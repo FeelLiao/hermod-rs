@@ -7,6 +7,8 @@ import type {
 } from "./types";
 
 export const events = {
+  shareReady: (handler: () => void): Promise<UnlistenFn> => listen("share-ready", handler),
+
   backgroundUnavailable: (handler: () => void): Promise<UnlistenFn> =>
     listen("background-unavailable", handler),
 

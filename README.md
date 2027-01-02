@@ -46,7 +46,12 @@
 Try sending a video from your computer to your phone. The easiest way to start is to connect both devices to the same Wi-Fi network.
 
 **01　Pick what to send**<br>
-On your computer, open **Send**, choose the video and generate a transfer code. You can also select several files or folders at once. Use the system picker to grant access in the Microsoft Store app.
+On your computer, open **Send**, choose the video and generate a transfer code. You can also select several files or folders at once. You can also add items from the system share menu.
+
+- **Windows Store app**　Right-click the files in Explorer and choose **Share → HermodTransfer**.
+- **Android**　Choose **Share → Hermod** in Photos, a file manager or a browser. Text and URLs become a UTF-8 file named `message.txt`.
+
+Review the draft in Hermod before sending. Windows symlinks and junctions are sent as ordinary copies. Select external targets explicitly to include them in a folder transfer.
 
 **02　Enter the code**<br>
 On your phone, open **Receive**, enter the full code and start the transfer. The transfer card shows both IP addresses, the IP version and a live speed graph. If you're sending to someone else, share the code privately.

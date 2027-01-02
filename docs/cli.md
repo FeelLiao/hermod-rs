@@ -23,7 +23,7 @@ On the receiver, replace `CODE` with the complete code shown on the sender.
 ./hermod-linux-x64-musl rx CODE -d ./received
 ```
 
-The remaining examples assume the executable is available as `hermod` on your PATH. CLI and GUI settings, device identities and contacts are separate.
+The remaining examples assume the executable is available as `hermod` on your PATH. The CLI and GUI keep their settings, private keys and contacts separate, even if they show the same device ID.
 
 ```bash
 hermod tx 'Hello from Hermod'
@@ -54,54 +54,53 @@ Zstd defaults to **level 1** for speed. The CLI accepts `-5` through `-1` and `1
 
 ## CLI device pairing and remarks
 
-Both peers must select the same trusted
-signaling server. ID calls require an updated Rust server; the built-in server's
-deployment version is not guaranteed by the client version.
+Use the same trusted signaling service on both devices. Paired transfers require both clients and a server with the new device protocol.
 
-First establish long-term trust explicitly on **both** sides:
+### Pair once with a code
 
-```text
+Enable `--pair` on both ends. Share the complete code privately.
+
+```bash
 # Sender
 hermod tx ./hello.txt --pair
-# Receiver: use the complete transfer code printed by the sender
-hermod rx CODE --pair
+# Receiver
+hermod rx CODE --pair -d ./received
 ```
 
-Ordinary `tx` / `rx CODE` transfers do not save contacts. Pairing confirmation and
-file-transfer success are separate results: a later QUIC/file failure need not undo
-a confirmed pairing. Repeating an existing matching pairing does not rotate its
-secret or overwrite its local remark.
+Ordinary code transfers never add contacts. Pairing is confirmed separately and may remain valid if a subsequent file transfer fails.
 
-```text
+### Choose the other device
+
+```bash
 hermod device id
 hermod device list
 hermod device rename DEVICE_ID "My laptop"
-hermod device remove DEVICE_ID
 ```
 
-A device ID is 32 lowercase hex characters derived from its public key. `rename`
-sets a local remark, not a new ID or a name on the remote device. Remarks may repeat,
-but `--from` requires an exact, unambiguous match; use the full ID when ambiguous.
-A canonical ID is resolved as an ID first, not retried as a remark if absent.
+Use a paired device's full 32-character lowercase hex ID or its exact, unique local remark. A remark stays on the device where you set it. If a remark matches the format of an ID, Hermod treats it as an ID.
 
-For later transfers:
+### Send or receive first
 
-```text
-# Sender must actively select this transfer's contents
-hermod tx ./archive.zip
-# Receiver: select by ID or local remark
-hermod rx --from DEVICE_ID -d ./received
-hermod rx --from "My laptop" -d ./received
+On the receiver, choose the paired sender. On the sender, select the paired receiver and the files. Either command can start first. Replace the example remarks with your own.
+
+```bash
+# Receiver
+hermod rx --from "My laptop" --wait-timeout 10m -d ./received
+# Sender
+hermod tx --to "My phone" --wait-timeout 10m ./archive.zip
 ```
 
-`rx CODE` and `rx --from DEVICE` are mutually exclusive; `--from` cannot use `--pair`.
-There is no background client daemon, remote file browser or arbitrary file pull.
-One local identity can publish only one sending task at a time; another `tx` fails busy.
-The sender keeps a code entry and an independent device-control connection; only an
-authenticated candidate wins. Unknown or invalid ID candidates do not invalidate the
-code. If device control is unsupported or disconnects, code transfer can remain
-available; use `--verbose warning` for that diagnostic. ID authentication never silently
-falls back to code authentication. Explicit pairing requires support and consent on both ends.
+Each command waits for one transfer. Omit `--wait-timeout` to wait without a deadline or specify a duration such as `90s`, `10m` or `2h`. Press Ctrl+C to cancel. The limit applies while establishing the session. It does not cap the duration of the file transfer.
+
+Plain `tx` only generates a transfer code. It won't match `rx --from`. Use `--to` and `--from` together on opposite devices, without a code or `--pair`. The receiver cannot browse or retrieve other files.
+
+### Restore a pairing
+
+Hermod derives the device ID from a platform identifier when available. A matching ID alone cannot authenticate a device. If your contacts are marked `Legacy` or a signing key changed, verify the other device, remove any obsolete entries on **both** sides with `hermod device remove DEVICE_ID` and pair again by code. If Hermod can't read a platform ID, use an ordinary code transfer without `--pair`.
+
+### Select a signaling service
+
+The 0.6.0 client defaults to `wss://oracle.feelt.dpdns.org:443`. To use a different service, run `hermod trust wss://example.org:443` with your server address. An omitted port defaults to 443. Hermod verifies the HTTPS certificate and tests both signaling and device control before saving. For a self-signed server, pass `--fingerprint SHA256_HEX` with its TLS public key fingerprint verified through a separate trusted channel. See [Self-hosting](server.md).
 
 ## Configuration and private files
 
@@ -117,12 +116,13 @@ The configuration root is independent of the executable and current working dire
 
 ```text
 config root/
-├── config.yaml             # selected server and its SPKI trust
+├── config.yaml             # server, HTTPS trust or TLS public key fingerprint
 ├── device-state/
 │   ├── device.json         # long-term identity, including PRIVATE KEY
 │   ├── contacts.json       # pairing secrets, remarks, pending/active states
 │   └── *.lock              # identity/contact transactions and sending lease
 └── server/                 # created by serve
+    ├── service-key.der     # PRIVATE service signing key by default
     ├── server-cert.pem     # public TLS certificate
     ├── server-key.der      # PRIVATE KEY, PKCS#8 DER
     └── server-cert.json    # certificate expiry metadata

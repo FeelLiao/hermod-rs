@@ -1,8 +1,7 @@
 //! 传输管理器：同一时刻只允许一个发送或接收任务；取消立即丢弃临时数据。
 //!
 //! 决策：
-//! - 发送：生成 3 词传输码（与 CLI 对齐）→ `sender_device_session`（普通发送
-//!   内部即 dual 降级）→ `orchestrate::serve_file`；
+//! - 发送：传输码或单独指定已配对设备 → `orchestrate::serve_file`；
 //! - 接收：`receiver_session_with` / `receiver_pairing_session` /
 //!   `receiver_device_session` → `orchestrate::receive` 写入 inbox；
 //! - 取消：保存 core `AbortHandle`，取消后等待任务收尾并清理临时文件
@@ -22,6 +21,7 @@ use hermod_core::transfer::{Kind, TransferOffer};
 use hermod_core::{AbortHandle, TransportConnection};
 
 use super::events::{ReceiptPayload, TransferDirection, TransferStatePayload};
+use hermod_core::{failure::Failure, session::DeviceWaitStatus};
 use tokio::sync::Notify;
 
 const SAMPLE_MS: u64 = 250;
@@ -34,6 +34,8 @@ pub struct TaskSlot {
     pub generation: u64,
     pub state: StateSlot,
     pub cancelled: Arc<AtomicBool>,
+    interrupted: Arc<AtomicBool>,
+    wait_marker: Option<std::path::PathBuf>,
     cancel_setup: Arc<Notify>,
 }
 
@@ -41,29 +43,60 @@ pub struct TaskSlot {
 pub struct TransferManager {
     inner: Mutex<Option<RunningTask>>,
     next_generation: AtomicU64,
+    wait_marker: Option<std::path::PathBuf>,
+    paused: Mutex<Option<TransferStatePayload>>,
 }
 
 struct RunningTask {
     generation: u64,
     abort: AbortHandle,
     cancelled: Arc<AtomicBool>,
+    interrupted: Arc<AtomicBool>,
     state: StateSlot,
     #[cfg(any(target_os = "android", test))]
     notification: Option<tokio::sync::oneshot::Sender<bool>>,
 }
 
 impl TransferManager {
+    // The marker is only a hint to the user. Never persist an offer, peer,
+    // code or authorization, and never recreate a task from it.
+    #[cfg(any(target_os = "android", test))]
+    pub fn with_wait_marker(path: std::path::PathBuf) -> Self {
+        let manager = Self {
+            wait_marker: Some(path.clone()),
+            ..Self::default()
+        };
+        let direction = match std::fs::read(&path).as_deref() {
+            Ok(b"receive") => Some(TransferDirection::Receive),
+            Ok(b"send") => Some(TransferDirection::Send),
+            _ => None,
+        };
+        if let Some(direction) = direction {
+            let mut state = manager.snapshot();
+            state.phase = "failed".into();
+            state.stage = Some("waiting");
+            state.direction = Some(direction);
+            state.error_code = Some("WAIT_INTERRUPTED");
+            *manager.paused.lock().unwrap() = Some(state);
+            let _ = std::fs::remove_file(path);
+        }
+        manager
+    }
+
     /// 占用任务槽；已有任务时返回 None（单任务锁）。
     pub fn acquire(&self) -> Option<TaskSlot> {
         let mut inner = self.inner.lock().ok()?;
         if inner.is_some() {
             return None;
         }
+        self.paused.lock().ok()?.take();
         let generation = self.next_generation.fetch_add(1, Ordering::Relaxed);
         let slot = TaskSlot {
             generation,
             state: Arc::new(Mutex::new(None)),
             cancelled: Arc::new(AtomicBool::new(false)),
+            interrupted: Arc::new(AtomicBool::new(false)),
+            wait_marker: self.wait_marker.clone(),
             cancel_setup: Arc::new(Notify::new()),
         };
         let wake = slot.cancel_setup.clone();
@@ -72,6 +105,7 @@ impl TransferManager {
             // Keep a permit even if the user cancels before the session is polled.
             abort: AbortHandle::new(move || wake.notify_one()),
             cancelled: slot.cancelled.clone(),
+            interrupted: slot.interrupted.clone(),
             state: slot.state.clone(),
             #[cfg(any(target_os = "android", test))]
             notification: None,
@@ -129,6 +163,20 @@ impl TransferManager {
                     });
                 let _ = tx.send(verified);
             }
+            if let Some(path) = &self.wait_marker {
+                let _ = std::fs::remove_file(path);
+                if let Some(task) = inner.as_ref()
+                    && let Ok(state) = task.state.lock()
+                    && let Some(payload) = state.as_ref()
+                    && matches!(
+                        payload.error_code,
+                        Some("WAIT_BACKGROUND_LIMIT" | "ANDROID_BACKGROUND_LIMIT")
+                    )
+                    && let Ok(mut paused) = self.paused.lock()
+                {
+                    *paused = Some(payload.clone());
+                }
+            }
             inner.take();
         }
     }
@@ -145,11 +193,21 @@ impl TransferManager {
         self.cancel_if(None)
     }
     fn cancel_if(&self, expected: Option<u64>) -> bool {
+        self.stop_if(expected, false)
+    }
+    fn stop_if(&self, expected: Option<u64>, interrupted: bool) -> bool {
         if let Ok(inner) = self.inner.lock()
             && let Some(task) = inner.as_ref()
             && expected.is_none_or(|id| task.generation == id)
         {
-            task.cancelled.store(true, Ordering::Relaxed);
+            if task.cancelled.load(Ordering::Acquire) {
+                return false;
+            }
+            task.interrupted.store(interrupted, Ordering::Release);
+            task.cancelled.store(true, Ordering::Release);
+            if !interrupted && let Some(path) = &self.wait_marker {
+                let _ = std::fs::remove_file(path);
+            }
             task.abort.abort();
             return true;
         }
@@ -158,12 +216,20 @@ impl TransferManager {
 
     /// 最近一次状态快照；无任务时为 idle。
     pub fn snapshot(&self) -> TransferStatePayload {
-        let last = self.inner.lock().ok().and_then(|inner| {
-            inner
-                .as_ref()
-                .and_then(|task| task.state.lock().ok().and_then(|s| s.clone()))
-        });
+        let last = self
+            .inner
+            .lock()
+            .ok()
+            .and_then(|inner| match inner.as_ref() {
+                Some(task) => task.state.lock().ok().and_then(|s| s.clone()),
+                None => self.paused.lock().ok()?.take(),
+            });
         last.unwrap_or(TransferStatePayload {
+            error_code: None,
+            stage: None,
+            attempt: 0,
+            peer_device_id: None,
+            waiting_since_ms: None,
             metrics: None,
             ip_family: None,
             direction: None,
@@ -190,12 +256,13 @@ fn monitor_service(app: &AppHandle, manager: Arc<TransferManager>, slot: &TaskSl
     };
     let state = slot.state.clone();
     tauri::async_runtime::spawn(async move {
-        use hermod_android_plugin::service;
+        use hermod_android_plugin::{ServiceStatus, service};
         use serde_json::json;
         let start = json!({"action": "start", "id": id, "sending": sending});
         let started = service(&window, start).await;
         if let Err(e) = &started {
             hermod_core::log_warn!(error=%e,"background transfer service unavailable");
+            let _ = tauri::Emitter::emit(&window, "background-unavailable", ());
         }
         let verified = loop {
             tokio::select! {
@@ -212,11 +279,18 @@ fn monitor_service(app: &AppHandle, manager: Arc<TransferManager>, slot: &TaskSl
                 .map_or(-1, |n| (p.bytes.saturating_mul(100) / n).min(99) as i64);
             let update = json!({
                 "action": "update", "id": id, "bytes": p.bytes,
-                "speed": p.speed.unwrap_or(0), "percent": percent
+                "speed": p.speed.unwrap_or(0), "percent": percent, "stage": p.stage
             });
-            if service(&window, update).await.unwrap_or(false) {
-                manager.cancel_if(Some(id));
-                break false;
+            match service(&window, update).await {
+                Ok(ServiceStatus::Interrupted) => {
+                    manager.stop_if(Some(id), true);
+                    break false;
+                }
+                Ok(ServiceStatus::Cancelled) => {
+                    manager.cancel_if(Some(id));
+                    break false;
+                }
+                Ok(ServiceStatus::Running) | Err(_) => {}
             }
         };
         let action = manager.notification_action(id, verified);
@@ -234,24 +308,59 @@ pub struct Reporter {
     app: AppHandle,
     direction: TransferDirection,
     slot: StateSlot,
+    interrupted: Arc<AtomicBool>,
+    wait_marker: Option<std::path::PathBuf>,
     bytes: Arc<AtomicU64>,
     meter: Arc<Mutex<super::metrics::Meter>>,
     pack: Option<hermod_core::archive::PackProgress>,
     started: Instant,
+    peer: Option<String>,
+    waiting_since: u64,
 }
 
 impl Reporter {
-    pub fn new(app: AppHandle, slot: StateSlot, direction: TransferDirection) -> Self {
+    fn new(app: AppHandle, task: &TaskSlot, direction: TransferDirection) -> Self {
         Self {
             network: None,
             app,
             direction,
-            slot,
+            slot: task.state.clone(),
+            interrupted: task.interrupted.clone(),
+            wait_marker: task.wait_marker.clone(),
             bytes: Default::default(),
             meter: Default::default(),
             pack: None,
             started: Instant::now(),
+            peer: None,
+            waiting_since: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64,
         }
+    }
+
+    fn target(mut self, peer: Option<String>) -> Self {
+        self.peer = peer;
+        self
+    }
+
+    fn connecting(&self, name: Option<String>, size: Option<u64>) {
+        let mut payload = self.custom("preparing", None, name, 0, size, None, None);
+        payload.stage = Some("connecting");
+        self.report(payload);
+    }
+
+    fn wait_status(&self, status: DeviceWaitStatus, name: Option<String>, size: Option<u64>) {
+        let (stage, attempt) = match status {
+            DeviceWaitStatus::Connecting => ("connecting", 0),
+            DeviceWaitStatus::Waiting => ("waiting", 0),
+            DeviceWaitStatus::Authenticating => ("authenticating", 0),
+            DeviceWaitStatus::Reconnecting { attempt, .. } => ("reconnecting", attempt),
+        };
+        let mut payload = self.custom("waiting", None, name, 0, size, None, None);
+        payload.stage = Some(stage);
+        payload.attempt = attempt;
+        self.report(payload)
     }
 
     fn connected(mut self, conn: &impl TransportConnection) -> Self {
@@ -262,8 +371,19 @@ impl Reporter {
     }
 
     async fn track<T>(&self, name: &str, size: Option<u64>, future: impl Future<Output = T>) -> T {
+        // Publish the direct handshake even if it fails before the first timer tick.
+        self.report(self.custom(
+            "transferring",
+            None,
+            Some(name.to_owned()),
+            0,
+            size,
+            None,
+            None,
+        ));
         let mut timer = tokio::time::interval(std::time::Duration::from_millis(SAMPLE_MS));
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        timer.tick().await;
         tokio::pin!(future);
         loop {
             tokio::select! {
@@ -285,6 +405,13 @@ impl Reporter {
                 .map(|n| n.snapshot())
                 .unwrap_or_default();
             payload.ip_family = net.ip_family;
+            if payload.phase == "transferring" {
+                payload.stage = Some(if net.peer_ip.is_none() && payload.bytes == 0 {
+                    "direct"
+                } else {
+                    "transferring"
+                });
+            }
             let (speed, metrics) = self.meter.lock().unwrap().sample(
                 ms,
                 payload.bytes,
@@ -295,6 +422,12 @@ impl Reporter {
             payload.metrics = Some(metrics);
         }
         if let Ok(mut slot) = self.slot.lock() {
+            update_status(
+                &mut payload,
+                slot.as_ref(),
+                self.wait_marker.as_deref(),
+                self.interrupted.load(Ordering::Acquire),
+            );
             *slot = Some(payload.clone());
         }
         let _ = super::events::emit_transfer_state(&self.app, &payload);
@@ -311,6 +444,12 @@ impl Reporter {
         receipt: Option<ReceiptPayload>,
     ) -> TransferStatePayload {
         TransferStatePayload {
+            peer_device_id: self.peer.clone(),
+            waiting_since_ms: (phase == "waiting" && self.peer.is_some())
+                .then_some(self.waiting_since),
+            error_code: None,
+            stage: None,
+            attempt: 0,
             metrics: None,
             ip_family: None,
             direction: Some(self.direction),
@@ -350,17 +489,76 @@ impl Reporter {
         ));
     }
 
-    fn finish_err(&self, file_name: Option<String>, cancelled: bool, error: String) {
-        let phase = if cancelled { "cancelled" } else { "failed" };
-        self.report(self.custom(
+    fn finish_err(&self, file_name: Option<String>, cancelled: bool, _error: String) {
+        self.fail(file_name, cancelled, Failure::FILE);
+    }
+    fn fail(&self, file_name: Option<String>, cancelled: bool, error: Failure) {
+        let phase = if cancelled && !self.interrupted.load(Ordering::Acquire) {
+            "cancelled"
+        } else {
+            "failed"
+        };
+        let mut payload = self.custom(
             phase,
             None,
             file_name,
             0,
             None,
-            (!cancelled).then_some(error),
+            (!cancelled).then(|| error.message.into()),
             None,
-        ));
+        );
+        if phase == "failed" {
+            payload.error_code = Some(error.code);
+            hermod_core::log_warn!(reason = error.code, "Transfer failed");
+        }
+        self.report(payload);
+    }
+}
+
+fn waiting_for_peer(p: &TransferStatePayload) -> bool {
+    p.peer_device_id.is_some()
+        && (p.phase == "waiting" || p.phase == "preparing" && p.stage == Some("connecting"))
+}
+
+fn update_status(
+    payload: &mut TransferStatePayload,
+    previous: Option<&TransferStatePayload>,
+    marker: Option<&std::path::Path>,
+    interrupted: bool,
+) {
+    let was_waiting = previous.is_some_and(waiting_for_peer);
+    let waiting = waiting_for_peer(payload);
+    // Only touch the small direction marker when crossing a state boundary.
+    if let Some(path) = marker
+        && was_waiting != waiting
+    {
+        if waiting {
+            let direction = if matches!(payload.direction, Some(TransferDirection::Receive)) {
+                "receive"
+            } else {
+                "send"
+            };
+            if std::fs::write(path, direction).is_err() {
+                hermod_core::log_warn!("Could not record interrupted wait marker");
+            }
+        } else {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+    if let Some(last) = previous {
+        payload.attempt = payload.attempt.max(last.attempt);
+        if payload.phase == "failed" {
+            payload.stage = last.stage;
+            payload.ip_family = payload.ip_family.or(last.ip_family);
+        }
+    }
+    if payload.phase == "failed" && interrupted {
+        payload.error_code = Some(if was_waiting {
+            "WAIT_BACKGROUND_LIMIT"
+        } else {
+            "ANDROID_BACKGROUND_LIMIT"
+        });
+        payload.error = Some("Android interrupted the background task.".into());
     }
 }
 
@@ -396,6 +594,7 @@ pub struct SendTask {
     pub contacts: hermod_core::contacts::Contacts,
     pub paths: Vec<std::path::PathBuf>,
     pub zstd_level: i32,
+    pub peer: Option<hermod_core::contacts::Pairing>,
     pub pair: bool,
 }
 
@@ -440,11 +639,7 @@ impl SendTask {
                 .get_webview_window("main")
                 .ok_or("missing Android webview")?;
             let name = path.file_name().and_then(|n| n.to_str()).map(str::to_owned);
-            let reporter = Reporter::new(
-                self.app.clone(),
-                self.slot.state.clone(),
-                TransferDirection::Send,
-            );
+            let reporter = Reporter::new(self.app.clone(), &self.slot, TransferDirection::Send);
             reporter.report(reporter.custom("preparing", None, name.clone(), 0, None, None, None));
             monitor_service(&self.app, self.manager.clone(), &self.slot, true);
             tauri::async_runtime::spawn(async move {
@@ -544,20 +739,12 @@ impl SendTask {
         let mut rng = rand_core::UnwrapErr(getrandom::SysRng);
         let (_channel, code) = hermod_core::crypto::wordlist::generate_transfer_code(&mut rng, 3);
 
-        let reporter = Reporter::new(
-            self.app.clone(),
-            self.slot.state.clone(),
-            TransferDirection::Send,
+        let reporter = Reporter::new(self.app.clone(), &self.slot, TransferDirection::Send).target(
+            self.peer
+                .as_ref()
+                .map(|p| p.contact().device_id.to_string()),
         );
-        reporter.report(reporter.custom(
-            "preparing",
-            None,
-            Some(file_name.clone()),
-            0,
-            size,
-            None,
-            None,
-        ));
+        reporter.connecting(Some(file_name.clone()), size);
 
         #[cfg(target_os = "android")]
         if kind != Kind::File {
@@ -583,19 +770,38 @@ impl SendTask {
         let cancelled = self.slot.cancelled.clone();
         tauri::async_runtime::spawn(async move {
             let mut reporter = reporter;
-            let setup = hermod_core::session::device::sender_device_session(
-                &self.config,
-                &code,
-                &options,
-                &self.identity,
-                &self.contacts,
-                self.pair,
-                on_ready,
-            );
+            let setup = async {
+                if (self.pair || self.peer.is_some()) && self.identity.platform_id().is_none() {
+                    return Err(Failure::ID);
+                }
+                let result = if let Some(peer) = &self.peer {
+                    hermod_core::session::sender_targeted_session(
+                        &self.config,
+                        peer,
+                        &options,
+                        &self.identity,
+                        &self.contacts,
+                        |status| reporter.wait_status(status, Some(file_name.clone()), size),
+                    )
+                    .await
+                } else {
+                    hermod_core::session::device::sender_device_session(
+                        &self.config,
+                        &code,
+                        &options,
+                        &self.identity,
+                        &self.contacts,
+                        self.pair,
+                        on_ready,
+                    )
+                    .await
+                };
+                result.map_err(|e| Failure::session(&e))
+            };
             let session = tokio::select! {
                 biased;
-                _ = self.slot.cancel_setup.notified() => Err(String::new()),
-                result = setup => result.map_err(|error| error.to_string()),
+                _=self.slot.cancel_setup.notified()=>Err(Failure::CANCELLED),
+                result=setup=>result,
             };
             let result = match session {
                 Ok(mut session) => {
@@ -623,12 +829,9 @@ impl SendTask {
                             ),
                         )
                         .await
-                        .map_err(|error| error.to_string())
+                        .map_err(|error| Failure::transfer(&error))
                         .and_then(|outcome| {
-                            outcome
-                                .verified
-                                .then_some(outcome)
-                                .ok_or_else(|| "receiver verification failed".to_string())
+                            outcome.verified.then_some(outcome).ok_or(Failure::DIGEST)
                         })
                 }
                 Err(error) => Err(error),
@@ -643,7 +846,7 @@ impl SendTask {
                     None,
                     kind == Kind::Archive,
                 ),
-                Err(error) => reporter.finish_err(Some(file_name), cancelled, error),
+                Err(error) => reporter.fail(Some(file_name), cancelled, error),
             }
             manager.release(generation);
         });
@@ -670,7 +873,13 @@ pub struct ReceiveTask {
 }
 
 impl ReceiveTask {
-    async fn connect(&self) -> Result<hermod_core::session::RxSession, String> {
+    async fn connect(
+        &self,
+        reporter: &Reporter,
+    ) -> Result<hermod_core::session::RxSession, Failure> {
+        if (self.pair || self.device_id.is_some()) && self.identity.platform_id().is_none() {
+            return Err(Failure::ID);
+        }
         if let Some(code) = self.code.as_deref() {
             if self.pair {
                 hermod_core::session::device::receiver_pairing_session(
@@ -685,33 +894,28 @@ impl ReceiveTask {
                 hermod_core::session::receiver_session_with(&self.config, code, &self.options).await
             }
         } else {
-            let id = self.device_id.as_deref().ok_or("no receive target")?;
-            let device = id.parse().map_err(|_| "invalid device id")?;
-            let pairing = self
-                .contacts
-                .lookup(device)
-                .map_err(|error| error.to_string())?;
-            hermod_core::session::receiver_device_session(
+            let id = self.device_id.as_deref().ok_or(Failure::PAIR)?;
+            let device = id.parse().map_err(|_| Failure::PAIR)?;
+            let pairing = self.contacts.lookup(device).map_err(|_| Failure::PAIR)?;
+            hermod_core::session::receiver_device_session_with_status(
                 &self.config,
                 &pairing,
                 &self.options,
                 &self.identity,
                 &self.contacts,
+                |status| reporter.wait_status(status, None, None),
             )
             .await
         }
-        .map_err(|error| error.to_string())
+        .map_err(|error| Failure::session(&error))
     }
 
     pub fn start(self) -> Result<(), String> {
         #[cfg(target_os = "android")]
         monitor_service(&self.app, self.manager.clone(), &self.slot, false);
-        let reporter = Reporter::new(
-            self.app.clone(),
-            self.slot.state.clone(),
-            TransferDirection::Receive,
-        );
-        reporter.report(reporter.custom("preparing", None, None, 0, None, None, None));
+        let reporter = Reporter::new(self.app.clone(), &self.slot, TransferDirection::Receive)
+            .target(self.device_id.clone());
+        reporter.connecting(None, None);
 
         let manager = self.manager.clone();
         let generation = self.slot.generation;
@@ -726,18 +930,14 @@ impl ReceiveTask {
                     manager.release(generation);
                     return;
                 }
-                result = self.connect() => result,
+                result = self.connect(&reporter) => result,
             };
             match session {
                 Ok(mut session) => {
                     let reporter = reporter.connected(&session.conn);
                     manager.set_abort(generation, session.conn.abort_handle());
                     let Some(offer) = session.offer.clone() else {
-                        reporter.finish_err(
-                            None,
-                            cancelled.load(Ordering::Relaxed),
-                            "sender did not announce a transfer offer".into(),
-                        );
+                        reporter.fail(None, cancelled.load(Ordering::Relaxed), Failure::VERSION);
                         manager.release(generation);
                         return;
                     };
@@ -786,16 +986,16 @@ impl ReceiveTask {
                             }
                         }
                         Err(error) => {
-                            reporter.finish_err(
+                            reporter.fail(
                                 Some(offer.name.clone()),
                                 cancelled.load(Ordering::Relaxed),
-                                error.to_string(),
+                                Failure::transfer(&error),
                             );
                         }
                     }
                 }
                 Err(error) => {
-                    reporter.finish_err(None, cancelled.load(Ordering::Relaxed), error);
+                    reporter.fail(None, cancelled.load(Ordering::Relaxed), error);
                 }
             }
             manager.release(generation);
@@ -859,6 +1059,75 @@ pub fn confirm_close(window: &tauri::Window) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interrupted_wait_restarts_with_only_a_direction_and_never_an_active_task() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wait");
+        let mut waiting = TransferManager::default().snapshot();
+        waiting.direction = Some(TransferDirection::Receive);
+        waiting.peer_device_id = Some("private peer".into());
+        waiting.phase = "waiting".into();
+        waiting.stage = Some("waiting");
+        update_status(&mut waiting, None, Some(&path), false);
+        assert_eq!(std::fs::read(&path).unwrap(), b"receive");
+        let manager = TransferManager::with_wait_marker(path.clone());
+        assert!(!manager.has_active());
+        let paused = manager.snapshot();
+        assert_eq!(paused.error_code, Some("WAIT_INTERRUPTED"));
+        assert!(matches!(paused.direction, Some(TransferDirection::Receive)));
+        assert!(paused.code.is_none() && paused.peer_device_id.is_none());
+        assert!(!path.exists());
+        assert_eq!(manager.snapshot().phase, "idle");
+    }
+
+    #[test]
+    fn timeout_and_manual_cancel_stay_distinct_and_failures_keep_last_stage() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wait");
+        let manager = TransferManager::with_wait_marker(path.clone());
+        let mut waiting = manager.snapshot();
+        let slot = manager.acquire().unwrap();
+        waiting.direction = Some(TransferDirection::Send);
+        waiting.peer_device_id = Some("peer".into());
+        waiting.phase = "waiting".into();
+        waiting.stage = Some("reconnecting");
+        waiting.attempt = 3;
+        update_status(&mut waiting, None, Some(&path), false);
+        assert!(manager.stop_if(Some(slot.generation), true));
+        assert!(!manager.cancel_active());
+        let mut failed = manager.snapshot();
+        failed.phase = "failed".into();
+        update_status(
+            &mut failed,
+            Some(&waiting),
+            Some(&path),
+            slot.interrupted.load(Ordering::Acquire),
+        );
+        assert!(!path.exists());
+        assert_eq!(failed.error_code, Some("WAIT_BACKGROUND_LIMIT"));
+        assert_eq!(failed.stage, Some("reconnecting"));
+        assert_eq!(failed.attempt, 3);
+        *slot.state.lock().unwrap() = Some(failed);
+        manager.release(slot.generation);
+        assert_eq!(manager.snapshot().error_code, Some("WAIT_BACKGROUND_LIMIT"));
+        let next = manager.acquire().unwrap();
+        assert!(manager.cancel_active());
+        assert!(!manager.stop_if(Some(next.generation), true));
+        assert!(!next.interrupted.load(Ordering::Acquire));
+        let mut direct = manager.snapshot();
+        direct.phase = "transferring".into();
+        direct.stage = Some("direct");
+        update_status(&mut direct, Some(&waiting), Some(&path), false);
+        let mut error = manager.snapshot();
+        error.phase = "failed".into();
+        error.error_code = Some("DIRECT_TIMEOUT");
+        update_status(&mut error, Some(&direct), Some(&path), false);
+        assert_eq!(
+            (error.stage, error.attempt, error.error_code),
+            (Some("direct"), 3, Some("DIRECT_TIMEOUT"))
+        );
+    }
 
     #[tokio::test]
     async fn cancelling_single_file_preparation_waits_for_native_cleanup() {

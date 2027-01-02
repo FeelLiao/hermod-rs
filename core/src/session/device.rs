@@ -5,8 +5,9 @@
 //! active/无记录或冲突记录必须双方删除后重配，不能静默轮换长期秘密。
 
 use super::*;
-use crate::contacts::{Contacts, Pairing};
+use crate::contacts::{Contacts, Pairing, PairingState};
 use crate::identity::{self, Identity};
+use crate::signal::device::DeviceError;
 use hkdf::Hkdf;
 use serde::{Deserialize, Serialize};
 
@@ -250,7 +251,7 @@ pub async fn authenticate_device_candidate(
     getrandom::fill(&mut nonce).map_err(|_| auth_error("random source failed"))?;
     let mode = if expected.is_some() { "device" } else { "pair" };
     let local = Hello {
-        version: 1,
+        version: 2,
         mode: mode.into(),
         role: if matches!(role, Role::Sender) {
             "tx"
@@ -266,11 +267,10 @@ pub async fn authenticate_device_candidate(
     let auth_key = derive(k, channel, b"hermod-device-aead-v1");
     let exporter = derive(k, channel, b"hermod-device-exporter-v1");
     let peer: Hello = exchange(ws, channel, &auth_key, role, 1, &local).await?;
-    if peer.version != 1
+    if peer.version != 2
         || peer.mode != mode
         || peer.role == local.role
         || !matches!(peer.role.as_str(), "tx" | "rx")
-        || peer.id == local.id
     {
         return Err(auth_error("device mode or role mismatch"));
     }
@@ -278,49 +278,60 @@ pub async fn authenticate_device_candidate(
         .id
         .parse::<identity::DeviceId>()
         .map_err(|_| auth_error("invalid peer device ID"))?;
+    if peer_id == identity.device_id() {
+        return Err(SessionError::DeviceIdConflict);
+    }
     let peer_key: [u8; 33] = peer
         .public_key
         .as_slice()
         .try_into()
         .map_err(|_| auth_error("invalid peer public key"))?;
-    if identity::DeviceId::from_public_key(&peer_key)
-        .map_err(|_| auth_error("invalid peer public key"))?
-        != peer_id
-    {
-        return Err(auth_error("peer device ID does not match public key"));
-    }
-    if let Some(expected) = expected
-        && (expected.contact().device_id != peer_id || expected.contact().public_key != peer_key)
-    {
-        return Err(auth_error("peer does not match pinned device identity"));
-    }
+    identity::canonical_key(&peer_key).map_err(|_| auth_error("invalid peer public key"))?;
     let stored_contacts = contacts.clone();
     let existing = tokio::task::spawn_blocking(move || stored_contacts.find_any(peer_id))
         .await
         .map_err(|_| auth_error("pairing lookup storage task failed"))?
         .map_err(|_| auth_error("cannot read saved pairing"))?;
-    let stored = expected.or(existing.as_ref());
-    let local_status = PairingStatus {
+    // Re-read the current authorization even for targeted sessions. The
+    // contact may have been removed or replaced between matching and Hello.
+    let stored = existing.as_ref();
+    let conflict = stored.is_some_and(|p| p.contact().public_key != peer_key)
+        || expected.is_some_and(|pin| {
+            pin.contact().device_id != peer_id
+                || pin.contact().public_key != peer_key
+                || stored.is_none_or(|p| {
+                    p.contact().state != PairingState::Active
+                        || p.contact().pairing_id != pin.contact().pairing_id
+                        || p.secret() != pin.secret()
+                })
+        });
+    // A null status reports a conflict to both ends without disclosing a
+    // proof for a pairing whose public key no longer matches.
+    let local_status = (!conflict).then(|| PairingStatus {
         pairing_id: stored.map(|p| p.contact().pairing_id.clone()),
-        pending: stored
-            .is_some_and(|p| p.contact().state == crate::contacts::PairingState::Pending),
+        pending: stored.is_some_and(|p| p.contact().state == PairingState::Pending),
         proof: stored.map(|p| {
             let mut proof = Vec::from(p.secret().as_slice());
             proof.extend_from_slice(&exporter);
             sha256_32(&proof)
         }),
+    });
+    let peer_status = exchange(ws, channel, &auth_key, role, 2, &local_status).await?;
+    let (Some(local_status), Some(peer_status)) = (local_status, peer_status) else {
+        return Err(DeviceError::PairingChanged.into());
     };
-    let peer_status: PairingStatus =
-        exchange(ws, channel, &auth_key, role, 2, &local_status).await?;
+    if peer_status.pairing_id.is_some() != peer_status.proof.is_some()
+        || (peer_status.pending && peer_status.pairing_id.is_none())
+    {
+        return Err(auth_error("incomplete pairing status"));
+    }
     let needs_recovery = local_status.pairing_id.is_none() && peer_status.pending
         || peer_status.pairing_id.is_none() && local_status.pending;
     if !needs_recovery
         && (local_status.pairing_id != peer_status.pairing_id
             || local_status.proof != peer_status.proof)
     {
-        return Err(auth_error(
-            "pairing records differ; delete the pairing on both devices and pair again",
-        ));
+        return Err(DeviceError::PairingChanged.into());
     }
     let transcript = match role {
         Role::Sender => canonical(

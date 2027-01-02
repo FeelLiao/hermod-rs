@@ -23,7 +23,7 @@ chmod +x hermod-linux-x64-musl
 ./hermod-linux-x64-musl rx CODE -d ./received
 ```
 
-后续示例假设已将程序命名为 `hermod` 并加入 PATH。命令行和图形界面的设置、设备身份与联系人彼此独立。
+后续示例假设已将程序命名为 `hermod` 并加入 PATH。即使显示相同的设备 ID，命令行和图形界面的设置、私钥与联系人也分别保存。
 
 ```bash
 hermod tx 'Hello from Hermod'
@@ -54,47 +54,53 @@ hermod export ./received/photos.tar.zst -d ./downloads
 
 ## CLI 设备配对与备注
 
-双方须选择同一个可信信令服务器；按 ID 呼叫需要更新后的 Rust server，
-不能仅凭客户端版本就认定默认公共服务器已经升级。
+双方请选择同一个可信信令服务。定向收发需要两端客户端和信令服务器都支持新版设备协议。
 
-首次建立长期信任时，**双方都必须显式启用配对**：
+### 首次用传输码配对
 
-```text
+双方都加上 `--pair`，私下分享完整传输码。
+
+```bash
 # 发送端
 hermod tx ./hello.txt --pair
-# 接收端：使用发送端显示的完整传输码
-hermod rx CODE --pair
+# 接收端
+hermod rx CODE --pair -d ./received
 ```
 
-普通 `tx` / `rx CODE` 不自动保存联系人。配对确认与文件传输结果独立：配对确认后，
-即使 QUIC 或文件传输失败，配对仍可保留。重复已有匹配配对不轮换密钥，也不覆盖本机备注。
+普通传输码收发不会保存联系人。配对和传输会分别确认，即使后续文件传输失败，已确认的配对仍可保留。
 
-```text
+### 选择对方设备
+
+```bash
 hermod device id
 hermod device list
 hermod device rename DEVICE_ID "我的笔记本"
-hermod device remove DEVICE_ID
 ```
 
-设备 ID 是公钥派生的 32 位小写十六进制字符串。`rename` 只修改本机备注，不改变 ID，
-也不修改对端名称。允许同名备注，但 `--from` 必须精确且唯一匹配；重名时使用完整 ID。
-符合规范的完整 ID 优先按 ID 解析，找不到时不会再按备注查找。
+可以使用已配对设备的完整 ID（32 位小写十六进制）或精确且唯一的本机备注。备注仅保存在设置它的设备上。符合 ID 格式的备注会按 ID 解析。
 
-后续传输：
+### 双方都可以先开始
 
-```text
-# 发送端仍需主动选定本次发送内容
-hermod tx ./archive.zip
-# 接收端按 ID 或本机备注选择
-hermod rx --from DEVICE_ID -d ./received
-hermod rx --from "我的笔记本" -d ./received
+接收端指定发送设备，发送端指定接收设备和文件。任一端都可以先执行命令，请将示例备注替换为各自保存的名称。
+
+```bash
+# 接收端
+hermod rx --from "我的笔记本" --wait-timeout 10m -d ./received
+# 发送端
+hermod tx --to "我的手机" --wait-timeout 10m ./archive.zip
 ```
 
-`rx CODE` 与 `rx --from DEVICE` 互斥，`--from` 不能与 `--pair` 同时使用。
-没有客户端后台常驻、远程文件浏览或任意文件拉取；同一本机身份只能发布一个发送任务，
-第二个 `tx` 会立即报忙。发送时传输码和独立设备控制连接并行等待，认证成功的候选才能获胜。
-未知或认证失败的 ID 呼叫不会作废传输码。服务器不支持设备控制或控制连接断开时，码入口可以继续；
-需要查看该诊断时使用 `--verbose warning`。ID 认证失败不自动降级为码认证；显式配对要求双方支持并同意。
+每条命令只等待一次传输。省略 `--wait-timeout` 可以持续等待，也可设置 `90s`、`10m`、`2h` 等时长。按 Ctrl+C 取消。等待上限只适用于建立会话阶段，不限制文件传输时长。
+
+普通 `tx` 只生成传输码，不会匹配 `rx --from`。定向收发时两端分别使用 `--to` 和 `--from`，不能同时使用传输码或 `--pair`。接收端无法浏览或拉取其他文件。
+
+### 重新配对
+
+Hermod 会根据可用的系统标识生成设备 ID。仅凭相同 ID 无法验证设备身份。如果联系人标记为 `Legacy` 或签名密钥已更换，请核实对端设备，**双方**用 `hermod device remove DEVICE_ID` 移除已有的旧记录，再用传输码重新配对。读不到系统标识时，仍可用普通传输码收发，不加 `--pair`。
+
+### 选择信令服务
+
+0.6.0 客户端默认连接 `wss://oracle.feelt.dpdns.org:443`。如需更换，请将 `hermod trust wss://example.org:443` 中的地址替换为自己的信令服务器地址。省略端口时默认使用 443。Hermod 会先校验 HTTPS 证书并检查信令和设备控制连接，成功后才会保存。自签名服务器可加 `--fingerprint SHA256_HEX`，请先通过其他可信渠道核实 TLS 公钥指纹。详见[自建服务器](server.zh-CN.md)。
 
 ## 配置与私密文件
 
@@ -109,12 +115,13 @@ hermod rx --from "我的笔记本" -d ./received
 
 ```text
 配置根目录/
-├── config.yaml             # 当前服务器与其 SPKI 信任
+├── config.yaml             # 当前服务器、HTTPS 信任或 TLS 公钥指纹
 ├── device-state/
 │   ├── device.json         # 长期身份，包含私钥
 │   ├── contacts.json       # 配对秘密、备注、pending/active 状态
 │   └── *.lock              # 身份、联系人事务和发送租约
 └── server/                 # serve 创建
+    ├── service-key.der     # 默认服务签名私钥
     ├── server-cert.pem     # 公开 TLS 证书
     ├── server-key.der      # 私钥，PKCS#8 DER
     └── server-cert.json    # 证书到期元数据

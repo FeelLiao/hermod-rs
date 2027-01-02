@@ -1,27 +1,28 @@
-//! 信令客户端连接层（M2.2）：经 WebSocket 连 server，可做 SPKI pinning。
-//!
-//! 对应 Go `internal/network/signaling.go` 的连接层（消息流程见 M2.3）：
-//! - [`connect_pinned`]：连 `wss://host:4376/ws`，用 M2.2 的 SPKI pinning 验证服务器；
-//! - [`send_message`] / [`recv_message`]：收发 M2.1 定义的 JSON 信封。
-
+//! Authenticated WSS signaling. Race address families through the complete
+//! handshake before allocating a channel or sending device metadata.
+use crate::config::{self, Config};
 use crate::options::IpFamily;
 use crate::signal::protocol::{Message, MsgType};
+use crate::signal::service::{Query, Reply};
 use crate::signal::tls::pinned_client_config;
-use crate::transport::network::connect_tcp_with_family;
+use crate::transport::network::{self, connect_tcp_with_family};
 use futures_util::{SinkExt, StreamExt};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use tokio::net::TcpStream;
-use tokio_tungstenite::tungstenite::Message as WsMessage;
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::{Error as WsError, Message as WsMessage};
 use tokio_tungstenite::{Connector, MaybeTlsStream, WebSocketStream, client_async_tls_with_config};
 
-/// 信令 WebSocket 流类型（明文或 TLS 由 URL scheme 决定）。
 pub type WsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
-/// 信令客户端错误。
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
     #[error("websocket error: {0}")]
-    Ws(#[from] tokio_tungstenite::tungstenite::Error),
+    Ws(#[from] WsError),
+    #[error(transparent)]
+    Service(#[from] ProbeError),
     #[error("json error: {0}")]
     Json(#[from] serde_json::Error),
     #[error("cpace error: {0}")]
@@ -35,101 +36,299 @@ pub enum ClientError {
     #[error("unexpected binary websocket message")]
     Binary,
 }
-
-/// 连接信令 server（`wss://host:4376/ws`），并用 SPKI 指纹 pin 服务器证书。
-///
-/// `expected_spki` 来自 `hermod trust` 记录的指纹（见 [`crate::signal::tls`]）。
-pub async fn connect_pinned(url: &str, expected_spki: [u8; 32]) -> Result<WsStream, ClientError> {
-    connect_pinned_with_family(url, expected_spki, IpFamily::Auto).await
+impl ClientError {
+    pub fn is_retryable(&self) -> bool {
+        match self{
+            Self::Service(error)=>error.is_retryable(),
+            Self::Closed|Self::Ws(WsError::ConnectionClosed|WsError::AlreadyClosed|WsError::Protocol(tokio_tungstenite::tungstenite::error::ProtocolError::ResetWithoutClosingHandshake))=>true,
+            Self::Ws(WsError::Io(error))=> !matches!(error.kind(),std::io::ErrorKind::InvalidData|std::io::ErrorKind::PermissionDenied),
+            _=>false,
+        }
+    }
 }
 
-/// User-facing failure categories. Never forward a server response or URL as UI text.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, thiserror::Error)]
 #[serde(rename_all = "camelCase")]
 pub enum ProbeError {
+    #[error("invalid or untrusted WSS configuration")]
     Configuration,
+    #[error("signaling connection timed out after 15s")]
     Timeout,
+    #[error("cannot resolve signaling server")]
     Dns,
+    #[error("cannot reach signaling server")]
     Network,
+    #[error("server fingerprint mismatch")]
     Fingerprint,
+    #[error("server TLS certificate verification failed")]
     Tls,
+    #[error("server refused WebSocket upgrade")]
     WebSocket,
+    #[error("server identity verification failed")]
+    Identity,
+    #[error("incompatible signaling protocol")]
+    Protocol,
+    #[error("device control endpoint unavailable")]
+    DeviceControl,
+}
+impl ProbeError {
+    pub fn is_retryable(self) -> bool {
+        matches!(self, Self::Timeout | Self::Dns | Self::Network)
+    }
+    fn classify(error: WsError) -> Self {
+        match error {
+            WsError::Io(e) => {
+                if let Some(tls) = e.get_ref().and_then(|e| e.downcast_ref::<rustls::Error>()) {
+                    if matches!(tls,rustls::Error::General(s) if s=="server fingerprint mismatch") {
+                        return Self::Fingerprint;
+                    }
+                    return Self::Tls;
+                }
+                if e.kind() == std::io::ErrorKind::TimedOut {
+                    Self::Timeout
+                } else {
+                    Self::Network
+                }
+            }
+            WsError::ConnectionClosed
+            | WsError::AlreadyClosed
+            | WsError::Protocol(
+                tokio_tungstenite::tungstenite::error::ProtocolError::ResetWithoutClosingHandshake,
+            ) => Self::Network,
+            WsError::Tls(_) => Self::Tls,
+            WsError::Url(_) | WsError::HttpFormat(_) => Self::Configuration,
+            _ => Self::WebSocket,
+        }
+    }
 }
 
-/// Verify the same pinned WSS endpoint as a transfer without allocating a
-/// channel or sending application data. Returns the complete handshake time.
-pub async fn probe_pinned(url: &str, pin: [u8; 32]) -> Result<std::time::Duration, ProbeError> {
-    use std::time::{Duration, Instant};
-    use tokio_tungstenite::tungstenite::Error;
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServiceReport {
+    pub latency_ms: u64,
+    pub name: String,
+    pub version: String,
+    pub protocol: u8,
+    pub identity_verified: bool,
+    pub https_verified: bool,
+    pub device_control: bool,
+}
 
+struct Policy {
+    url: String,
+    tls: Arc<rustls::ClientConfig>,
+    https: bool,
+    required_spki: Option<String>,
+}
+
+fn policy(config: &Config) -> Result<Policy, ProbeError> {
+    let url =
+        config::normalize_server_url(&config.server_url).map_err(|_| ProbeError::Configuration)?;
     if !url.starts_with("wss://") {
         return Err(ProbeError::Configuration);
     }
-    let start = Instant::now();
-    let mut ws = tokio::time::timeout(Duration::from_secs(15), connect_pinned(url, pin))
-        .await
-        .map_err(|_| ProbeError::Timeout)?
-        .map_err(|error| match error {
-            ClientError::Ws(Error::Io(e)) => {
-                if let Some(tls) = e.get_ref().and_then(|e| e.downcast_ref::<rustls::Error>()) {
-                    if matches!(tls, rustls::Error::General(reason) if reason == "server fingerprint mismatch") {
-                        return ProbeError::Fingerprint;
-                    }
-                    return ProbeError::Tls;
-                }
-                if e.kind() == std::io::ErrorKind::TimedOut {
-                    return ProbeError::Timeout;
-                }
-                let message = e.to_string();
-                if message.starts_with("failed to lookup address information")
-                    || message.starts_with("No DNS candidates")
-                {
-                    ProbeError::Dns
-                } else {
-                    ProbeError::Network
-                }
+    let trust = config
+        .trusted_servers
+        .get(&url)
+        .ok_or(ProbeError::Configuration)?;
+    let https = trust == config::HTTPS_TRUST;
+    if url == config::DEFAULT_SERVER_URL && (!https || !config.ca_pem.is_empty()) {
+        return Err(ProbeError::Configuration);
+    }
+    let tls = if https {
+        let roots = if config.ca_pem.is_empty() {
+            rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned())
+        } else {
+            use rustls::pki_types::{CertificateDer, pem::PemObject};
+            if config.ca_pem.contains("PRIVATE KEY") || config.ca_pem.len() > 1024 * 1024 {
+                return Err(ProbeError::Configuration);
             }
-            ClientError::Ws(Error::Tls(_)) => ProbeError::Tls,
-            ClientError::Ws(Error::Url(_) | Error::HttpFormat(_)) => ProbeError::Configuration,
-            _ => ProbeError::WebSocket,
-        })?;
-    let elapsed = start.elapsed();
-    let _ = tokio::time::timeout(Duration::from_millis(250), ws.close(None)).await;
-    Ok(elapsed)
+            let mut roots = rustls::RootCertStore::empty();
+            for der in CertificateDer::pem_slice_iter(config.ca_pem.as_bytes()) {
+                roots
+                    .add(der.map_err(|_| ProbeError::Configuration)?)
+                    .map_err(|_| ProbeError::Configuration)?;
+            }
+            if roots.is_empty() {
+                return Err(ProbeError::Configuration);
+            }
+            roots
+        };
+        Arc::new(
+            rustls::ClientConfig::builder_with_provider(crate::transport::quic::auth::provider())
+                .with_safe_default_protocol_versions()
+                .map_err(|_| ProbeError::Configuration)?
+                .with_root_certificates(roots)
+                .with_no_client_auth(),
+        )
+    } else {
+        if !config.ca_pem.is_empty() {
+            return Err(ProbeError::Configuration);
+        }
+        let (_, pin) =
+            crate::session::expected_spki(config).map_err(|_| ProbeError::Configuration)?;
+        pinned_client_config(pin)
+    };
+    let mut required_spki = config.service_fingerprint.clone();
+    if required_spki
+        .as_ref()
+        .is_some_and(|s| s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return Err(ProbeError::Configuration);
+    }
+    if url == config::DEFAULT_SERVER_URL {
+        if required_spki
+            .as_ref()
+            .is_some_and(|s| !s.eq_ignore_ascii_case(config::DEFAULT_SERVER_FINGERPRINT))
+        {
+            return Err(ProbeError::Identity);
+        }
+        required_spki = Some(config::DEFAULT_SERVER_FINGERPRINT.to_owned());
+    }
+    Ok(Policy {
+        url,
+        tls,
+        https,
+        required_spki,
+    })
 }
 
-/// 自行解析 DNS 并限制 TCP 地址族；TLS 仍使用原 URL 主机名及 SPKI pin。
+pub fn validate_service(config: &Config) -> Result<(), ProbeError> {
+    policy(config).map(|_| ())
+}
+
+async fn open_service(
+    policy: &Policy,
+    path: &str,
+    family: IpFamily,
+    probe: bool,
+) -> Result<(WsStream, Reply), ProbeError> {
+    if !matches!(path, "/ws" | "/device") {
+        return Err(ProbeError::Configuration);
+    }
+    let endpoint = format!("{}{path}", policy.url);
+    let uri = endpoint
+        .parse::<tokio_tungstenite::tungstenite::http::Uri>()
+        .map_err(|_| ProbeError::Configuration)?;
+    let host = uri.host().ok_or(ProbeError::Configuration)?;
+    let port = uri.port_u16().ok_or(ProbeError::Configuration)?;
+    let dial = async {
+        let addresses = network::signal_candidates(host, port, family)
+            .await
+            .map_err(|_| ProbeError::Dns)?;
+        network::race_candidates(addresses, |addr| {
+            let endpoint = &endpoint;
+            async move {
+                let tcp = TcpStream::connect(addr)
+                    .await
+                    .map_err(|_| ProbeError::Network)?;
+                let _ = tcp.set_nodelay(true);
+                let mut conf = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default();
+                conf.max_message_size = Some(64 * 1024);
+                conf.max_frame_size = Some(64 * 1024);
+                let (mut ws, _) = client_async_tls_with_config(
+                    endpoint.as_str(),
+                    tcp,
+                    Some(conf),
+                    Some(Connector::Rustls(policy.tls.clone())),
+                )
+                .await
+                .map_err(ProbeError::classify)?;
+                let query = Query::new(host, path, probe)?;
+                ws.send(WsMessage::text(
+                    serde_json::to_string(&query).map_err(|_| ProbeError::Protocol)?,
+                ))
+                .await
+                .map_err(ProbeError::classify)?;
+                let frame = ws
+                    .next()
+                    .await
+                    .ok_or(ProbeError::Network)?
+                    .map_err(ProbeError::classify)?;
+                let WsMessage::Text(text) = frame else {
+                    return Err(ProbeError::Protocol);
+                };
+                let answer: Reply =
+                    serde_json::from_str(&text).map_err(|_| ProbeError::Protocol)?;
+                answer.verify(&query, policy.required_spki.as_deref())?;
+                Ok((ws, answer))
+            }
+        })
+        .await
+    };
+    let result = tokio::time::timeout(Duration::from_secs(15), dial)
+        .await
+        .unwrap_or(Err(ProbeError::Timeout));
+    if result.is_err() {
+        network::forget_signal_candidates(host, port, family);
+    }
+    result
+}
+
+pub async fn connect_service(
+    config: &Config,
+    path: &str,
+    family: IpFamily,
+) -> Result<WsStream, ClientError> {
+    let p = policy(config)?;
+    Ok(open_service(&p, path, family, false).await?.0)
+}
+
+/// Probes both WSS routes without opening a transfer or exposing device identity.
+pub async fn probe_service(config: &Config) -> Result<ServiceReport, ProbeError> {
+    let p = policy(config)?;
+    let now = Instant::now();
+    let (signal, device) = tokio::join!(
+        open_service(&p, "/ws", IpFamily::Auto, true),
+        open_service(&p, "/device", IpFamily::Auto, true)
+    );
+    let (_, s) = signal?;
+    let (_, d) = device.map_err(|error| match error {
+        ProbeError::Network | ProbeError::WebSocket => ProbeError::DeviceControl,
+        other => other,
+    })?;
+    if s.public_key != d.public_key {
+        return Err(ProbeError::Identity);
+    }
+    Ok(ServiceReport {
+        latency_ms: now.elapsed().as_millis().max(1) as u64,
+        name: s.name,
+        version: s.version,
+        protocol: s.protocol,
+        identity_verified: p.required_spki.is_some(),
+        https_verified: p.https,
+        device_control: true,
+    })
+}
+
+pub async fn connect_pinned(url: &str, pin: [u8; 32]) -> Result<WsStream, ClientError> {
+    connect_pinned_with_family(url, pin, IpFamily::Auto).await
+}
+
 pub async fn connect_pinned_with_family(
     url: &str,
-    expected_spki: [u8; 32],
+    pin: [u8; 32],
     family: IpFamily,
 ) -> Result<WsStream, ClientError> {
-    connect_endpoint_pinned_with_family(&ws_endpoint(url), expected_spki, family).await
+    connect_endpoint_pinned_with_family(&ws_endpoint(url), pin, family).await
 }
 
-/// 连接完整端点 URL，保留路径；旧连接 API 仍自动补 `/ws`。
 pub async fn connect_endpoint_pinned_with_family(
     url: &str,
-    expected_spki: [u8; 32],
+    pin: [u8; 32],
     family: IpFamily,
 ) -> Result<WsStream, ClientError> {
-    let request = url.into_client_request()?;
-    let tcp = connect_request_tcp(&request, family).await?;
-    let config = pinned_client_config(expected_spki);
-    let connector = Connector::Rustls(config);
-    let websocket_config = if request.uri().path() == "/device" {
-        let mut config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default();
-        config.max_message_size = Some(64 * 1024);
-        config.max_frame_size = Some(64 * 1024);
-        Some(config)
+    let path = if url.ends_with("/device") {
+        "/device"
     } else {
-        None
+        "/ws"
     };
-    let (stream, _response) =
-        client_async_tls_with_config(request, tcp, websocket_config, Some(connector)).await?;
-    Ok(stream)
+    let mut config = Config::default();
+    config
+        .replace_trust(url, &crate::transfer::hex(&pin))
+        .map_err(|_| ProbeError::Configuration)?;
+    connect_service(&config, path, family).await
 }
-
 /// 保留原始请求 URI，TLS 连接器据此取 SNI，不能替换成 DNS 解析出的 IP。
 pub(crate) async fn connect_request_tcp(
     request: &tokio_tungstenite::tungstenite::handshake::client::Request,
@@ -330,45 +529,26 @@ mod tests {
     use super::*;
     use crate::signal::protocol::MsgType;
 
+    #[test]
+    fn official_identity_requires_public_https_and_the_builtin_service_key() {
+        let mut config = Config::default();
+        validate_service(&config).unwrap();
+        config.service_fingerprint = Some("ff".repeat(32));
+        assert_eq!(validate_service(&config), Err(ProbeError::Identity));
+        config.service_fingerprint = None;
+        config
+            .replace_trust(config::DEFAULT_SERVER_URL, &"ff".repeat(32))
+            .unwrap();
+        assert_eq!(validate_service(&config), Err(ProbeError::Configuration));
+    }
+
     #[tokio::test]
-    async fn probe_requires_pinned_tls_and_only_sends_a_close_frame() {
-        use crate::server::{cert, tls_acceptor};
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let temp = tempfile::tempdir().unwrap();
-        let cert = cert::ensure(temp.path(), cert::CERT_AUTO_RENEW_THRESHOLD).unwrap();
-        let acceptor = tls_acceptor(&cert).unwrap();
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("wss://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move {
-            let (tcp, _) = listener.accept().await.unwrap();
-            let mut ws = tokio_tungstenite::accept_async(acceptor.accept(tcp).await.unwrap())
-                .await
-                .unwrap();
-            assert!(matches!(ws.next().await, Some(Ok(WsMessage::Close(_)))));
-            let (tcp, _) = listener.accept().await.unwrap();
-            assert!(acceptor.accept(tcp).await.is_err());
-            let (tcp, _) = listener.accept().await.unwrap();
-            let mut tls = acceptor.accept(tcp).await.unwrap();
-            tls.read_exact(&mut [0; 3]).await.unwrap();
-            tls.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
-                .await
-                .unwrap();
-            tls.shutdown().await.unwrap();
-        });
-        probe_pinned(&url, cert.spki_fingerprint).await.unwrap();
-        assert_eq!(
-            probe_pinned(&url, [0; 32]).await,
-            Err(ProbeError::Fingerprint)
-        );
-        assert_eq!(
-            probe_pinned(&url, cert.spki_fingerprint).await,
-            Err(ProbeError::WebSocket)
-        );
-        server.await.unwrap();
-        assert_eq!(
-            probe_pinned("ws://localhost", [0; 32]).await,
-            Err(ProbeError::Configuration)
-        );
+    async fn probe_rejects_plaintext_and_untrusted_routes() {
+        let c = Config {
+            server_url: "ws://localhost:4376".into(),
+            ..Default::default()
+        };
+        assert_eq!(probe_service(&c).await, Err(ProbeError::Configuration));
     }
 
     /// 本地起一个 WebSocket echo server，验证消息收发往返（不涉及 TLS，

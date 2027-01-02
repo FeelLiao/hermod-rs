@@ -108,7 +108,19 @@ async fn run_cli() -> std::process::ExitCode {
                 tracing::warn!("peer cancelled the transfer");
                 eprintln!("peer cancelled the transfer");
             } else {
-                verbosity::error(e.to_string());
+                use hermod_core::failure::Failure;
+                let failure = e
+                    .downcast_ref::<hermod_core::session::SessionError>()
+                    .map(Failure::session)
+                    .or_else(|| {
+                        e.downcast_ref::<hermod_core::orchestrate::OrchestrateError>()
+                            .map(Failure::transfer)
+                    });
+                if let Some(f) = failure {
+                    verbosity::error(format!("[{}] {}", f.code, f.message));
+                } else {
+                    verbosity::error(e.to_string());
+                }
             }
             std::process::ExitCode::from(1)
         }

@@ -62,6 +62,10 @@ const LAN_RTT_THRESHOLD: Duration = Duration::from_millis(25);
 /// 编排错误：传输层、IO、元数据或裁决。
 #[derive(Debug, thiserror::Error)]
 pub enum OrchestrateError {
+    #[error("direct connection timed out")]
+    HandshakeTimeout,
+    #[error("completion receipt missing")]
+    ReceiptUnknown,
     #[error("transport: {0}")]
     Transport(String),
     #[error("io: {0}")]
@@ -77,17 +81,27 @@ pub enum OrchestrateError {
     Protocol(String),
 }
 
-/// 把 IO 错误归类：显式取消标记或常见断连都按"对端取消"呈现。
 fn classify_io(error: io::Error) -> OrchestrateError {
     if crate::transport::iface::is_peer_cancelled(&error) {
-        return OrchestrateError::PeerCancelled;
+        OrchestrateError::PeerCancelled
+    } else {
+        OrchestrateError::Io(error)
     }
-    match error.kind() {
-        io::ErrorKind::BrokenPipe
-        | io::ErrorKind::ConnectionReset
-        | io::ErrorKind::ConnectionAborted
-        | io::ErrorKind::UnexpectedEof => OrchestrateError::PeerCancelled,
-        _ => OrchestrateError::Io(error),
+}
+
+fn classify_open<E: std::error::Error + 'static>(error: E) -> OrchestrateError {
+    use crate::transport::{QuicError, TransportError};
+    let erased = &error as &dyn std::error::Error;
+    if matches!(
+        erased.downcast_ref::<TransportError>(),
+        Some(TransportError::Quic(QuicError::HandshakeTimeout(_)))
+    ) || matches!(
+        erased.downcast_ref::<QuicError>(),
+        Some(QuicError::HandshakeTimeout(_))
+    ) {
+        OrchestrateError::HandshakeTimeout
+    } else {
+        OrchestrateError::Transport(error.to_string())
     }
 }
 
@@ -392,10 +406,7 @@ where
     let tuning = conn.transfer_tuning();
     tuning.validate().map_err(OrchestrateError::Protocol)?;
     let summary = Summary::new("tx", conn);
-    let mut stream = conn
-        .listen()
-        .await
-        .map_err(|e| OrchestrateError::Transport(e.to_string()))?;
+    let mut stream = conn.listen().await.map_err(classify_open)?;
     let mut first = [0u8; 1];
     stream.read_exact(&mut first).await.map_err(classify_io)?;
     match (first[0], opts.size) {
@@ -651,7 +662,13 @@ where
     S: AsyncRead + Unpin,
 {
     let mut verdict = [0u8; VERDICT_LEN];
-    stream.read_exact(&mut verdict).await.map_err(classify_io)?;
+    stream.read_exact(&mut verdict).await.map_err(|e| {
+        if crate::transport::iface::is_peer_cancelled(&e) {
+            OrchestrateError::PeerCancelled
+        } else {
+            OrchestrateError::ReceiptUnknown
+        }
+    })?;
     Ok(verdict[0] == VERDICT_OK
         && verdict[1..33] == local_sha_bytes[..]
         && u64::from_le_bytes(verdict[33..41].try_into().unwrap()) == size)
@@ -1056,10 +1073,7 @@ where
     }
     tuning.streams = Some(streams);
     let use_multi = streams > 1;
-    let stream = conn
-        .dial()
-        .await
-        .map_err(|e| OrchestrateError::Transport(e.to_string()))?;
+    let stream = conn.dial().await.map_err(classify_open)?;
     let (sha256, verified) = if use_multi {
         fetch_multi(conn, stream, size, &temp, options.progress, tuning).await?
     } else {

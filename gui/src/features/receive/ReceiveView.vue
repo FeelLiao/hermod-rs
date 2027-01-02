@@ -20,13 +20,15 @@ import { commands } from "@/bridge/commands";
 import type { InboxEntry } from "@/bridge/types";
 import { formatBytes } from "@/ui/shared/format";
 import { inboxStore } from "@/stores/inbox";
-import { devicesStore } from "@/stores/devices";
-import { isTransferBusy, resetTransfer, showTransferStatus, transferStore } from "@/stores/transfer";
+import { deviceIdUnavailable, deviceOptions as sources } from "@/stores/devices";
+import { isTransferBusy, resetTransfer, showTransferStatus, transferStore, waitingPaused } from "@/stores/transfer";
+import DeviceIdHint from "@/features/devices/DeviceIdHint.vue";
 import { checkLocalNetwork } from "@/features/transfer/localNetwork";
 import { isTransferCode, submitReceiveCode } from "./transferCode";
 import ExportActions from "./ExportActions.vue";
 import TransferStatusCard from "@/features/transfer/TransferStatusCard.vue";
 import PairOption from "@/features/transfer/PairOption.vue";
+import { transferFailure } from "@/features/transfer/failure";
 
 const { t } = useI18n();
 const desktop = __HERMOD_PLATFORM__ === "windows";
@@ -37,12 +39,10 @@ const invalidCode = ref(false);
 const exporting = ref<{ id: string; raw: boolean } | null>(null);
 const newestFirst = computed(() => [...inboxStore.items].reverse());
 const source = ref("");
-const sources = computed(() => [
-  { value: '', label: t('transfer.yourCode') },
-  ...devicesStore.devices.filter(d => d.state === 'active').map(d => ({
-    value: d.id, label: `${d.name || t('about.device')} · ${d.id.slice(0, 8)}`,
-  })),
-]);
+const resumeWaiting = computed(() => waitingPaused.value && transferStore.direction === "receive");
+watch(resumeWaiting, paused => {
+  if (paused) source.value = sources.value.find(item => item.value === transferStore.peerDeviceId)?.value ?? "";
+}, { immediate: true });
 watch(sources, items => { if (!items.some(item => item.value === source.value)) source.value = ''; });
 const pairReceive = ref(false);
 const pendingDelete = ref<InboxEntry | null>(null);
@@ -62,6 +62,7 @@ function onCodeEnter(event: KeyboardEvent): void {
 }
 
 async function startReceive(): Promise<void> {
+  const peerId = source.value;
   const code = receiveCode.value.trim();
   if ((!code && !source.value) || busy.value || submitting.value) return;
   if (!source.value && !isTransferCode(code)) {
@@ -71,10 +72,10 @@ async function startReceive(): Promise<void> {
   submitting.value = true;
   try {
     await checkLocalNetwork();
-    if (source.value) await commands.startReceiveDevice(source.value);
+    if (peerId) await commands.startReceiveDevice(peerId);
     else await submitReceiveCode(receiveCode, pairReceive.value);
   } catch (error) {
-    toast.error(t("transfer.error", { error: String(error) }));
+    toast.error(transferFailure(error));
   } finally {
     submitting.value = false;
   }
@@ -145,13 +146,6 @@ async function confirmDelete(): Promise<void> {
     </Transition>
 
     <AppCard v-if="!busy" class="receive-form">
-      <template v-if="!desktop && source" #header>
-        <div class="flex items-center gap-3">
-          <span class="md-emblem grid size-14 shrink-0 place-items-center"><AppIcon name="download" :size="28" /></span>
-          <p class="text-sm text-neutral-foreground-2">{{ t('transfer.startReceiveDevice') }}</p>
-        </div>
-      </template>
-
       <div class="flex flex-wrap items-end gap-3">
         <label v-if="sources.length > 1" class="flex min-w-0 flex-col gap-1" :class="!desktop ? 'w-full' : source ? 'flex-1' : 'w-48'">
           <span class="text-caption-1 text-neutral-foreground-2">{{ t('receive.source') }}</span>
@@ -175,14 +169,16 @@ async function confirmDelete(): Promise<void> {
           @click="startReceive"
         >
           <AppIcon name="receive" :size="16" />
-          {{ t("transfer.startReceive") }}
+          {{ t(source ? resumeWaiting ? "transfer.waitAgain" : "transfer.waitAction" : "transfer.startReceive") }}
         </AppButton>
       </div>
 
-      <div v-if="desktop && !source" class="mt-1 border-t border-neutral-stroke-2 pt-4">
+      <p v-if="source" class="text-caption-1 text-neutral-foreground-2">{{ t('transfer.waitHint') }}</p>
+      <DeviceIdHint v-else-if="deviceIdUnavailable" />
+      <div v-else-if="desktop" class="mt-1 border-t border-neutral-stroke-2 pt-4">
         <PairOption v-model="pairReceive" :disabled="submitting" />
       </div>
-      <AppSwitch v-else-if="!desktop && !source" v-model="pairReceive" :label="t('transfer.pairOption')" :description="t('transfer.pairHint')" :disabled="submitting" />
+      <AppSwitch v-else v-model="pairReceive" :label="t('transfer.pairOption')" :description="t('transfer.pairHint')" :disabled="submitting" />
     </AppCard>
 
     <AppCard>

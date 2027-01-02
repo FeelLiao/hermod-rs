@@ -101,15 +101,21 @@ pub enum Command {
     Rx(RxArgs),
     #[command(about = "Extract a received tar.zst archive offline, keeping the original")]
     Export(ExportArgs),
-    #[command(about = "Fetch and pin a signaling server's SPKI fingerprint")]
+    #[command(about = "Verify both WSS routes with HTTPS trust or an explicit TLS fingerprint")]
     Trust(TrustArgs),
-    #[command(about = "Start the signaling and NAT helper service")]
+    #[command(about = "Start the WSS signaling service")]
     Serve(ServeArgs),
     #[command(about = "Manage this device identity and paired contacts")]
     Device(DeviceArgs),
 }
 #[derive(Args, Debug, Default)]
 pub struct NetworkArgs {
+    #[arg(
+        long,
+        global = true,
+        help = "Try one extra negotiated UDP port after six seconds (both peers must opt in)"
+    )]
+    pub experimental_backup_port: bool,
     #[arg(short = 'm', long, global = true, value_parser = parse_mtu, help = "QUIC UDP payload cap: auto or 1200..1452 bytes [default: auto]")]
     pub mtu: Option<Mtu>,
     #[arg(
@@ -166,7 +172,8 @@ pub enum Streams {
 }
 impl NetworkArgs {
     fn explicit(&self) -> bool {
-        self.mtu.is_some()
+        self.experimental_backup_port
+            || self.mtu.is_some()
             || self.congestion.is_some()
             || self.profile.is_some()
             || self.streams.is_some()
@@ -201,6 +208,7 @@ impl NetworkArgs {
         };
         tuning.validate()?;
         let options = SessionOptions {
+            experimental_backup_port: self.experimental_backup_port,
             transport: if receiving {
                 None
             } else {
@@ -319,8 +327,37 @@ fn parse_size(text: &str) -> Result<u64, String> {
 fn parse_size_usize(text: &str) -> Result<usize, String> {
     usize::try_from(parse_size(text)?).map_err(|_| "size is too large for this platform".into())
 }
+fn parse_wait(input: &str) -> Result<std::time::Duration, String> {
+    let (digits, scale) = match input.as_bytes().last() {
+        Some(b's') => (&input[..input.len() - 1], 1),
+        Some(b'm') => (&input[..input.len() - 1], 60),
+        Some(b'h') => (&input[..input.len() - 1], 3600),
+        _ => (input, 1),
+    };
+    if !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("expected a positive integer with an optional s, m or h suffix".into());
+    }
+    digits
+        .parse::<u64>()
+        .ok()
+        .and_then(|n| n.checked_mul(scale))
+        .filter(|n| *n > 0 && *n <= 31_536_000)
+        .map(std::time::Duration::from_secs)
+        .ok_or_else(|| "expected a duration from 1s to 8760h".to_string())
+}
+fn parse_device_reference(input: &str) -> Result<String, String> {
+    if input.trim().is_empty() {
+        return Err("expected a paired device ID or name".into());
+    }
+    Ok(input.to_string())
+}
+
 #[derive(Args, Debug)]
 pub struct TxArgs {
+    #[arg(long, value_name = "DEVICE", value_parser=parse_device_reference, conflicts_with = "pair", help="Send only to this paired device ID or unique name")]
+    pub to: Option<String>,
+    #[arg(long, requires="to", conflicts_with="pair", value_parser=parse_wait, value_name="TIME", help="Limit waiting, e.g. 90s, 10m or 2h")]
+    pub wait_timeout: Option<std::time::Duration>,
     #[arg(required = true, num_args = 1.., help = "One file, text, or - for stdin. Multiple paths or a directory stream as tar.zst")]
     pub input: Vec<String>,
     #[arg(
@@ -356,13 +393,15 @@ pub struct ExportArgs {
 }
 #[derive(Args, Debug)]
 pub struct RxArgs {
+    #[arg(long, requires="from", conflicts_with="code", value_parser=parse_wait, value_name="TIME", help="Limit waiting for the paired sender, e.g. 10m")]
+    pub wait_timeout: Option<std::time::Duration>,
     #[arg(
         help = "Transfer code",
         required_unless_present = "from",
         conflicts_with = "from"
     )]
     pub code: Option<String>,
-    #[arg(long, value_name = "DEVICE", conflicts_with_all = ["code", "pair"], help = "Receive from a paired device ID or an unambiguous local remark")]
+    #[arg(long, value_name = "DEVICE", value_parser=parse_device_reference, conflicts_with_all = ["code", "pair"], help = "Receive from a paired device ID or an unambiguous local remark")]
     pub from: Option<String>,
     #[arg(
         long,
@@ -393,15 +432,55 @@ pub enum DeviceCommand {
     Remove { id: hermod_core::identity::DeviceId },
 }
 
+fn parse_fingerprint(input: &str) -> Result<String, String> {
+    if input.len() != 64 || !input.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("expected a SHA-256 SPKI fingerprint of 64 hex digits".into());
+    }
+    Ok(input.to_ascii_lowercase())
+}
 #[derive(Args, Debug)]
 pub struct TrustArgs {
+    #[arg(
+        long,
+        conflicts_with = "fingerprint",
+        help = "Private CA certificate bundle (PEM); hostname validation stays enabled"
+    )]
+    pub ca_cert: Option<std::path::PathBuf>,
+    #[arg(long,value_parser=parse_fingerprint,help="Also verify the service signing SPKI fingerprint (SHA-256 hex)")]
+    pub service_fingerprint: Option<String>,
+
     #[arg(help = "Server URL or host:port")]
     pub server: String,
-    #[arg(long, help = "Expected SPKI fingerprint (SHA-256 hex)")]
+    #[arg(long, value_parser=parse_fingerprint, help = "Expected TLS SPKI fingerprint (SHA-256 hex)")]
     pub fingerprint: Option<String>,
 }
 #[derive(Args, Debug)]
 pub struct ServeArgs {
+    #[arg(
+        long,
+        requires = "tls_key",
+        help = "Origin certificate chain (PEM), e.g. for Cloudflare Full (strict)"
+    )]
+    pub tls_cert: Option<std::path::PathBuf>,
+    #[arg(long, requires = "tls_cert", help = "Origin TLS private key (PEM)")]
+    pub tls_key: Option<std::path::PathBuf>,
+    #[arg(
+        long,
+        help = "Existing service signing key (P-256 PKCS#8 DER). Default: persistent server/service-key.der"
+    )]
+    pub service_key: Option<std::path::PathBuf>,
+    #[arg(
+        long,
+        default_value = "Hermod",
+        help = "Service name returned in signed WSS replies"
+    )]
+    pub service_name: String,
+    #[arg(
+        long,
+        help = "Trust CF-Connecting-IP only from this proxy IP or CIDR (repeatable)"
+    )]
+    pub trusted_proxy: Vec<hermod_core::server::TrustedProxy>,
+
     #[arg(
         short = 'p',
         long,
@@ -468,6 +547,7 @@ mod tests {
         let args = Cli::try_parse_from(["hermod", "tx", "text"]).unwrap();
         assert!(!args.network.explicit());
         let options = args.network.options(false, args.family()).unwrap();
+        assert!(!options.experimental_backup_port);
         assert_eq!(options.congestion, Congestion::Bbr);
         assert_eq!(options.tuning.chunk, 1024 * 1024);
         let args = Cli::try_parse_from([
@@ -520,6 +600,54 @@ mod tests {
         let Command::Rx(rx) = args.cmd else { panic!() };
         assert_eq!(rx.output, std::path::PathBuf::from("received"));
     }
+    #[test]
+    fn targeted_wait_durations_and_backup_port_reach_both_roles() {
+        let flag = "--experimental-backup-port";
+        for (value, seconds) in [
+            ("1", 1),
+            ("90s", 90),
+            ("10m", 600),
+            ("2h", 7200),
+            ("8760h", 31536000),
+        ] {
+            let tx = Cli::try_parse_from([
+                "hermod",
+                flag,
+                "tx",
+                "text",
+                "--to",
+                "Laptop",
+                "--wait-timeout",
+                value,
+            ])
+            .unwrap();
+            let rx = Cli::try_parse_from([
+                "hermod",
+                "rx",
+                "--from",
+                "Laptop",
+                "--wait-timeout",
+                value,
+                flag,
+            ])
+            .unwrap();
+            for args in [tx, rx] {
+                args.validate().unwrap();
+                let opts = args
+                    .network
+                    .options(matches!(args.cmd, Command::Rx(_)), args.family())
+                    .unwrap();
+                assert!(opts.experimental_backup_port);
+                let timeout = match args.cmd {
+                    Command::Tx(args) => args.wait_timeout,
+                    Command::Rx(args) => args.wait_timeout,
+                    _ => unreachable!(),
+                };
+                assert_eq!(timeout, Some(Duration::from_secs(seconds)));
+            }
+        }
+    }
+
     #[test]
     fn sizes_are_strict_and_checked() {
         for bad in [

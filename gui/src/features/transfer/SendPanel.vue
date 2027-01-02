@@ -4,13 +4,19 @@ import { useI18n } from "vue-i18n";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { AppButton, AppCard, AppIcon, AppSelect } from "@ui";
 import { formatBytes } from "@/ui/shared/format";
+import { activeDevices, deviceIdUnavailable, deviceOptions } from "@/stores/devices";
 import { appStore } from "@/stores/app";
 import PairOption from "./PairOption.vue";
+import DeviceIdHint from "@/features/devices/DeviceIdHint.vue";
 import { addItems, archive, clearSelection, compressionLevels, editingDisabled, removeItem, selection, startSend } from "./selection";
 
 const desktop = __HERMOD_PLATFORM__ === "windows";
 const { t } = useI18n();
 const empty = computed(() => selection.items.length === 0);
+const missingPeer = computed(() => !!selection.recipient && !activeDevices.value.some(d => d.id === selection.recipient));
+const destinations = computed(() => missingPeer.value
+  ? [...deviceOptions.value, { value: selection.recipient, label: t("transfer.unavailablePeer") }]
+  : deviceOptions.value);
 const folders = computed(() => selection.items.filter(item => item.directory).length);
 const summary = computed(() => {
   const files = selection.items.length - folders.value;
@@ -134,17 +140,25 @@ onBeforeUnmount(() => {
       <AppSelect :model-value="String(selection.zstdLevel)" :options="levels" :aria-label="t('transfer.compression')"
         :disabled="editingDisabled" :class="!desktop && 'w-full'" @update:model-value="value => selection.zstdLevel = Number(value)" />
     </div>
-    <div v-if="!empty" class="send-action flex flex-wrap items-center justify-between gap-3">
-      <span class="min-w-0 flex-[1_1_200px] text-caption-1 text-neutral-foreground-2">
+    <div v-if="!empty" class="send-action flex flex-wrap items-end justify-between gap-3">
+      <label v-if="destinations.length > 1" class="flex min-w-0 flex-col gap-1" :class="desktop ? 'flex-[1_1_220px]' : 'w-full'">
+        <span class="text-caption-1 text-neutral-foreground-2">{{ t('transfer.destination') }}</span>
+        <AppSelect v-model="selection.recipient" :options="destinations" :aria-label="t('transfer.destination')" :disabled="editingDisabled" />
+      </label>
+      <span v-else class="min-w-0 flex-[1_1_200px] self-center text-caption-1 text-neutral-foreground-2">
         {{ t(archive ? 'transfer.oneCode' : 'transfer.original') }}
       </span>
-      <AppButton variant="primary" :class="!desktop && 'w-full'" :disabled="editingDisabled" @click="startSend(selection.pair)">
+      <AppButton variant="primary" :class="!desktop && 'w-full'" :disabled="editingDisabled || missingPeer" @click="startSend(selection.pair)">
         <AppIcon :name="selection.retry ? 'refresh' : 'send'" />
-        {{ t(selection.submitting ? 'transfer.status.preparing' : selection.retry ? 'transfer.retry' : 'transfer.sendAction') }}
+        {{ t(selection.submitting ? 'transfer.status.preparing' : selection.recipient ? 'transfer.sendDirect' : selection.retry ? 'transfer.retry' : 'transfer.sendAction') }}
       </AppButton>
     </div>
-    <div class="border-t border-neutral-stroke-2 pt-3">
-      <PairOption v-model="selection.pair" :disabled="editingDisabled" />
+    <p v-if="selection.recipient" role="status" class="text-caption-1 text-neutral-foreground-2">
+      {{ t(missingPeer ? 'transfer.missingPeer' : 'transfer.recipientHint') }}
+    </p>
+    <div v-else class="border-t border-neutral-stroke-2 pt-3">
+      <DeviceIdHint v-if="deviceIdUnavailable" />
+      <PairOption v-else v-model="selection.pair" :disabled="editingDisabled" />
     </div>
   </AppCard>
 </template>

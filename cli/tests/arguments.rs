@@ -75,6 +75,30 @@ fn help_and_version_are_successful_stdout() {
     assert!(help.contains("auto, bbr, cubic, newreno"), "{help}");
     assert!(help.contains("auto, lan, wan"), "{help}");
     assert!(!help.contains("compatible"));
+    assert!(help.contains("WSS signaling service"), "{help}");
+    assert!(help.contains("--experimental-backup-port"), "{help}");
+    for (command, flags) in [
+        (
+            "serve",
+            &[
+                "--tls-cert",
+                "--tls-key",
+                "--service-key",
+                "--trusted-proxy",
+            ][..],
+        ),
+        (
+            "trust",
+            &["--ca-cert", "--service-fingerprint", "--fingerprint"],
+        ),
+        ("tx", &["--to", "--wait-timeout"]),
+        ("rx", &["--from", "--wait-timeout"]),
+    ] {
+        let text = String::from_utf8(sandbox.run(&[command, "--help"]).stdout).unwrap();
+        for flag in flags {
+            assert!(text.contains(flag), "{text}");
+        }
+    }
     let help = String::from_utf8(sandbox.run(&["rx", "--help"]).stdout).unwrap();
     assert!(help.contains("--output"));
     assert!(help.contains("[default: .]"));
@@ -96,6 +120,18 @@ fn invalid_arguments_fail_before_config_or_network() {
         vec!["--ipv6", "serve", "--ipv4"],
         vec!["tx"],
         vec!["tx", "--files"],
+        vec!["tx", "text", "--to", "Laptop", "--pair"],
+        vec!["tx", "text", "--to", " "],
+        vec!["rx", "--from", " "],
+        vec!["tx", "text", "--wait-timeout", "2h"],
+        vec!["tx", "text", "--pair", "--wait-timeout", "2h"],
+        vec!["rx", "1-a-b-c", "--wait-timeout", "10m"],
+        vec!["tx", "text", "--experimental-backup-port=true"],
+        vec!["serve", "--tls-cert", "chain.pem"],
+        vec!["serve", "--tls-key", "key.pem"],
+        vec!["serve", "--trusted-proxy", "::/0"],
+        vec!["trust", "localhost", "--fingerprint", "https"],
+        vec!["trust", "localhost", "--service-fingerprint", "1234"],
         vec!["tx", "--text", "a", "b"],
         vec!["tx", "--text", "--files", "a"],
         vec!["tx", "--text", "a", "--zstd-level", "1"],
@@ -148,6 +184,54 @@ fn invalid_arguments_fail_before_config_or_network() {
             String::from_utf8_lossy(&output.stderr)
         );
         usage(output);
+    }
+}
+
+#[test]
+fn wait_duration_limits_apply_to_both_paired_roles() {
+    let sandbox = Sandbox::new();
+    sandbox.config("not: [valid yaml");
+    for invalid in [
+        "0",
+        "0m",
+        "+1s",
+        "1.5h",
+        "2d",
+        "1m30s",
+        "8761h",
+        "31536001",
+        "18446744073709551615h",
+    ] {
+        usage(sandbox.run(&["tx", "text", "--to", "Laptop", "--wait-timeout", invalid]));
+        usage(sandbox.run(&["rx", "--from", "Laptop", "--wait-timeout", invalid]));
+    }
+}
+
+#[test]
+fn tls_trust_modes_conflict_and_backup_port_only_applies_to_transfers() {
+    let sandbox = Sandbox::new();
+    sandbox.config("not: [valid yaml");
+    let error = usage(sandbox.run(&[
+        "trust",
+        "localhost",
+        "--fingerprint",
+        &"ff".repeat(32),
+        "--ca-cert",
+        "root.pem",
+    ]));
+    assert!(
+        error.contains("--fingerprint") && error.contains("--ca-cert"),
+        "{error}"
+    );
+    let flag = "--experimental-backup-port";
+    for args in [
+        vec![flag, "serve"],
+        vec!["trust", "localhost", flag],
+        vec![flag, "export", "bundle.tar.zst"],
+        vec!["device", "id", flag],
+    ] {
+        let error = usage(sandbox.run(&args));
+        assert!(error.contains("only valid with tx/rx"), "{error}");
     }
 }
 
@@ -402,7 +486,11 @@ fn failures_are_logged_as_structured_errors_without_ansi() {
     assert!(text.contains("command failed"), "{text}");
     assert!(text.contains("trust"), "{text}");
     // 结构化与纯文本二选一，不能把同一条错误打印两遍。
-    assert_eq!(text.matches("未被信任").count(), 1, "{text}");
+    assert_eq!(
+        text.matches("untrusted WSS configuration").count(),
+        1,
+        "{text}"
+    );
     assert!(!text.contains('\u{1b}'), "ANSI escapes leaked: {text:?}");
 }
 

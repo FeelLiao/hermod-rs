@@ -14,6 +14,7 @@ use std::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PairingState {
+    Legacy,
     Pending,
     Active,
 }
@@ -67,9 +68,7 @@ struct Record {
 impl Record {
     fn pairing(&self) -> Result<Pairing> {
         let public_key = storage::decode_hex::<33>(&self.public_key)?;
-        if DeviceId::from_public_key(&public_key)? != self.device_id {
-            return Err(Error::Invalid("contact key/id mismatch"));
-        }
+        crate::identity::canonical_key(&public_key)?;
         validate_name(&self.name)?;
         validate_pairing_id(&self.pairing_id)?;
         if self.updated_at < self.created_at {
@@ -98,7 +97,7 @@ struct ContactsFile {
 }
 impl ContactsFile {
     fn validate(&self) -> Result<()> {
-        if self.version != 1 {
+        if self.version != 2 {
             return Err(Error::Invalid("unsupported contacts version"));
         }
         let mut ids = std::collections::HashSet::new();
@@ -162,10 +161,23 @@ impl Contacts {
         let mut stored = match &bytes {
             Some(bytes) => storage::parse_json(bytes)?,
             None => ContactsFile {
-                version: 1,
+                version: 2,
                 entries: Vec::new(),
             },
         };
+        let migrate = stored.version == 1;
+        if migrate {
+            for entry in &mut stored.entries {
+                if DeviceId::from_public_key(&entry.pairing()?.contact.public_key)?
+                    != entry.device_id
+                {
+                    return Err(Error::Invalid("legacy contact key/id mismatch"));
+                }
+                entry.state = PairingState::Legacy;
+                entry.secret = "00".repeat(32);
+            }
+            stored.version = 2;
+        }
         stored.validate()?;
         let previous =
             serde_json::to_vec(&stored).map_err(|_| Error::Invalid("serialization failed"))?;
@@ -173,7 +185,7 @@ impl Contacts {
         stored.validate()?;
         let changed = previous
             != serde_json::to_vec(&stored).map_err(|_| Error::Invalid("serialization failed"))?;
-        if bytes.is_none() || changed {
+        if migrate || bytes.is_none() || changed {
             storage::atomic_json(&path, &stored)?;
         }
         Ok(result)
@@ -205,7 +217,7 @@ impl Contacts {
             stored
                 .entries
                 .iter()
-                .find(|entry| entry.device_id == id)
+                .find(|entry| entry.device_id == id && entry.state != PairingState::Legacy)
                 .map(Record::pairing)
                 .transpose()
         })
@@ -265,9 +277,7 @@ impl Contacts {
         pairing_id: &str,
         secret: [u8; 32],
     ) -> Result<()> {
-        if DeviceId::from_public_key(&public_key)? != id {
-            return Err(Error::Invalid("contact key/id mismatch"));
-        }
+        crate::identity::canonical_key(&public_key)?;
         validate_name(name)?;
         validate_pairing_id(pairing_id)?;
         self.transaction(|stored| {
@@ -277,7 +287,8 @@ impl Contacts {
                 .find(|entry| entry.device_id == id || entry.pairing_id == pairing_id)
             {
                 let pairing = entry.pairing()?;
-                if entry.device_id == id
+                if entry.state != PairingState::Legacy
+                    && entry.device_id == id
                     && entry.pairing_id == pairing_id
                     && pairing.contact.public_key == public_key
                     && pairing.secret == secret
@@ -308,7 +319,7 @@ impl Contacts {
                 .iter_mut()
                 .find(|entry| entry.device_id == id)
                 .ok_or(Error::NotFound)?;
-            if entry.pairing_id != pairing_id {
+            if entry.state == PairingState::Legacy || entry.pairing_id != pairing_id {
                 return Err(Error::Conflict);
             }
             if entry.state == PairingState::Pending {

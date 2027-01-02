@@ -5,6 +5,16 @@ export interface TrustSettings {
   fingerprint: string | null;
 }
 
+export interface SignalProbe {
+  latencyMs: number;
+  name: string;
+  version: string;
+  protocol: number;
+  identityVerified: boolean;
+  httpsVerified: boolean;
+  deviceControl: boolean;
+}
+
 export interface NetworkSettings {
   ipFamily: "auto" | "v4" | "v6";
   mtu: string;
@@ -39,7 +49,7 @@ export interface DeviceInfo {
   name: string;
   createdAt: number;
   updatedAt: number;
-  /** pending | active */
+  /** pending | active | legacy */
   state: string;
 }
 
@@ -88,6 +98,11 @@ export interface TransferMetrics {
 }
 
 export interface TransferState {
+  peerDeviceId?: string | null;
+  waitingSinceMs?: number | null;
+  errorCode?: string | null;
+  stage?: "connecting" | "waiting" | "reconnecting" | "authenticating" | "direct" | "transferring" | null;
+  attempt?: number | null;
   metrics?: TransferMetrics | null;
   ipFamily?: "IPv4" | "IPv6" | null;
   direction: "send" | "receive" | null;

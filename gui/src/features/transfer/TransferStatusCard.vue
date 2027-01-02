@@ -1,34 +1,32 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
+import type { Router } from "vue-router";
 
 import { AppBadge, AppButton, AppCard, AppIcon, AppProgress, toast } from "@ui";
 import { commands } from "@/bridge/commands";
-import { formatBytes } from "@/ui/shared/format";
-import { isTransferBusy, resetTransfer, transferStore } from "@/stores/transfer";
+import { duration, formatBytes } from "@/ui/shared/format";
+import { peerLabel } from "@/stores/devices";
+import { appStore } from "@/stores/app";
+import { diagnosticReport, safeErrorCode, transferFailure } from "./failure";
+import { isTransferBusy, resetTransfer, transferStatusTitle as statusTitle, transferStore, waitingPaused } from "@/stores/transfer";
 
 import TransferMetrics from "./TransferMetrics.vue";
 import { selection } from "./selection";
 const { t } = useI18n();
-const failure = computed(()=>{
- const message = transferStore.error ?? "";
- if (/os error (28|112)\b|no space|disk full/i.test(message)) return t("stats.noSpace");
- if (/permission denied|access is denied|0x80070005|os error (5|13)\b/i.test(message)) return t("stats.denied");
- if (/timed out|timeout/i.test(message)) return t("stats.timeout");
- return "";
-});
+const peer = computed(() => transferStore.peerDeviceId ? peerLabel(transferStore.peerDeviceId) : "");
+const now = ref(Date.now());
+const waiting = computed(() => !!peer.value && (transferStore.phase === "preparing" || transferStore.phase === "waiting"));
+const waitingTime = computed(() => duration(Math.floor((now.value - (transferStore.waitingSinceMs ?? now.value)) / 1000) * 1000));
+watch(waiting, (active, _, cleanup) => {
+  if (!active || typeof window === "undefined") return;
+  now.value = Date.now();
+  const clock = window.setInterval(() => { now.value = Date.now(); }, 1000);
+  cleanup(() => window.clearInterval(clock));
+}, { immediate: true });
 const desktop = __HERMOD_PLATFORM__ === "windows";
 
 const busy = computed(() => isTransferBusy(transferStore.phase));
-const statusTitle = computed(() => {
-  if (transferStore.phase === "transferring") {
-    return t(transferStore.direction === "receive" ? "transfer.receiving" : "transfer.sending");
-  }
-  if (transferStore.phase === "completed") {
-    return t(transferStore.direction === "receive" ? "transfer.received" : "transfer.sent");
-  }
-  return t(`transfer.status.${transferStore.phase}`);
-});
 
 const phaseTone = computed<"neutral" | "accent" | "success" | "danger" | "warning">(() => {
   switch (transferStore.phase) {
@@ -39,7 +37,7 @@ const phaseTone = computed<"neutral" | "accent" | "success" | "danger" | "warnin
     case "completed":
       return "success";
     case "failed":
-      return "danger";
+      return waitingPaused.value ? "warning" : "danger";
     case "cancelled":
       return "warning";
     default:
@@ -83,11 +81,26 @@ async function copyCode(): Promise<void> {
   }
 }
 
-async function cancel(): Promise<void> {
+async function copyDiagnostic(): Promise<void> {
   try {
-    await commands.cancelTransfer();
-  } catch (error) {
-    toast.error(t("transfer.error", { error: String(error) }));
+    await navigator.clipboard.writeText(diagnosticReport(appStore.version, transferStore));
+    toast.success(t("common.copied"));
+  } catch {
+    toast.error(t("common.copyFailed"));
+  }
+}
+
+const stopping = ref(false);
+async function cancel(target?: { router: Router; route: string }): Promise<void> {
+  if (stopping.value) return;
+  stopping.value = true;
+  try {
+    const cancelled = await commands.cancelTransfer();
+    if (cancelled && target) await target.router.push(target.route);
+  } catch {
+    toast.error(t("transfer.cancelFailed"));
+  } finally {
+    stopping.value = false;
   }
 }
 
@@ -104,18 +117,44 @@ onBeforeUnmount(() => {
         <span>{{ statusTitle }}</span>
       </h2>
       <h2 v-else class="flex min-w-0 flex-1 items-center gap-2 text-base font-medium" role="status">
-        <AppIcon :name="busy ? 'transfer' : phaseTone === 'success' ? 'success' : phaseTone === 'danger' ? 'error' : 'x'" :size="24" />
+        <AppIcon :name="busy ? 'transfer' : phaseTone === 'success' ? 'success' : phaseTone === 'danger' ? 'error' : waitingPaused ? 'info' : 'x'" :size="24" />
         {{ statusTitle }}
       </h2>
     </template>
     <template #actions>
       <AppBadge v-if="transferStore.ipFamily && !transferStore.metrics" tone="neutral" class="shrink-0">{{ transferStore.ipFamily }}</AppBadge>
       <AppBadge v-if="!desktop && showBytes && progressValue !== null" :tone="phaseTone">{{ progressValue }}%</AppBadge>
-      <AppButton v-if="busy" variant="secondary" @click="cancel">{{ t('transfer.cancel') }}</AppButton>
+      <AppButton v-if="busy" variant="secondary" :disabled="stopping" @click="cancel()">{{ t('transfer.cancel') }}</AppButton>
       <button v-else type="button" class="h-icon-btn" :aria-label="t('common.close')" :title="t('common.close')" @click="resetTransfer">
         <AppIcon name="x" />
       </button>
     </template>
+
+    <div v-if="peer" class="flex min-w-0 flex-col gap-1">
+      <p class="flex min-w-0 flex-wrap items-center gap-2">
+        <AppIcon name="devices" :size="20" />
+        <bdi class="min-w-0 flex-[1_1_11rem] [overflow-wrap:anywhere] font-medium" :title="peer">{{ peer }}</bdi>
+        <span v-if="waiting && transferStore.waitingSinceMs" class="text-caption-1 tnum text-neutral-foreground-2">
+          {{ t('transfer.waitTime', { time: waitingTime }) }}
+        </span>
+      </p>
+      <p v-if="waiting && transferStore.stage === 'waiting'" class="text-body-1 text-neutral-foreground-2">
+        {{ t(transferStore.direction === 'receive' ? 'transfer.waitHint' : 'transfer.recipientHint') }}
+      </p>
+      <p v-if="!desktop && waiting" class="text-caption-1 text-neutral-foreground-2">{{ t('mobile.backgroundLimits') }}</p>
+      <details v-if="waiting && transferStore.stage === 'waiting'" class="mt-1 text-caption-1 text-neutral-foreground-2">
+        <summary class="cursor-pointer">{{ t('transfer.waitingHelp') }}</summary>
+        <p class="mt-1">{{ t('transfer.waitingHelpHint') }}</p>
+        <div class="mt-2 flex flex-wrap gap-2">
+          <AppButton v-if="transferStore.direction === 'receive'" variant="secondary" :disabled="stopping"
+            @click="cancel({ router: $router, route: '/transfer' })">{{ t('transfer.switchToSend') }}</AppButton>
+          <AppButton variant="text" :disabled="stopping" @click="cancel({ router: $router, route: '/devices' })">{{ t('transfer.managePairing') }}</AppButton>
+        </div>
+      </details>
+    </div>
+    <p v-if="busy && transferStore.stage === 'reconnecting'" class="text-body-1 text-neutral-foreground-2">
+      {{ t('transfer.reconnecting', { count: transferStore.attempt }) }}
+    </p>
 
     <div v-if="transferStore.fileName && !transferStore.receipt" class="flex min-w-0 items-center gap-2 text-neutral-foreground-2">
       <AppIcon name="file" :size="20" />
@@ -123,7 +162,7 @@ onBeforeUnmount(() => {
     </div>
     <Transition name="rise">
     <div
-      v-if="transferStore.phase === 'waiting' && transferStore.code"
+      v-if="!peer && transferStore.phase === 'waiting' && transferStore.code"
       class="flex flex-col items-center gap-3 rounded-fluent-lg bg-neutral-background-2 p-4 text-center"
     >
       <span class="f-caption-1 text-neutral-foreground-2">{{ t("transfer.yourCode") }}</span>
@@ -160,14 +199,27 @@ onBeforeUnmount(() => {
       {{ t(transferStore.direction === 'send' ? 'transfer.streamingSend' : 'transfer.streamingReceive') }}
     </p>
 
-    <div v-if="transferStore.phase === 'failed' && transferStore.error" class="h-notice h-notice--danger" role="alert">
-      <AppIcon name="error" :size="16" class="h-notice-icon" />
-      <span class="min-w-0 [overflow-wrap:anywhere]">{{ t("transfer.error", { error: transferStore.error }) }}</span>
+    <div v-if="waitingPaused" role="status" class="text-body-1">
+      <p>{{ transferFailure(transferStore.errorCode) }}</p>
+      <p class="mt-1">{{ t(transferStore.direction === 'send' ? 'transfer.reselectAfterPause' : 'transfer.confirmAfterPause') }}</p>
     </div>
+    <div v-else-if="transferStore.phase === 'failed'" class="h-notice h-notice--danger" role="alert">
+      <AppIcon name="error" :size="16" class="h-notice-icon" />
+      <span class="min-w-0 [overflow-wrap:anywhere]">{{ transferFailure(transferStore.errorCode) }}</span>
+    </div>
+    <AppButton v-if="transferStore.phase === 'failed' && transferStore.errorCode === 'PAIRING_CHANGED'"
+      variant="secondary" @click="$router.push('/devices')">{{ t('transfer.reviewPairing') }}</AppButton>
 
-    <p v-if="transferStore.phase === 'failed'" class="f-body-1 text-neutral-foreground-2">{{ failure || t("transfer.recovery") }}</p>
-    <p v-if="transferStore.phase === 'failed' && transferStore.direction === 'send' && selection.retry"
-      class="f-body-1 text-neutral-foreground-2">{{ t('transfer.retryHint') }}</p>
+    <details v-if="transferStore.phase === 'failed'" class="text-caption-1 text-neutral-foreground-2">
+      <summary class="cursor-pointer">{{ t('transfer.diagnosticDetails') }}</summary>
+      <p class="mt-1 [overflow-wrap:anywhere]">{{ safeErrorCode(transferStore.errorCode) }}
+        <template v-if="transferStore.stage"> · {{ t(`transfer.stages.${transferStore.stage}`) }}</template>
+        <template v-if="transferStore.attempt"> · {{ t('transfer.attempts', { count: transferStore.attempt }) }}</template>
+      </p>
+      <AppButton variant="text" @click="copyDiagnostic">{{ t('transfer.copyDiagnostic') }}</AppButton>
+    </details>
+    <p v-if="transferStore.phase === 'failed' && transferStore.direction === 'send' && selection.retry && !['RECEIPT_UNKNOWN', 'PAIRING_CHANGED'].includes(transferStore.errorCode ?? '')"
+      class="f-body-1 text-neutral-foreground-2">{{ t(selection.recipient ? 'transfer.retryDirectHint' : 'transfer.retryHint') }}</p>
 
   </AppCard>
 </template>

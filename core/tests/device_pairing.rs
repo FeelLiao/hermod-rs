@@ -17,13 +17,26 @@ fn load_identity(path: &std::path::Path) -> hermod_core::identity::Result<Identi
 
 #[tokio::test]
 async fn leaked_pairing_secret_does_not_authorize_a_different_device_identity() {
-    use hermod_core::{crypto::cpace::Role, session::device, signal::client};
+    for copy_id in [false, true] {
+        reject_different_signing_key(copy_id).await;
+    }
+}
+
+async fn reject_different_signing_key(copy_id: bool) {
+    use hermod_core::{
+        crypto::cpace::Role,
+        session::device,
+        signal::{client, device::DeviceError},
+    };
     let a_dir = common::temp_dir("pin-owner");
     let b_dir = common::temp_dir("pin-expected");
     let c_dir = common::temp_dir("pin-attacker");
     let a = load_identity(&a_dir).unwrap();
     let b = load_identity(&b_dir).unwrap();
     let c = load_identity(&c_dir).unwrap();
+    if copy_id {
+        c.bind_platform(b.device_id()).unwrap();
+    }
     let ac = Contacts::open(&a_dir).unwrap();
     let cc = Contacts::open(&c_dir).unwrap();
     let secret = [19; 32];
@@ -89,19 +102,27 @@ async fn leaked_pairing_secret_does_not_authorize_a_different_device_identity() 
         )
         .await
     };
-    tokio::pin!(owner, attacker);
-    let result = tokio::time::timeout(Duration::from_secs(30), async {
-        tokio::select! {
-            biased;
-            result = &mut owner => result,
-            _ = &mut attacker => panic!("attacker must not complete before owner rejects its identity"),
-        }
-    }).await.unwrap();
-    assert!(
-        matches!(result, Err(session::SessionError::Authentication(message)) if message.contains("pinned device identity"))
-    );
-    assert!(ac.find(c.device_id()).unwrap().is_none());
+    // The encrypted conflict notification can arrive at either side first.
+    // Both peers must refuse to produce an authenticated candidate.
+    let (owner, other) = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::join!(owner, attacker)
+    })
+    .await
+    .unwrap();
+    for result in [owner, other] {
+        assert!(
+            matches!(
+                result,
+                Err(session::SessionError::Device(DeviceError::PairingChanged))
+            ),
+            "unexpected result: {result:?}"
+        );
+    }
+    if !copy_id {
+        assert!(ac.find(c.device_id()).unwrap().is_none());
+    }
     let saved = ac.lookup(b.device_id()).unwrap();
+    assert_eq!(saved.contact().public_key, b.public_key());
     assert_eq!(saved.secret(), &secret);
     assert_eq!(saved.contact().pairing_id, pairing_id);
     relay.abort();

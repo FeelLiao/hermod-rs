@@ -1,11 +1,5 @@
-//! 信令服务器（Rust 版，对齐 Go `internal/server`）：WebSocket 信令中继 +
-//! `/cert` 证书下发 + 同端口 UDP 反射（见 [`reflector`]）。
-//!
-//! 文件数据**从不**经过服务器：它只中转加密的握手 blob（≤64 KiB/条、
-//! 每频道有 blob 条数上限）、观测客户端源地址（allocate/join 的 ok 应答）
-//! 并在 TLS 上服务 `/cert`（PEM，供 `hermod trust` 钉扎）。
-//! 线上格式（[`crate::signal::protocol`]）与 Go server 逐字节兼容，
-//! 两种实现可互换部署，客户端无感。
+//! WSS-only signaling. Both routes verify a service-info exchange before
+//! accepting channel operations or device identities. File bytes travel directly.
 //!
 //! 与 Go 的锁序对照：Go 在 `handleJoin`/`handleAllocate` 里**持锁写响应**，
 //! 因为 ready → ok → 入列必须原子——否则 sender 的 relay 可能在 receiver
@@ -16,7 +10,8 @@
 pub mod cert;
 mod devices;
 pub mod ratelimit;
-pub mod reflector;
+mod service;
+pub use service::{ServiceOptions, TrustedProxy};
 pub mod store;
 
 use std::collections::HashMap;
@@ -63,11 +58,8 @@ type WsSource = futures_util::stream::SplitStream<WsStream>;
 pub struct Server {
     limits: ServerLimits,
     store: Arc<MemoryStore>,
-    cert_rl: Arc<RateLimiter>,
     ws_rl: Arc<RateLimiter>,
     join_rl: Arc<RateLimiter>,
-    /// `/cert` 端点响应体（PEM）；空串时端点返回 404（与 Go 一致）。
-    cert_pem: String,
     next_conn_id: AtomicU64,
     waiters: Mutex<HashMap<u16, Vec<Waiter>>>,
     devices: devices::Devices,
@@ -110,22 +102,40 @@ pub fn tls_acceptor(cert: &cert::ServerCert) -> Result<tokio_rustls::TlsAcceptor
     Ok(tokio_rustls::TlsAcceptor::from(Arc::new(config)))
 }
 
+/// Operate behind a WSS proxy using an explicitly configured origin chain and key.
+pub fn origin_tls_acceptor(
+    cert_file: &std::path::Path,
+    key_file: &std::path::Path,
+) -> io::Result<tokio_rustls::TlsAcceptor> {
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
+    let certs = CertificateDer::pem_file_iter(cert_file)
+        .map_err(io::Error::other)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(io::Error::other)?;
+    let key = PrivateKeyDer::from_pem_file(key_file).map_err(io::Error::other)?;
+    let config =
+        rustls::ServerConfig::builder_with_provider(crate::transport::quic::auth::provider())
+            .with_safe_default_protocol_versions()
+            .map_err(io::Error::other)?
+            .with_no_client_auth()
+            .with_single_cert(certs, key)
+            .map_err(io::Error::other)?;
+    Ok(tokio_rustls::TlsAcceptor::from(Arc::new(config)))
+}
+
 impl Server {
-    /// 新建服务器；`cert_pem` 为空时 `/cert` 返回 404（与 Go 一致）。
+    /// 新建服务器。
     pub fn new(
         limits: ServerLimits,
         store: Arc<MemoryStore>,
         rate_limit: f64,
         rate_burst: f64,
-        cert_pem: String,
     ) -> Arc<Self> {
         Arc::new(Self {
             limits,
             store,
-            cert_rl: Arc::new(RateLimiter::new(rate_limit, rate_burst)),
             ws_rl: Arc::new(RateLimiter::new(rate_limit, rate_burst)),
             join_rl: Arc::new(RateLimiter::new(rate_limit, rate_burst)),
-            cert_pem,
             next_conn_id: AtomicU64::new(0),
             waiters: Mutex::new(HashMap::new()),
             devices: devices::Devices::default(),
@@ -137,8 +147,12 @@ impl Server {
         self: Arc<Self>,
         listener: TcpListener,
         acceptor: tokio_rustls::TlsAcceptor,
-        reflector: Option<reflector::ReflectorHandle>,
+        service: Option<ServiceOptions>,
     ) -> io::Result<()> {
+        let service = Arc::new(match service {
+            Some(s) => s,
+            None => ServiceOptions::ephemeral()?,
+        });
         let this = self.clone();
         let gc = tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_secs(60));
@@ -152,16 +166,14 @@ impl Server {
                 }
                 if round.is_multiple_of(10) {
                     let stale = Duration::from_secs(30 * 60);
-                    this.cert_rl.cleanup(stale);
                     this.ws_rl.cleanup(stale);
                     this.join_rl.cleanup(stale);
                 }
             }
         });
 
-        let result = self.accept_loop(listener, acceptor).await;
+        let result = self.accept_loop(listener, acceptor, service).await;
         gc.abort();
-        drop(reflector);
         result
     }
 
@@ -169,11 +181,12 @@ impl Server {
         self: &Arc<Self>,
         listener: TcpListener,
         acceptor: tokio_rustls::TlsAcceptor,
+        service: Arc<ServiceOptions>,
     ) -> io::Result<()> {
         loop {
             let (tcp, _) = listener.accept().await?;
             let this = self.clone();
-            tokio::spawn(this.serve_conn(tcp, acceptor.clone()));
+            tokio::spawn(this.serve_conn(tcp, acceptor.clone(), service.clone()));
         }
     }
 
@@ -181,6 +194,7 @@ impl Server {
         self: Arc<Self>,
         tcp: tokio::net::TcpStream,
         acceptor: tokio_rustls::TlsAcceptor,
+        service: Arc<ServiceOptions>,
     ) {
         let remote = match tcp.peer_addr() {
             Ok(addr) => addr,
@@ -220,6 +234,16 @@ impl Server {
                     .await;
                     return;
                 }
+                let Some(remote) = service.client_addr(remote, head.forwarded) else {
+                    let _ = write_http_response(
+                        &mut io,
+                        400,
+                        b"missing or invalid client address",
+                        None,
+                    )
+                    .await;
+                    return;
+                };
                 if !self.ws_rl.allow(remote) {
                     crate::log_warn!(remote = %remote, "request rate-limited");
                     let _ = write_http_response(&mut io, 429, b"too many requests", None).await;
@@ -242,31 +266,23 @@ impl Server {
                         return;
                     }
                 };
+                let mut ws = ws;
+                if !matches!(
+                    tokio::time::timeout(
+                        Duration::from_secs(10),
+                        service.identify(&mut ws, &head.path, &head.host)
+                    )
+                    .await,
+                    Ok(Some(true))
+                ) {
+                    return;
+                }
                 if head.path == "/device" {
                     let conn_id = self.next_conn_id.fetch_add(1, Ordering::Relaxed);
                     self.devices.serve(&self, ws, conn_id).await;
                 } else {
                     self.serve_client(ws, remote).await;
                 }
-            }
-            ("GET", "/cert") => {
-                if !self.cert_rl.allow(remote) {
-                    crate::log_warn!(remote = %remote, "cert endpoint rate-limited");
-                    let _ = write_http_response(&mut io, 429, b"too many requests", None).await;
-                    return;
-                }
-                if self.cert_pem.is_empty() {
-                    let _ =
-                        write_http_response(&mut io, 404, b"certificate not available", None).await;
-                    return;
-                }
-                let _ = write_http_response(
-                    &mut io,
-                    200,
-                    self.cert_pem.as_bytes(),
-                    Some("application/x-pem-file"),
-                )
-                .await;
             }
             _ => {
                 let _ = write_http_response(&mut io, 404, b"not found", None).await;
@@ -690,6 +706,8 @@ pub struct RequestHead {
     method: String,
     path: String,
     has_origin: bool,
+    host: String,
+    forwarded: Option<std::net::IpAddr>,
 }
 
 const HEAD_MAX: usize = 16 * 1024;
@@ -724,22 +742,52 @@ async fn read_request_head(io: &mut TlsStream) -> io::Result<RequestHead> {
 
 /// 解析请求头：请求行的方法/路径 + 是否带 Origin（大小写不敏感）。
 fn parse_head(raw: Vec<u8>) -> io::Result<RequestHead> {
-    let text = std::str::from_utf8(&raw)
+    let boundary = raw
+        .windows(4)
+        .position(|v| v == b"\r\n\r\n")
+        .unwrap_or(raw.len());
+    let text = std::str::from_utf8(&raw[..boundary])
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "non-utf8 header"))?;
     let mut lines = text.split("\r\n");
     let request_line = lines.next().unwrap_or("");
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or("").to_string();
     let path = parts.next().unwrap_or("").to_string();
-    let has_origin = lines.any(|line| {
-        let (name, _) = line.split_once(':').unwrap_or(("", ""));
-        name.trim().eq_ignore_ascii_case("origin")
-    });
+    let mut has_origin = false;
+    let mut host = String::new();
+    let mut forwarded = None;
+    let mut seen_forwarded = false;
+    for line in lines {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        if name.eq_ignore_ascii_case("origin") {
+            has_origin = true;
+        } else if name.eq_ignore_ascii_case("host") {
+            if !host.is_empty() {
+                return Err(io::Error::other("duplicate Host"));
+            }
+            let authority = value
+                .trim()
+                .parse::<tokio_tungstenite::tungstenite::http::uri::Authority>()
+                .map_err(|_| io::Error::other("invalid Host"))?;
+            host = authority.host().to_owned();
+        } else if name.eq_ignore_ascii_case("cf-connecting-ip") {
+            forwarded = if seen_forwarded {
+                None
+            } else {
+                value.trim().parse().ok()
+            };
+            seen_forwarded = true;
+        }
+    }
     Ok(RequestHead {
         raw,
         method,
         path,
         has_origin,
+        host,
+        forwarded,
     })
 }
 
@@ -846,6 +894,24 @@ mod tests {
         let head = parse_head(raw.to_vec()).unwrap();
         assert!(!head.has_origin, "非 Origin 头不能误判");
         assert_eq!(head.path, "/ws");
+    }
+
+    #[test]
+    fn proxy_headers_require_one_host_and_one_ip() {
+        let host = "GET /device HTTP/1.1\r\nHost: relay.example:443\r\n";
+        let ip = "CF-Connecting-IP: 2001:db8::7\r\n";
+        let head = parse_head(format!("{host}{ip}\r\n").into_bytes()).unwrap();
+        assert_eq!(head.host, "relay.example");
+        assert_eq!(head.forwarded, Some("2001:db8::7".parse().unwrap()));
+        for invalid in [format!("{ip}{ip}"), "cf-connecting-ip: x\r\n".into()] {
+            assert_eq!(
+                parse_head(format!("{host}{invalid}\r\n").into_bytes())
+                    .unwrap()
+                    .forwarded,
+                None
+            );
+        }
+        assert!(parse_head(format!("{host}Host: other.example\r\n\r\n").into_bytes()).is_err());
     }
 
     #[test]

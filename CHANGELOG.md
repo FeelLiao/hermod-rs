@@ -6,6 +6,22 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Choose a paired recipient for one transfer, or start waiting before the sender selects a file. Both sides can reconnect while waiting. The CLI accepts `tx --to`, `rx --from` and an optional `--wait-timeout`.
+- Show connection stages, retry attempts, pairing changes and steps to resolve network failures. Android explains when a background wait was interrupted and requires a new confirmation.
+- Retry UDP probes from the advertised socket over four seconds. Both CLI peers can opt into one additional negotiated port with `--experimental-backup-port`.
+
+### Changed
+
+- Version 0.6 requires signaling protocol v2 on both clients and the server. The built-in service uses WSS on port 443 with HTTPS certificate verification and a separate signed service identity. The P2P address preference applies only to the data connection.
+- Use a Hermod-specific device ID derived from Windows, Android or Linux platform information. Signing keys remain independent. Existing contacts keep their labels and require pairing again.
+- Code-only sessions now confirm readiness before QUIC starts. A paired device cannot claim a transfer sent by code.
+
+### Removed
+
+- The signaling server no longer listens for UDP or serves a public certificate endpoint. File data still travels directly between peers over QUIC.
+
 ## [0.5.8] - 2027-01-01
 
 ### Added

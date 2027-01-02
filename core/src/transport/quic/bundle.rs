@@ -12,7 +12,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::net::Ipv6Addr;
 
 /// 当前 QUIC endpoint 格式版本。
-pub const QUIC_ENDPOINT_VERSION: u8 = 1;
+pub const QUIC_ENDPOINT_VERSION: u8 = 2;
 
 /// QUIC 端点清单。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -21,6 +21,9 @@ pub struct QuicEndpoint {
     pub version: u8,
     /// QUIC endpoint 绑定的 UDP 端口。
     pub udp_port: u16,
+    /// One reserved port, valid only for the same authenticated address set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_port: Option<u16>,
     /// 本机 IPv6 候选地址（serde 不支持 `std::net` 类型，用字符串数组）。
     #[serde(
         serialize_with = "serialize_ipv6_list",
@@ -75,6 +78,7 @@ mod tests {
         QuicEndpoint {
             version: QUIC_ENDPOINT_VERSION,
             udp_port: 4433,
+            backup_port: None,
             ipv4_candidates: Vec::new(),
             ipv6_candidates: vec!["2001:db8::1".parse().unwrap(), "fd00::1".parse().unwrap()],
             cert_fingerprint: [0x11; 32],

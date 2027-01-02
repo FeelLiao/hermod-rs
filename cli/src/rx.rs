@@ -44,26 +44,39 @@ pub async fn run(
     let cfg = config::load().map_err(util::boxed)?;
 
     verbosity::debug(format!("server_url={}", cfg.server_url));
-    let mut rx = tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
+    let limit = if args.from.is_some() {
+        args.wait_timeout
+    } else {
+        Some(HANDSHAKE_TIMEOUT)
+    };
+    let mut rx = util::with_wait_limit(limit, async {
         if let Some(target) = &args.from {
             let dir = config::dir();
             let target = target.clone();
             let (identity, contacts, peer) = tokio::task::spawn_blocking(move || {
-                let identity = hermod_core::identity::Identity::load_or_create(&dir)?;
+                let identity = util::paired_identity(&dir)?;
                 let contacts = hermod_core::contacts::Contacts::open(&dir)?;
                 let peer = contacts.resolve(&target)?;
                 Ok::<_, hermod_core::identity::Error>((identity, contacts, peer))
             })
             .await??;
             Ok::<_, Box<dyn std::error::Error>>(
-                session::receiver_device_session(&cfg, &peer, &opts, &identity, &contacts).await?,
+                session::receiver_device_session_with_status(
+                    &cfg,
+                    &peer,
+                    &opts,
+                    &identity,
+                    &contacts,
+                    util::wait_status,
+                )
+                .await?,
             )
         } else {
             let code = args.code.as_deref().ok_or("transfer code is required")?;
             if args.pair {
                 let dir = config::dir();
                 let (identity, contacts) = tokio::task::spawn_blocking(move || {
-                    let identity = hermod_core::identity::Identity::load_or_create(&dir)?;
+                    let identity = util::paired_identity(&dir)?;
                     let contacts = hermod_core::contacts::Contacts::open(&dir)?;
                     Ok::<_, hermod_core::identity::Error>((identity, contacts))
                 })
@@ -78,8 +91,7 @@ pub async fn run(
             }
         }
     })
-    .await
-    .map_err(|_| "handshake timed out")??;
+    .await??;
     // 连接已建立：把中止句柄交给 Ctrl+C 处理器（取消时对端立刻收到 RST）。
     if let Ok(mut s) = abort_slot.lock() {
         *s = Some(rx.conn.abort_handle());

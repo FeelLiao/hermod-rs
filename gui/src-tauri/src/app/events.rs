@@ -24,6 +24,11 @@ pub enum TransferDirection {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TransferStatePayload {
+    pub error_code: Option<&'static str>,
+    pub stage: Option<&'static str>,
+    pub attempt: u32,
+    pub peer_device_id: Option<String>,
+    pub waiting_since_ms: Option<u64>,
     pub metrics: Option<super::metrics::Metrics>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ip_family: Option<&'static str>,

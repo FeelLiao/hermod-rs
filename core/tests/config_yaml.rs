@@ -151,7 +151,7 @@ fn malformed_wrong_type_and_multiple_documents_are_errors_not_defaults() {
 fn conflicting_or_invalid_active_fingerprints_fail_without_overwriting_file() {
     let file = ConfigFile::new();
     file.write(&format!(
-        "server_url: relay\ntrusted_servers:\n  relay: '{}'\n  'wss://relay:4376': '{}'\n",
+        "server_url: relay\ntrusted_servers:\n  relay: '{}'\n  'wss://relay:443': '{}'\n",
         "ab".repeat(32),
         "cd".repeat(32)
     ));

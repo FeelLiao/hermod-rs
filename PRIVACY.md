@@ -4,7 +4,7 @@
 
 ## 简体中文
 
-本次更新日期为 2027 年 1 月 1 日。
+本次更新日期为 2027 年 1 月 2 日。
 
 本政策适用于 FeelLiao 发布的 HermodTransfer（Microsoft Store ID：`9PMPWN3HMR3M`），
 以及同一项目的 Hermod 桌面端、Android 端和命令行客户端。下文“应用”指这些客户端，
@@ -12,7 +12,7 @@
 
 ### 1. 应用如何工作
 
-应用通过传输码让两台设备建立加密的 IPv4 局域网或 IPv6 点对点连接，用于发送你选择的文件或输入的文本。
+应用通过传输码或双方选择的已配对设备建立加密的 IPv4 局域网或 IPv6 点对点连接，用于发送你选择的文件或输入的文本。
 信令服务器协助双方配对和交换连接信息；文件内容在两台设备之间直传，不经过信令服务器中转。
 应用不要求注册账户。我们没有在应用中集成广告、用户行为分析，或自动向开发者上传日志、文件及崩溃报告的功能。
 这不表示应用“完全不处理个人信息”：你选择的内容、文件名和连接地址本身可能包含个人信息。
@@ -21,21 +21,23 @@
 
 - **发送和接收内容**：应用读取你选择的文件、输入的文本，或 CLI 接收的标准输入，并处理文件名、大小、内容类型和 SHA-256 摘要，用于传输、进度显示、完整性校验及保存。接收方会得到内容及传输所需的文件元数据。
 - **连接数据**：应用处理本机与对端的 IP 地址、端口、传输码、配对频道编号、协议和握手数据，用于找到对方、验证双方掌握相同传输码并建立连接。对端可以获知建立直连所需的网络地址；传输码不是实名身份认证。
-- **设备身份**：应用在本地保存配对密钥和联系人记录，按设备连接时使用公钥派生的标识进行路由。Windows 还读取发布者范围内的 WinRT 设备 ID 和网卡地址供界面显示。WinRT ID 不用于配对。隐藏底栏信息不会向对端隐藏网络地址。
+- **设备 ID**　应用在本机读取 Windows 的 WinRT 发布者范围标识、Android 的 `ANDROID_ID` 或 Linux 的 `machine-id`，结合平台和 Hermod 应用范围生成 32 位十六进制设备 ID。系统原始值留在本机。派生 ID 用于显示、配对和按设备收发，有可能跨重装和不同服务器关联同一设备。系统标识不可用时仍可用普通传输码收发。
+- **配对信息**　应用在本机保留签名私钥、已配对设备的 ID 和公钥、配对秘密与本机备注。双方使用配对秘密和按发送、接收顺序排列的公钥生成路由标记，供服务器匹配同一次定向收发。设备 ID 或标记本身不足以通过对端认证。隐藏界面上的 ID 或地址只影响显示。
 - **本地偏好及授权**：应用按平台保存语言、主题、网络参数、日志等级、信令服务器地址、信任指纹、导出路径或 Android 授权 URI。
-- **本地诊断**　图形客户端记录传输阶段、大小、延迟和错误类别等信息。诊断日志在写入内存前会过滤连接地址、路径、文件名和传输码等字段，复制时使用相同的内容。CLI 详细日志可能包含地址、频道编号和路径，请先检查再分享。应用不会自动上传日志。
+- **本地诊断**　图形客户端记录传输阶段、大小、延迟和错误类别等信息。诊断日志在写入内存前会过滤连接地址、路径、文件名和传输码等字段。失败卡片单独提供脱敏诊断，复制内容仅包括可用的版本、阶段、IP 版本、重试次数和错误代码。CLI 详细日志可能包含地址、频道编号和路径，请先检查再分享。应用不会自动上传日志。
 - **你主动发送的反馈**：如果你通过邮件或 GitHub 联系我们，我们会收到你的邮箱地址或 GitHub 账号，以及你提供的问题描述和附件，用于回复、排错和处理隐私请求。请仅提供处理问题所需的信息。
 
 ### 3. 信令服务器和其他接收方
 
-默认信令地址是 `wss://oracle.feelt.dpdns.org:4376`。这是第三方服务，并非由本应用发布者管理。
-服务器能够看到你的连接来源地址、配对频道编号、请求时间和信令消息；它中继密码协商消息，以及加密的端点与文件预告信息（文件名、类型、大小）。
-客户端不会向信令服务器直接发送传输码的密码单词、明文文件内容或文本正文。
-我们无法确认该第三方服务器的实际日志内容、保存期限或服务器所在地，因此不承诺其“零日志”或立即删除数据。
-你可以在设置中改用自行信任的兼容信令服务器，并独立核对其指纹和隐私安排。
-获取或验证自定义服务器指纹也会连接该服务器，使其看到连接来源地址。
+0.6.0 客户端的默认信令地址是 `wss://oracle.feelt.dpdns.org:443`。这是第三方服务，并非由本应用发布者管理。
+信令服务和终止 TLS 连接的反向代理（如启用的 Cloudflare 代理）可以看到各自收到的连接来源地址、请求时间、频道编号和外层信令消息。
+按设备收发时，它们还可看到派生设备 ID、签名公钥、收发方向、路由标记、任务标识和等待续期等信息，可能据此关联通信双方及多次活动。
+等待期间，客户端会定期续期，断线后可能自动重新登记。本次等待仅授权接收一次，用户可取消。
+端点和文件预告（文件名、类型、大小等）在设备之间加密。信令服务及代理无需获取配对秘密、私钥、传输码中的密码单词、明文文件内容或文本正文。
+我们无法确认第三方服务及代理的实际日志内容、保存期限或服务器所在地，无法承诺零日志或立即删除数据。
+你可以在设置中改用自行信任的兼容信令服务器，并核实其隐私安排。检查连接或获取指纹也会连接该服务并暴露连接来源地址。
 
-文件及文本会发送给掌握完整传输码并成功连接的对端。请只与预期接收方分享传输码；
+文件及文本会发送给掌握完整传输码并成功连接的对端，或你选定并通过认证的已配对设备。请只与预期接收方分享传输码。
 对方收到内容后可能自行保存或转发，应用无法远程撤回或删除对方的副本。
 连接数据可能发送到信令服务器所在国家或地区，文件会发送到接收方所在地区；应用不限制这些服务或设备的地理位置。
 
@@ -50,12 +52,13 @@ Microsoft Store、操作系统、系统文件选择器、剪贴板或备份服�
 - **文件夹与传输包**　选中的目录会递归发送，包括可读取的隐藏文件。接收端只保存压缩包。选择解包导出后才会还原文件和目录，原包继续保留。
 - **临时数据**　CLI 发送标准输入前会先暂存内容。Android 在私有缓存中保存选择项的名称和占位文件。单文件发送会缓存所选文件，批量发送按需读取，文档提供者无法报告长度时可能临时缓存当前文件。Android 解包导出时会先在应用缓存还原内容，再写入授权目录。接收和导出时均可能写入临时数据，异常退出可能留下未清理的内容。
 - **设置和授权**：配置、信任记录及默认位置保留在设备上，直到你修改或清除相应数据。Android 的持久化目录授权由系统保管。卸载或重置后的残留、备份和同步副本取决于相应平台，不能承诺安全擦除。
+- **设备与配对记录**　签名私钥随本地身份数据保存。应用保留配对记录直到你移除联系人或清除对应数据。升级后旧版联系人保留备注，标为旧版，需重新配对。移除联系人只撤销本机信任，对端仍保有自己的记录。重装后即使 ID 一致，丢失密钥也需重新配对。
 - **日志和当前任务**　发送失败后，图形客户端会暂时保留已选项目及其读取授权供重试，用户可以清空选择。GUI 诊断日志保存在进程内存中，最多保留最近 500 条，退出进程后不再由该内存缓冲保存。当前任务状态主要保存在内存中。CLI 输出、终端历史、你保存的日志以及操作系统生成的诊断文件，由你和相应系统管理。
 - **联系记录**：我们仅在回复问题、处理请求及满足适用法律要求所必需的期间保留你主动提交的联系记录。你可以通过下方邮箱询问或请求删除。第三方信令服务的记录不由我们控制。
 
 ### 5. 安全措施及其边界
 
-信令连接采用 TLS 和服务器公钥指纹校验；双方通过传输码或已保存的配对关系认证，使用 QUIC 加密传输。
+信令使用 WSS。默认校验 HTTPS 证书，并验证内置服务的签名。自建服务也可采用独立核实的 TLS 公钥指纹。双方通过传输码或已保存的配对关系认证，使用 QUIC 加密传输。
 应用使用 SHA-256 检查传输完整性。这些措施保护传输过程，不能阻止已获授权的接收方使用收到的内容。
 “私有收件箱”指应用的数据目录，并不表示文件经过应用额外的静态加密。
 本地文件、缓存和设置依赖操作系统的权限和设备安全措施；请保护设备和传输码。
@@ -93,7 +96,7 @@ Android 在传输期间使用数据同步前台服务。允许通知后，可在
 
 ## English
 
-Last updated January 1, 2027.
+Last updated January 2, 2027.
 
 This policy covers HermodTransfer, published by FeelLiao (Microsoft Store ID:
 `9PMPWN3HMR3M`), and the same project's Hermod desktop, Android and command-line
@@ -102,7 +105,7 @@ Privacy contact: [feel2027@outlook.com](mailto:feel2027@outlook.com).
 
 ### 1. How the app works
 
-The app uses a transfer code to establish an encrypted IPv4 LAN or IPv6 peer-to-peer connection
+The app uses a transfer code or a pairing selected by both devices to establish an encrypted IPv4 LAN or IPv6 peer-to-peer connection
 for a file you select or text you enter. A signaling server helps pair devices and
 exchange connection information. File contents travel directly between the devices,
 not through the signaling server. No app account is required. We have not integrated
@@ -114,26 +117,32 @@ selected content, filenames and network addresses can themselves be personal inf
 
 - **Content sent or received:** the app reads selected files, entered text or CLI standard input, and processes filenames, sizes, content types and SHA-256 digests to transfer, show progress, verify integrity and save data. The recipient receives the content and file metadata needed for the transfer.
 - **Connection data:** local and peer IP addresses, ports, transfer codes, pairing channel numbers, protocol choices and handshake data are processed to find a peer, verify possession of the same code and connect. Peers learn network addresses needed for direct communication. A transfer code does not verify a person's real-world identity.
-- **Device identity:** the app stores a local key pair and contact records for pairing. Device routing uses public-key identifiers. Windows also reads a publisher-scoped WinRT ID and adapter addresses for display. The WinRT ID is not used for pairing. Hiding the status bar details does not conceal network addresses from peers.
+- **Device ID** — The app reads the publisher-scoped WinRT identifier on Windows, `ANDROID_ID` on Android or `machine-id` on Linux. It combines this with the platform and Hermod scope to derive a 32-character hexadecimal ID. The original value stays local. The derived ID appears in the app and is used for pairing and paired transfers. It may link the same device across reinstalls or servers. Ordinary code transfers remain available if the platform ID is unavailable.
+- **Pairing data** — The app stores a signing private key, paired device IDs and public keys, pairing secrets and local remarks. The peers derive a routing tag from their pairing secret and their public keys in sender–receiver order. The server uses the tag to match a send and a receive. A device ID or tag alone cannot authenticate a peer. Hiding an ID or address only changes the display.
 - **Local preferences and permissions:** depending on platform, the app stores language, theme, network tuning, log level, trusted server and fingerprint, and an export path or authorized Android URI.
-- **Local diagnostics** — The GUI records transfer stages, sizes, latency and error categories. It filters fields such as addresses, paths, filenames and transfer codes before storing log entries in memory. Copies use the same filtered entries. CLI output may include addresses, channel numbers or paths. Review it before sharing. The app does not automatically upload logs.
+- **Local diagnostics** — The GUI records transfer stages, sizes, latency and error categories. It filters fields such as addresses, paths, filenames and transfer codes before storing log entries in memory. The separate copy action on a failed transfer includes only available app version, stage, IP version, retry count and error code. CLI output may include addresses, channel numbers or paths. Review it before sharing. The app does not automatically upload logs.
 - **Feedback you send:** if you contact us by email or GitHub, we receive your email address or GitHub account and the description and attachments you provide, to respond, troubleshoot and handle privacy requests. Please provide only information needed to address the issue.
 
 ### 3. Signaling servers and other recipients
 
-The default signaling address is `wss://oracle.feelt.dpdns.org:4376`. This is a
-third-party service, not managed by the app publisher. The server can see connection
-source addresses, pairing channel numbers, request timing and signaling messages.
-It relays password-agreement messages and encrypted endpoint information and file offers (name, type and size). The client
-does not directly send the code's password words, plaintext file contents or message
-text to the signaling server. We cannot confirm that server's actual logging,
-retention periods or hosting location, and do not promise zero logging or immediate
-deletion by it. You can choose a compatible server you trust in Settings and
-independently check its fingerprint and privacy practices. Probing or verifying a
-custom server's fingerprint also connects to that server and exposes the source address.
+The default signaling address in 0.6.0 is `wss://oracle.feelt.dpdns.org:443`.
+A third party operates the service independently of the app publisher. The signaling
+service and any reverse proxy terminating TLS, such as Cloudflare when enabled, can see
+the source addresses they receive, request times, channel numbers and outer signaling messages.
+For paired transfers they can also see derived device IDs, signing public keys, transfer
+direction, routing tags, task identifiers and waiting renewals. This may link the peers
+and repeated activity. While waiting, clients renew their requests and may register
+again after disconnection. A receive request covers one transfer and can be cancelled.
+The devices encrypt endpoint details and file offers (name, type and size) end to end.
+The service and proxy do not need pairing secrets, private keys, password words from
+the transfer code, plaintext files or message text. We cannot confirm third-party
+logging, retention periods or hosting locations and cannot promise zero logging
+or immediate deletion. You can choose a compatible service in Settings and review
+its privacy practices. Connection checks and fingerprint requests also expose the
+source address to the service.
 
-Content is sent to the peer that possesses the complete code and successfully
-connects. Share the code only with your intended recipient. Recipients may keep or
+Content goes to a peer that connects with the complete code or to the authenticated
+paired device you selected. Share the code only with your intended recipient. Recipients may keep or
 forward received content; the app cannot remotely recall or delete their copies.
 Connection data may reach the country or region hosting the signaling server, and
 files reach the recipient's location. The app does not restrict their geographic locations.
@@ -152,12 +161,13 @@ the [GitHub Privacy Statement](https://docs.github.com/en/site-policy/privacy-po
 - **Folders and archives** include readable hidden files under the selected folders. The receiver saves the archive and extracts its contents only on request. Export keeps the original archive.
 - **Temporary data** includes staged CLI standard input, temporary downloads and export files. Android keeps selection names and placeholders in private cache. It stages a single file before sending and reads batch members on demand, temporarily caching a member if its length is unavailable. When extracting on Android, the app restores the folder in private cache before copying it to the authorized destination. An interrupted process may leave temporary data behind.
 - **Settings and authorizations:** configuration, trust records and destinations remain until changed or cleared. Android keeps persistent folder permissions in the system. Residual files, backups or synchronized copies after uninstall/reset depend on the platform; secure erasure is not promised.
+- **Devices and pairings** — The signing private key is kept with local identity data. Pairings remain until you remove the contact or clear the corresponding data. Upgrading preserves old contact remarks as legacy entries that require re-pairing. Removing a contact revokes local trust only. The other device retains its records. If keys are lost after a reinstall, you must pair again even if the ID is unchanged.
 - **Logs and current tasks** — After a failed send, the GUI retains the selection and access grants for retry until cleared or released. GUI diagnostic logs use an in-memory buffer of up to 500 recent entries, which is no longer retained by that buffer after process exit. Current task state is mainly held in memory. CLI output, terminal history, saved logs and OS-generated diagnostics are managed by you and the relevant systems.
 - **Contact records:** we retain correspondence you submit only as long as needed to answer questions, handle requests and meet applicable legal requirements. You can inquire or request deletion using the contact below. Third-party signaling records are outside our control.
 
 ### 5. Security and its limits
 
-Signaling uses TLS and server public-key fingerprint verification. Peers authenticate with a transfer code or a saved pairing and transfer data over QUIC.
+Signaling uses WSS. By default, clients verify the HTTPS certificate and the built-in service's signature. A self-hosted server can also use an independently verified TLS public key fingerprint. Peers authenticate with a transfer code or a saved pairing and transfer data over QUIC.
 SHA-256 verifies transfer integrity. These measures protect transfers, but do not
 prevent an authorized recipient from using received content. A “private inbox” is
 an app data directory, not additional app-level encryption at rest. Local files,

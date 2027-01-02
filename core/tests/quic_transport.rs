@@ -122,3 +122,160 @@ async fn quic_throughput() {
     tx_conn.shutdown().await.unwrap();
     rx_conn.shutdown().await.unwrap();
 }
+
+/// A loopback router drops traffic until a receiver-side outbound probe creates
+/// state. Only probes from the announced port may open that return path.
+#[tokio::test]
+async fn delayed_return_path_uses_the_advertised_port() {
+    for blocked_ms in [250, 500] {
+        let mut tx = loopback_transport();
+        let mut rx = loopback_transport();
+        let mut sender = QuicEndpoint::decode(&tx.prepare().await.unwrap()).unwrap();
+        let mut receiver = QuicEndpoint::decode(&rx.prepare().await.unwrap()).unwrap();
+        assert!(sender.backup_port.is_none() && receiver.backup_port.is_none());
+        let router = tokio::net::UdpSocket::bind("[::1]:0").await.unwrap();
+        let src = SocketAddrV6::new(Ipv6Addr::LOCALHOST, sender.udp_port, 0, 0);
+        let dst = SocketAddrV6::new(Ipv6Addr::LOCALHOST, receiver.udp_port, 0, 0);
+        let port = router.local_addr().unwrap().port();
+        sender.udp_port = port;
+        receiver.udp_port = port;
+        let route = tokio::spawn(async move {
+            let mut bytes = [0u8; 65535];
+            let mut first_probe = None;
+            let mut opened = false;
+            loop {
+                let (len, addr) = router.recv_from(&mut bytes).await.unwrap();
+                let packet = &bytes[..len];
+                if addr == dst.into() && packet == b"hermod-quic-pinhole" {
+                    let first = first_probe.get_or_insert_with(std::time::Instant::now);
+                    opened |= first.elapsed() >= Duration::from_millis(blocked_ms);
+                } else if opened && addr == src.into() {
+                    router.send_to(packet, dst).await.unwrap();
+                } else if opened && addr == dst.into() {
+                    router.send_to(packet, src).await.unwrap();
+                }
+            }
+        });
+        let mut tx_conn = tx
+            .establish(Role::Sender, &[0; 32], &receiver.encode().unwrap())
+            .await
+            .unwrap();
+        let mut rx_conn = rx
+            .establish(Role::Receiver, &[0; 32], &sender.encode().unwrap())
+            .await
+            .unwrap();
+        let (server, client) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(tx_conn.listen(), rx_conn.dial())
+        })
+        .await
+        .expect("delayed probe did not restore the return path");
+        server.unwrap();
+        client.unwrap();
+        route.abort();
+    }
+}
+
+#[tokio::test]
+async fn blocked_primary_uses_only_the_mutually_reserved_ports() {
+    let mut tx = loopback_transport();
+    let mut rx = loopback_transport();
+    tx.enable_backup_port(true);
+    rx.enable_backup_port(true);
+    let mut sender = QuicEndpoint::decode(&tx.prepare().await.unwrap()).unwrap();
+    let mut receiver = QuicEndpoint::decode(&rx.prepare().await.unwrap()).unwrap();
+    let blocked = std::net::UdpSocket::bind("[::1]:0").unwrap();
+    assert_ne!(sender.backup_port.unwrap(), sender.udp_port);
+    assert_ne!(receiver.backup_port.unwrap(), receiver.udp_port);
+    sender.udp_port = blocked.local_addr().unwrap().port();
+    receiver.udp_port = sender.udp_port;
+    let start = std::time::Instant::now();
+    let mut tx_conn = tx
+        .establish(Role::Sender, &[0; 32], &receiver.encode().unwrap())
+        .await
+        .unwrap();
+    let mut rx_conn = rx
+        .establish(Role::Receiver, &[0; 32], &sender.encode().unwrap())
+        .await
+        .unwrap();
+    let (server, client) = tokio::time::timeout(Duration::from_secs(12), async {
+        tokio::join!(tx_conn.listen(), rx_conn.dial())
+    })
+    .await
+    .expect("negotiated fallback did not connect");
+    let mut server = server.unwrap();
+    let mut client = client.unwrap();
+    assert!(start.elapsed() >= Duration::from_secs(6));
+    assert_eq!(
+        tx_conn.peer_addr().unwrap().port(),
+        receiver.backup_port.unwrap()
+    );
+    assert_eq!(
+        rx_conn.peer_addr().unwrap().port(),
+        sender.backup_port.unwrap()
+    );
+    server.write_all(b"ok").await.unwrap();
+    let mut got = [0; 2];
+    tokio::time::timeout(Duration::from_secs(2), client.read_exact(&mut got))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&got, b"ok");
+}
+
+#[tokio::test]
+async fn one_sided_backup_does_not_redirect_traffic() {
+    for (sender_opt, receiver_opt) in [(true, false), (false, true), (true, true)] {
+        let mut tx = loopback_transport();
+        let mut rx = loopback_transport();
+        tx.enable_backup_port(sender_opt);
+        rx.enable_backup_port(receiver_opt);
+        let sender = tx.prepare().await.unwrap();
+        let receiver = rx.prepare().await.unwrap();
+        let mut tx_conn = tx
+            .establish(Role::Sender, &[0; 32], &receiver)
+            .await
+            .unwrap();
+        let mut rx_conn = rx
+            .establish(Role::Receiver, &[0; 32], &sender)
+            .await
+            .unwrap();
+        let (server, client) = tokio::time::timeout(Duration::from_secs(4), async {
+            tokio::join!(tx_conn.listen(), rx_conn.dial())
+        })
+        .await
+        .expect("healthy primary must not wait for fallback");
+        server.unwrap();
+        client.unwrap();
+        assert_eq!(
+            tx_conn.peer_addr().unwrap().port(),
+            QuicEndpoint::decode(&receiver).unwrap().udp_port
+        );
+        assert_eq!(
+            rx_conn.peer_addr().unwrap().port(),
+            QuicEndpoint::decode(&sender).unwrap().udp_port
+        );
+    }
+}
+
+#[tokio::test]
+async fn cancelled_handshake_stops_probes_even_if_the_owner_is_alive() {
+    let blocked = tokio::net::UdpSocket::bind("[::1]:0").await.unwrap();
+    let mut rx = loopback_transport();
+    let mut peer = QuicEndpoint::decode(&rx.prepare().await.unwrap()).unwrap();
+    peer.udp_port = blocked.local_addr().unwrap().port();
+    let conn = rx
+        .establish(Role::Receiver, &[0; 32], &peer.encode().unwrap())
+        .await
+        .unwrap();
+    let mut bytes = [0; 128];
+    tokio::time::timeout(Duration::from_secs(2), blocked.recv_from(&mut bytes))
+        .await
+        .unwrap()
+        .unwrap();
+    conn.abort_handle().abort();
+    assert!(
+        tokio::time::timeout(Duration::from_millis(600), blocked.recv_from(&mut bytes))
+            .await
+            .is_err()
+    );
+}

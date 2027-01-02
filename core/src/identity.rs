@@ -15,11 +15,65 @@ use std::{fmt, path::Path, str::FromStr};
 
 pub use storage::{Error, Result};
 
-/// SHA-256（规范压缩公钥）的前 16 字节；文本严格为 32 位小写十六进制。
+/// Hermod-scoped platform ID. It is a lookup key, never proof of identity.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DeviceId([u8; 16]);
 
 impl DeviceId {
+    /// Keep stable OS identifiers local. Callers pass canonical hexadecimal text.
+    pub fn from_platform(platform: &str, value: &str) -> Option<Self> {
+        let value = value.trim().to_ascii_lowercase();
+        if platform.is_empty()
+            || value.len() < 8
+            || value.len() > 256
+            || value.bytes().any(|b| !b.is_ascii_hexdigit())
+            || value.bytes().all(|b| b == b'0')
+            || value == "9774d56d682e549c"
+        {
+            return None;
+        }
+        let mut hash = Sha256::new();
+        hash.update(b"com.feelliao.hermod/platform-id/v2\0");
+        hash.update(platform.as_bytes());
+        hash.update([0]);
+        hash.update(value.as_bytes());
+        let mut id = [0; 16];
+        id.copy_from_slice(&hash.finalize()[..16]);
+        Some(Self(id))
+    }
+
+    /// Stable OS source for both CLI and desktop integrations. Android uses its native bridge.
+    pub fn local() -> Option<Self> {
+        #[cfg(windows)]
+        {
+            use windows::{
+                Security::Cryptography::CryptographicBuffer,
+                System::Profile::{SystemIdentification, SystemIdentificationSource},
+            };
+            let info = SystemIdentification::GetSystemIdForPublisher().ok()?;
+            if info.Source().ok()? == SystemIdentificationSource::None {
+                return None;
+            }
+            let raw = CryptographicBuffer::EncodeToHexString(&info.Id().ok()?).ok()?;
+            Self::from_platform("windows", &raw.to_string_lossy())
+        }
+        #[cfg(target_os = "linux")]
+        {
+            ["/etc/machine-id", "/var/lib/dbus/machine-id"]
+                .into_iter()
+                .filter_map(|path| std::fs::read_to_string(path).ok())
+                .find_map(|raw| {
+                    (raw.trim().len() == 32)
+                        .then(|| Self::from_platform("linux", &raw))
+                        .flatten()
+                })
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
+        {
+            None
+        }
+    }
+
     /// 验证规范压缩 P-256 公钥并计算设备 ID。
     pub fn from_public_key(public_key: &[u8]) -> Result<Self> {
         canonical_key(public_key)?;
@@ -65,6 +119,7 @@ impl<'de> Deserialize<'de> for DeviceId {
 pub struct Identity {
     key: SigningKey,
     id: DeviceId,
+    platform_id: std::sync::OnceLock<DeviceId>,
 }
 impl fmt::Debug for Identity {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -103,7 +158,11 @@ impl Identity {
             {
                 return Err(Error::Invalid("identity key/id mismatch"));
             }
-            return Ok(Self { key, id });
+            return Ok(Self {
+                key,
+                id,
+                platform_id: Default::default(),
+            });
         }
         let key = loop {
             let mut bytes = [0; 32];
@@ -121,10 +180,24 @@ impl Identity {
             private_key: storage::hex(&key.to_bytes()),
         };
         storage::atomic_json(&path, &stored)?;
-        Ok(Self { key, id })
+        Ok(Self {
+            key,
+            id,
+            platform_id: Default::default(),
+        })
+    }
+    /// Bind once before serving any requests. The private key stays independent of this identifier.
+    pub fn bind_platform(&self, id: DeviceId) -> Result<()> {
+        if *self.platform_id.get_or_init(|| id) != id {
+            return Err(Error::Invalid("platform ID changed during this session"));
+        }
+        Ok(())
+    }
+    pub fn platform_id(&self) -> Option<DeviceId> {
+        self.platform_id.get().copied()
     }
     pub fn device_id(&self) -> DeviceId {
-        self.id
+        self.platform_id().unwrap_or(self.id)
     }
     pub fn public_key(&self) -> [u8; 33] {
         let mut out = [0; 33];
@@ -156,7 +229,7 @@ fn signing_message(domain: &[u8], message: &[u8]) -> Result<Vec<u8>> {
     bytes.extend_from_slice(message);
     Ok(bytes)
 }
-fn canonical_key(public_key: &[u8]) -> Result<VerifyingKey> {
+pub(crate) fn canonical_key(public_key: &[u8]) -> Result<VerifyingKey> {
     if public_key.len() != 33 || !matches!(public_key[0], 2 | 3) {
         return Err(Error::Invalid("noncanonical public key"));
     }

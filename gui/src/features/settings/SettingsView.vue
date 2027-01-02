@@ -13,7 +13,7 @@ import {
   toast,
 } from "@ui";
 import { commands } from "@/bridge/commands";
-import type { NetworkSettings, Settings } from "@/bridge/types";
+import type { NetworkSettings, Settings, SignalProbe } from "@/bridge/types";
 import type { AppLocale } from "@/i18n";
 import { applySettingsToStores, setLocale, settingsStore } from "@/stores/settings";
 import SettingsCard from "./SettingsCard.vue";
@@ -30,14 +30,16 @@ const network = computed(() => settings.value?.network);
 
 // 信任表单本地草稿（保存前不落盘）
 const serverUrl = ref("");
+const usePin = ref(false);
 const fetchedFingerprint = ref<string | null>(null);
 const manualFingerprint = ref("");
 const fetching = ref(false);
 const savingTrust = ref(false);
 const savingPreferences = ref(false);
 const checkingSignal = ref(false);
-const probeErrors = ["configuration", "timeout", "dns", "network", "fingerprint", "tls", "webSocket"] as const;
-const probeResult = ref<number | (typeof probeErrors)[number] | "unknown" | null>(null);
+const probeErrors = ["configuration", "timeout", "dns", "network", "fingerprint", "tls", "webSocket", "identity", "protocol", "deviceControl"] as const;
+const probeResult = ref<SignalProbe | (typeof probeErrors)[number] | "unknown" | null>(null);
+const probeFailure = (error: unknown) => probeErrors.find(code => code === error) ?? "unknown";
 
 const resetOpen = ref(false);
 const resetting = ref(false);
@@ -56,7 +58,7 @@ async function checkSignaling(): Promise<void> {
   try {
     probeResult.value = await commands.checkSignaling();
   } catch (error) {
-    probeResult.value = probeErrors.find(code => code === error) ?? "unknown";
+    probeResult.value = probeFailure(error);
   } finally {
     if (endpoint !== savedEndpoint.value || pin !== savedPin.value) probeResult.value = null;
     checkingSignal.value = false;
@@ -68,6 +70,7 @@ function syncDraft(): void {
   if (!current) return;
   serverUrl.value = current.trust.server ?? "";
   manualFingerprint.value = current.trust.fingerprint ?? "";
+  usePin.value = !!manualFingerprint.value;
   fetchedFingerprint.value = null;
 }
 
@@ -151,7 +154,7 @@ const fingerprintError = computed(() =>
 const canSaveTrust = computed(
   () =>
     serverUrl.value.trim().length > 0 &&
-    fingerprintValid.value &&
+    (!usePin.value || fingerprintValid.value) &&
     !writing.value &&
     !fetching.value,
 );
@@ -164,9 +167,9 @@ async function fetchFingerprint(): Promise<void> {
     const fingerprint = await commands.fetchServerFingerprint(server);
     fetchedFingerprint.value = fingerprint;
     manualFingerprint.value = fingerprint;
-  } catch (error) {
+  } catch {
     fetchedFingerprint.value = null;
-    toast.error(t("settings.fetchFailed", { error: String(error) }));
+    toast.error(t("settings.fetchFailed"));
   } finally {
     fetching.value = false;
   }
@@ -176,10 +179,11 @@ async function saveTrust(): Promise<void> {
   if (!canSaveTrust.value) return;
   savingTrust.value = true;
   try {
-    await commands.saveTrust(serverUrl.value.trim(), fingerprintTrimmed.value);
+    const fingerprint = usePin.value ? fingerprintTrimmed.value : null;
+    await commands.saveTrust(serverUrl.value.trim(), fingerprint);
     fetchedFingerprint.value = null;
     if (settings.value) {
-      settings.value.trust = { server: serverUrl.value.trim(), fingerprint: fingerprintTrimmed.value };
+      settings.value.trust = { server: serverUrl.value.trim(), fingerprint };
     }
     toast.success(t("settings.saved"));
     try {
@@ -189,7 +193,7 @@ async function saveTrust(): Promise<void> {
       // 保存已成功；刷新失败时保留当前 store 状态。
     }
   } catch (error) {
-    toast.error(t("settings.saveFailed", { error: String(error) }));
+    toast.error(t("settings.saveFailed", { error: t(`settings.probe.${probeFailure(error)}`) }));
   } finally {
     savingTrust.value = false;
   }
@@ -318,10 +322,19 @@ async function confirmReset(): Promise<void> {
                 {{ t(checkingSignal ? 'settings.probe.checking' : 'settings.probe.action') }}
               </AppButton>
               <div role="status" aria-live="polite" :class="probeResult === null ? 'sr-only' : 'w-full text-sm'">
-                <p v-if="typeof probeResult === 'number'" class="flex items-center gap-2">
-                  <AppIcon name="success" :size="16" />
-                  {{ t('settings.probe.success', { ms: probeResult }) }}
-                </p>
+                <div v-if="probeResult && typeof probeResult === 'object'" class="flex flex-col gap-1 [overflow-wrap:anywhere]">
+                  <p class="flex items-center gap-2 font-medium">
+                    <AppIcon name="success" :size="16" />
+                    {{ t('settings.probe.success', { ms: probeResult.latencyMs }) }}
+                  </p>
+                  <p><bdi>{{ probeResult.name }}</bdi> · {{ probeResult.version }} · {{ t('settings.probe.protocolVersion', { version: probeResult.protocol }) }}</p>
+                  <p class="text-caption-1 text-neutral-foreground-2">
+                    {{ t(probeResult.httpsVerified ? 'settings.probe.caOk' : 'settings.probe.pinOk') }}
+                    <template v-if="probeResult.identityVerified"> · {{ t('settings.probe.identityOk') }}</template>
+                    <template v-if="probeResult.deviceControl"> · {{ t('settings.probe.controlOk') }}</template>
+                  </p>
+                  <p v-if="!probeResult.deviceControl" class="text-danger">{{ t("settings.probe.deviceControl") }}</p>
+                </div>
                 <p v-else-if="probeResult" class="text-danger">{{ t(`settings.probe.${probeResult}`) }}</p>
               </div>
             </section>
@@ -330,12 +343,13 @@ async function confirmReset(): Promise<void> {
                 <AppTextField
                   :model-value="serverUrl"
                   class="w-full min-w-0 @md:flex-1"
-                  placeholder="wss://signal.example.com:4376"
+                  placeholder="wss://signal.example.com"
                   :label="t('settings.serverUrl')"
                   :disabled="fetching || savingTrust"
                   @update:model-value="editServer"
                 />
                 <AppButton
+                  v-if="usePin"
                   variant="secondary"
                   :aria-label="t(fetching ? 'settings.fetching' : 'settings.fetchFingerprint')"
                   :disabled="fetching || savingTrust || serverUrl.trim().length === 0"
@@ -345,19 +359,20 @@ async function confirmReset(): Promise<void> {
                   <span :class="!desktop && 'sr-only'">{{ fetching ? t("settings.fetching") : t("settings.fetchFingerprint") }}</span>
                 </AppButton>
               </div>
-              <AppTextField
+              <AppSwitch v-model="usePin" :disabled="fetching || savingTrust"
+                :label="t('settings.pinMode')" :description="t(usePin ? 'settings.trustHint' : 'settings.httpsHint')" />
+              <AppTextField v-if="usePin"
                 v-model="manualFingerprint"
                 :label="t('settings.fingerprint')"
                 :disabled="fetching || savingTrust"
                 :error="fingerprintError"
                 mono
               />
-              <div v-if="fetchedFingerprint" class="text-caption-1" role="status">
+              <div v-if="usePin && fetchedFingerprint" class="text-caption-1" role="status">
                 <p class="text-neutral-foreground-2">{{ t('settings.fetchedFingerprint') }}</p>
                 <code class="select-all break-all">{{ fetchedFingerprint }}</code>
               </div>
               <div class="flex flex-wrap items-center justify-end gap-3">
-                <p class="mr-auto flex-[1_1_16rem] text-caption-1 text-neutral-foreground-2">{{ t('settings.trustHint') }}</p>
                 <AppButton variant="primary" :disabled="!canSaveTrust" @click="saveTrust">
                   <AppIcon name="shield" :size="16" />
                   {{ t("settings.confirmTrust") }}

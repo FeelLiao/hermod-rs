@@ -11,7 +11,7 @@ import TitleBar from "./TitleBar.vue";
 import { settingsStore } from '@/stores/settings';
 import { appStore } from "@/stores/app";
 import { inboxStore } from "@/stores/inbox";
-import { transferStore } from "@/stores/transfer";
+import { transferStatusTitle as status, transferStore } from "@/stores/transfer";
 import { activeTransferRoute } from "@/platform/transferNavigation";
 import { commands } from "@/bridge/commands";
 
@@ -65,12 +65,6 @@ const tone = computed(() => ({
   idle: "bg-neutral-foreground-3", preparing: "bg-brand-background", waiting: "bg-brand-background",
   transferring: "bg-brand-background", completed: "bg-success", failed: "bg-danger", cancelled: "bg-warning",
 })[transferStore.phase]);
-const status = computed(() => {
-  if (transferStore.phase === "completed" && transferStore.direction) {
-    return t(transferStore.direction === "receive" ? "transfer.received" : "transfer.sent");
-  }
-  return t(`transfer.status.${transferStore.phase}`);
-});
 const taskLabel = computed(() => {
   const action = t(transferStore.direction === "receive" ? "nav.receive" : "nav.transfer");
   return action + " · " + (transferStore.speed != null ? throughput(transferStore.speed) : status.value);
@@ -149,7 +143,7 @@ async function copyValue(value: string | null) {
       <router-link to="/about" class="rounded-fluent-md bg-subtle-background-selected px-2 py-0.5 font-medium max-lg:hidden" :title="t('nav.about')">{{ appStore.version ? `v${appStore.version}` : '—' }}</router-link>
       <template v-if="showNetwork">
       <button class="flex h-8 shrink-0 items-center gap-2 hover:text-neutral-foreground-1" :disabled="!appStore.deviceId" @click="copyValue(appStore.deviceId)"
-        :title="`${t('shell.windowsId')}: ${appStore.deviceId || t('shell.unavailable')}`" :aria-label="`${t('common.copy')} ${t('shell.windowsId')}`">
+        :title="`${t('shell.deviceId')}: ${appStore.deviceId || t('shell.unavailable')}`" :aria-label="`${t('common.copy')} ${t('shell.deviceId')}`">
         <AppIcon name="devices" /><span class="max-xl:hidden">{{ t('shell.deviceId') }}</span>
         <span class="font-mono">{{ appStore.deviceId ? appStore.deviceId.slice(0, 8) + '…' : '—' }}</span>
       </button>

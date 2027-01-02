@@ -30,13 +30,17 @@ impl AppState {
         contacts: Contacts,
         inbox: super::inbox::Inbox,
     ) -> Self {
+        #[cfg(target_os = "android")]
+        let transfer = TransferManager::with_wait_marker(data_dir.join("interrupted-wait"));
+        #[cfg(not(target_os = "android"))]
+        let transfer = TransferManager::default();
         Self {
             data_dir,
             settings: std::sync::Mutex::new(settings),
             identity,
             contacts,
             inbox,
-            transfer: Arc::new(TransferManager::default()),
+            transfer: Arc::new(transfer),
         }
     }
 

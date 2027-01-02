@@ -88,20 +88,6 @@ pub fn install_storage_permissions() -> io::Result<Option<std::path::PathBuf>> {
     Ok(root)
 }
 
-/// Publisher-scoped Windows ID for local display only. No protocol identity fallback.
-pub fn device_id() -> Option<String> {
-    use windows::Security::Cryptography::CryptographicBuffer;
-    use windows::System::Profile::{SystemIdentification, SystemIdentificationSource};
-
-    let info = SystemIdentification::GetSystemIdForPublisher().ok()?;
-    if info.Source().ok()? == SystemIdentificationSource::None {
-        return None;
-    }
-    let encoded = CryptographicBuffer::EncodeToHexString(&info.Id().ok()?).ok()?;
-    let id = String::from_utf16(&encoded).ok()?;
-    (!id.is_empty()).then_some(id)
-}
-
 #[derive(Default, serde::Serialize)]
 pub struct Addresses {
     ipv4: Option<std::net::Ipv4Addr>,
@@ -483,7 +469,7 @@ mod tests {
     #[test]
     #[ignore = "requires a local Windows runtime and active network adapter"]
     fn winrt_smoke() {
-        assert!(super::device_id().is_some_and(|id| id.bytes().all(|b| b.is_ascii_hexdigit())));
+        assert!(hermod_core::identity::DeviceId::local().is_some());
         let result = super::addresses().unwrap();
         assert!(result.ipv4.is_some() || result.ipv6.is_some());
     }

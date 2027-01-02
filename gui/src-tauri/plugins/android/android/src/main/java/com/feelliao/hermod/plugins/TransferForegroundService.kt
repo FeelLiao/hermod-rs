@@ -48,7 +48,7 @@ class TransferForegroundService : Service() {
 
     override fun onTimeout(startId: Int, fgsType: Int) {
         synchronized(guard) {
-            cancelled = active
+            if (active == visible && active != cancelled) interrupted = active
             visible = -1L
             stopSelf()
         }
@@ -66,6 +66,7 @@ class TransferForegroundService : Service() {
         private var active = -1L
         private var visible = -1L
         private var cancelled = -1L
+        private var interrupted = -1L
         private var percent = -1
         private var body = ""
         private var title = ""
@@ -111,7 +112,7 @@ class TransferForegroundService : Service() {
             manager.notify(COMPLETE_NOTICE, notification)
         }
 
-        fun control(ctx: Activity, id: Long, action: String, bytes: Long, rate: Long, progress: Int, sending: Boolean): Boolean = synchronized(guard) {
+        fun control(ctx: Activity, id: Long, action: String, bytes: Long, rate: Long, progress: Int, sending: Boolean, stage: String): String = synchronized(guard) {
             val intent = Intent(ctx,TransferForegroundService::class.java)
             if (action == "start" && id > newest) {
                 val zh = ctx.resources.configuration.locales[0].language == "zh"
@@ -129,13 +130,28 @@ class TransferForegroundService : Service() {
                 // A very short job can finish before Android delivers onStartCommand.
                 // Let that callback fulfill the foreground contract before stopping.
                 if (starting != id) ctx.stopService(intent)
-                if (action == "complete" && id != cancelled) completed(ctx, sending)
-            } else if (id == active && action == "update" && visible == id && bytes > 0) {
-                percent = progress
-                body = Formatter.formatShortFileSize(ctx,bytes) + " · " + Formatter.formatShortFileSize(ctx,rate) + "/s"
-                ctx.getSystemService(NotificationManager::class.java).notify(NOTICE, notice(ctx,id))
+                if (action == "complete" && id != cancelled && id != interrupted) completed(ctx, sending)
+            } else if (id == active && action == "update" && visible == id) {
+                val zh = ctx.resources.configuration.locales[0].language == "zh"
+                val label = when {
+                    bytes > 0 -> Formatter.formatShortFileSize(ctx,bytes) + " · " + Formatter.formatShortFileSize(ctx,rate) + "/s"
+                    stage == "waiting" -> if (zh) "等待对方" else "Waiting for peer"
+                    stage == "reconnecting" -> if (zh) "重新连接" else "Reconnecting"
+                    stage == "authenticating" -> if (zh) "验证对方身份" else "Verifying peer"
+                    stage == "direct" -> if (zh) "建立直连" else "Connecting directly"
+                    else -> if (zh) "等待连接" else "Waiting for connection"
+                }
+                if (label != body || bytes > 0 && progress != percent) {
+                    percent = if (bytes > 0) progress else -1
+                    body = label
+                    ctx.getSystemService(NotificationManager::class.java).notify(NOTICE, notice(ctx,id))
+                }
             }
-            cancelled == id
+            when (id) {
+                interrupted -> "interrupted"
+                cancelled -> "cancelled"
+                else -> "running"
+            }
         }
     }
 }

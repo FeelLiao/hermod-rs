@@ -66,6 +66,7 @@ pub mod archive;
 pub mod config;
 pub mod contacts;
 pub mod crypto;
+pub mod failure;
 pub mod identity;
 pub mod log;
 pub mod options;

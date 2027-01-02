@@ -59,7 +59,6 @@ async fn files_and_directory() {
         Arc::new(server::MemoryStore::new(100)),
         1000.0,
         3000.0,
-        certificate.cert_pem,
     );
     let service = tokio::spawn(async move {
         server.run(listener, acceptor, None).await.unwrap();

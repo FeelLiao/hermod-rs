@@ -54,8 +54,14 @@ On your phone, open **Receive**, enter the full code and start the transfer. The
 **03　Verify and export**<br>
 Open **Receive → Inbox**. Export a file, or choose **Extract to folder** or **Save archive** for a package. The original stays in your inbox for future exports.
 
-> [!TIP]
-> Often move files between the same phone and computer? Enable pairing on both devices for the first transfer. Next time, start sending and choose the sender on the receiving device. Pairing only gives access to items the sender chooses to share.
+### 🤝 Send to a paired device
+
+For the first transfer, enable **Pair with this device** on both ends before generating or entering the code. Next time, **either device can start first**.
+
+- **On your phone**　Open **Receive**, choose your computer under **Receive from** and tap **Wait for sender**.
+- **On your computer**　Open **Send**, choose the files and your phone, then click **Send to device**.
+
+Keep both tasks open. Each request covers one transfer and you can cancel while waiting. Generating a code starts a separate transfer that won't match a waiting device.
 
 ## 📦 Compress folders as you send them
 
@@ -90,18 +96,20 @@ A signaling server introduces the two devices and can see connection metadata. T
 
 You can also transfer over IPv6 if the devices can reach each other. Both devices need access to the same signaling service and a direct UDP path to each other.
 
-Starting with 0.5.8 the default server is `wss://oracle.feelt.dpdns.org:4376`. Hermod pins its public key. Clients using the previous built-in address and key migrate automatically. Custom settings are preserved. [Run your own server](docs/server.md) · [Privacy policy](PRIVACY.md#english)
+The 0.6.0 client defaults to `wss://oracle.feelt.dpdns.org:443`. It checks the HTTPS certificate and verifies the official service's signature over WSS. Self-hosted servers can also use a verified TLS public key fingerprint. [Run your own server](docs/server.md) · [Privacy policy](PRIVACY.md#english)
 
 ## 🧭 Help and documentation
 
 <details>
 <summary><strong>🛠️ Connection, retry and export issues</strong></summary>
 
-**No code appeared**　Open **Settings → Server trust → Check connection** to verify the saved signaling server and key. This check covers signaling only. P2P IP preferences apply independently.
+**No code appeared**　Open **Settings → Server trust → Check connection** to check signaling and device control. P2P IP preferences apply only to the direct connection.
 
-**A code appeared but the transfer stalled**　Check guest Wi-Fi isolation, UDP firewall rules and compatible IP settings. On Android 17 or newer, grant local network access. If a paired device is missing, check that it has started sending.
+**Still waiting for a device**　Check that both devices selected each other on the same signaling service. For a legacy pairing or a changed key, verify the other device, remove the old entries on both sides and pair again with a code. A device ID alone can't restore trust.
 
-**A transfer failed**　Retry from the beginning and share the new code. Reselect any changed or inaccessible items. Allow Android notifications to follow progress or cancel a task in the background.
+**Direct connection failed**　Check guest Wi-Fi isolation, UDP firewall rules and compatible IP settings. On Android 17 or newer, grant local network access.
+
+**A transfer stopped**　Retry from the beginning. For a code transfer, share the new code. For a paired transfer, select each other again. Reselect any changed or inaccessible items. Allow Android notifications to follow progress or cancel a task in the background.
 
 **Can't find the file**　Export it from the inbox first. If Windows keeps prompting for a destination, reselect the default export folder. Extraction and reading cloud files may require temporary space.
 

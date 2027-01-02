@@ -1,0 +1,3 @@
+Wait for a paired sender or choose a recipient before sending. Waiting reconnects after network interruptions. Hermod explains how to restart a wait stopped by Android and how to fix connection errors.
+
+Signaling now uses WSS. Direct connections retry UDP probes. Device IDs use a system identifier. Update both devices and the signaling server, then pair again. Saved labels are preserved.

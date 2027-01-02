@@ -55,6 +55,16 @@ class HermodPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     @Command
+    fun getPlatformId(invoke: Invoke) {
+        val id = runCatching {
+            android.provider.Settings.Secure.getString(
+                activity.contentResolver, android.provider.Settings.Secure.ANDROID_ID
+            )
+        }.getOrNull()
+        invoke.resolve(JSObject().put("value", id))
+    }
+
+    @Command
     fun getDynamicColors(invoke: Invoke) {
         val context = invoke.activity ?: activity
         val dark = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
@@ -214,9 +224,9 @@ class HermodPlugin(private val activity: Activity) : Plugin(activity) {
         val a = invoke.getArgs()
         val id = a.getLong("id")
         try {
-            val cancel = TransferForegroundService.control(invoke.activity ?: activity, id, a.getString("action"),
-                a.optLong("bytes"), a.optLong("speed"), a.optInt("percent",-1), a.optBoolean("sending"))
-            invoke.resolve(JSObject().put("cancel",cancel))
+            val status = TransferForegroundService.control(invoke.activity ?: activity, id, a.getString("action"),
+                a.optLong("bytes"), a.optLong("speed"), a.optInt("percent",-1), a.optBoolean("sending"), a.optString("stage"))
+            invoke.resolve(JSObject().put("status", status))
         } catch (e: Exception) {
             invoke.reject("Foreground transfer unavailable: " + e.javaClass.simpleName)
         }

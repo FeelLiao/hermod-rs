@@ -1,6 +1,6 @@
 //! 设备身份与联系人命令；所有密钥和文件操作由 core 封装。
 use crate::cli::{DeviceArgs, DeviceCommand};
-use hermod_core::{config, contacts::Contacts, identity::Identity};
+use hermod_core::{config, contacts::Contacts};
 use std::io::{self, Write};
 
 pub fn run(args: DeviceArgs) -> Result<(), Box<dyn std::error::Error>> {
@@ -8,7 +8,7 @@ pub fn run(args: DeviceArgs) -> Result<(), Box<dyn std::error::Error>> {
     let mut output = io::BufWriter::new(io::stdout().lock());
     match args.command {
         DeviceCommand::Id => {
-            let identity = Identity::load_or_create(&dir)?;
+            let identity = crate::util::paired_identity(&dir)?;
             writeln!(output, "{}", identity.device_id())?;
         }
         DeviceCommand::List => {

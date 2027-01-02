@@ -36,6 +36,13 @@ async fn call<R: Runtime, T: serde::de::DeserializeOwned>(
         .map_err(|e| format!("{command}: {e}"))
 }
 
+pub async fn platform_id<R: Runtime>(window: &WebviewWindow<R>) -> Option<String> {
+    call::<_, Selection>(window, "getPlatformId", json!({}))
+        .await
+        .ok()?
+        .value
+}
+
 pub async fn colors<R: Runtime>(window: &WebviewWindow<R>) -> Result<Value, String> {
     call(window, "getDynamicColors", json!({})).await
 }
@@ -223,12 +230,23 @@ pub async fn export<R: Runtime>(
 pub async fn network_info<R: Runtime>(window: &WebviewWindow<R>) -> Result<Value, String> {
     call(window, "networkInfo", json!({})).await
 }
-pub async fn service<R: Runtime>(window: &WebviewWindow<R>, args: Value) -> Result<bool, String> {
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ServiceStatus {
+    Running,
+    Cancelled,
+    Interrupted,
+}
+
+pub async fn service<R: Runtime>(
+    window: &WebviewWindow<R>,
+    args: Value,
+) -> Result<ServiceStatus, String> {
     #[derive(Deserialize)]
     struct Status {
-        cancel: bool,
+        status: ServiceStatus,
     }
     Ok(call::<_, Status>(window, "transferService", args)
         .await?
-        .cancel)
+        .status)
 }

@@ -92,7 +92,7 @@ pub async fn run(
     let cfg = config::load().map_err(util::boxed)?;
 
     // 0) 先确认 server 已信任，避免打印一个用不了的传输码
-    hermod_core::session::expected_spki(&cfg).map_err(util::boxed)?;
+    hermod_core::signal::client::validate_service(&cfg).map_err(util::boxed)?;
 
     let mut staged = None;
     let pack = archive::PackProgress::default();
@@ -173,20 +173,46 @@ pub async fn run(
         Ok::<_, hermod_core::identity::Error>((identity, contacts, lease))
     })
     .await??;
-    verbosity::status(format!("Device ID: {}", identity.device_id()));
-    let mut tx = tokio::time::timeout(
-        HANDSHAKE_TIMEOUT,
-        session::sender_device_session(&cfg, &code, &opts, &identity, &contacts, args.pair, || {
-            eprintln!("Transfer code: {code}")
-        }),
-    )
-    .await
-    .map_err(|_| "handshake timed out")?
-    .map_err(util::boxed)?;
+    if let Some(id) = hermod_core::identity::DeviceId::local() {
+        identity.bind_platform(id)?;
+        verbosity::status(format!("Device ID: {id}"));
+    } else if args.to.is_some() || args.pair {
+        return Err("Device ID unavailable. Use a transfer code without pairing.".into());
+    }
+    let mut tx = if let Some(target) = args.to {
+        let peer = contacts.resolve(&target)?;
+        util::with_wait_limit(
+            args.wait_timeout,
+            session::sender_targeted_session(
+                &cfg,
+                &peer,
+                &opts,
+                &identity,
+                &contacts,
+                util::wait_status,
+            ),
+        )
+        .await??
+    } else {
+        tokio::time::timeout(
+            HANDSHAKE_TIMEOUT,
+            session::sender_device_session(
+                &cfg,
+                &code,
+                &opts,
+                &identity,
+                &contacts,
+                args.pair,
+                || eprintln!("Transfer code: {code}"),
+            ),
+        )
+        .await
+        .map_err(|_| "handshake timed out")??
+    };
     if args.pair {
         verbosity::status("Device pairing confirmed.");
     }
-    verbosity::status("Receiver authenticated; transfer code is no longer active.");
+    verbosity::status("Receiver authenticated.");
     if let Ok(mut s) = abort_slot.lock() {
         *s = Some(tx.conn.abort_handle());
     }

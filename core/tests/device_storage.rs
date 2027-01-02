@@ -69,6 +69,160 @@ fn identity_persists_and_signatures_bind_domain_and_message() {
 }
 
 #[test]
+fn platform_id_has_a_stable_canonical_and_platform_scoped_encoding() {
+    let raw = "0123456789abcdef";
+    let id = DeviceId::from_platform("android", raw).unwrap();
+    assert_eq!(id.to_string(), "e14645dc41f82d5ecfc2e615eec87f08");
+    assert_eq!(
+        DeviceId::from_platform("android", " 0123456789ABCDEF\r\n"),
+        Some(id)
+    );
+    assert_ne!(id, DeviceId::from_platform("windows", raw).unwrap());
+    assert_ne!(id, DeviceId::from_platform("linux", raw).unwrap());
+    assert_ne!(
+        id,
+        DeviceId::from_platform("android", "1123456789abcdef").unwrap()
+    );
+    assert_eq!(DeviceId::from_platform("", raw), None);
+    for invalid in [
+        "",
+        "1234567",
+        "01234 56789abcdef",
+        "0123456789abcdefg",
+        "0000000000000000",
+        "9774D56D682E549C",
+        &"a".repeat(257),
+    ] {
+        assert_eq!(DeviceId::from_platform("android", invalid), None);
+    }
+}
+
+#[test]
+fn reinstall_keeps_the_bound_id_but_creates_an_independent_signing_key() {
+    let raw = "aa11bb22cc33dd44ee55ff6600112233";
+    let first_dir = TempDir::new();
+    let next_dir = TempDir::new();
+    let id = DeviceId::from_platform("windows", raw).unwrap();
+    let first = Identity::load_or_create(&first_dir.0).unwrap();
+    let next = Identity::load_or_create(&next_dir.0).unwrap();
+    first.bind_platform(id).unwrap();
+    next.bind_platform(DeviceId::from_platform("windows", &raw.to_uppercase()).unwrap())
+        .unwrap();
+    next.bind_platform(id).unwrap();
+    assert!(
+        next.bind_platform(DeviceId::from_platform("linux", raw).unwrap())
+            .is_err()
+    );
+    assert_eq!(next.platform_id(), Some(id));
+    assert_eq!(first.device_id(), next.device_id());
+    assert_ne!(first.public_key(), next.public_key());
+    let sig = first.sign(b"pairing", b"message").unwrap();
+    assert!(identity::verify(&next.public_key(), b"pairing", b"message", &sig).is_err());
+    let reloaded = Identity::load_or_create(&next_dir.0).unwrap();
+    reloaded.bind_platform(id).unwrap();
+    assert_eq!(reloaded.device_id(), id);
+    assert_eq!(reloaded.public_key(), next.public_key());
+    let stored = fs::read_to_string(next_dir.0.join("device-state/device.json")).unwrap();
+    assert!(!stored.contains(raw));
+}
+
+#[test]
+fn legacy_contacts_keep_labels_but_can_never_authorize_a_transfer() {
+    let dir = TempDir::new();
+    let active_dir = TempDir::new();
+    let pending_dir = TempDir::new();
+    let active = Identity::load_or_create(&active_dir.0).unwrap();
+    let pending = Identity::load_or_create(&pending_dir.0).unwrap();
+    let contacts = Contacts::open(&dir.0).unwrap();
+    contacts
+        .stage_pairing(
+            active.device_id(),
+            active.public_key(),
+            "电脑",
+            "old-active",
+            [0x41; 32],
+        )
+        .unwrap();
+    contacts
+        .confirm_pairing(active.device_id(), "old-active")
+        .unwrap();
+    contacts
+        .stage_pairing(
+            pending.device_id(),
+            pending.public_key(),
+            "手机",
+            "old-pending",
+            [0x53; 32],
+        )
+        .unwrap();
+    let before = contacts.list().unwrap();
+    let path = dir.0.join("device-state/contacts.json");
+    let mut legacy: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    legacy["version"] = serde_json::json!(1);
+    fs::write(&path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+
+    let migrated = Contacts::open(&dir.0).unwrap();
+    let entries = migrated.list().unwrap();
+    assert_eq!(entries.len(), before.len());
+    for (old, entry) in before.iter().zip(&entries) {
+        let mut expected = old.clone();
+        expected.state = PairingState::Legacy;
+        assert_eq!(*entry, expected);
+        assert!(migrated.find(entry.device_id).unwrap().is_none());
+        assert!(migrated.find_any(entry.device_id).unwrap().is_none());
+        assert!(migrated.resolve(&entry.name).is_err());
+        assert!(migrated.resolve(&entry.device_id.to_string()).is_err());
+        assert!(matches!(
+            migrated.confirm_pairing(entry.device_id, &entry.pairing_id),
+            Err(identity::Error::Conflict)
+        ));
+        assert!(matches!(
+            migrated.stage_pairing(
+                entry.device_id,
+                entry.public_key,
+                &entry.name,
+                &entry.pairing_id,
+                [0; 32]
+            ),
+            Err(identity::Error::Conflict)
+        ));
+    }
+    let stored = fs::read(&path).unwrap();
+    let persisted: serde_json::Value = serde_json::from_slice(&stored).unwrap();
+    assert_eq!(persisted["version"], 2);
+    for entry in persisted["entries"].as_array().unwrap() {
+        assert_eq!(entry["state"], "legacy");
+        assert_eq!(entry["secret"], "00".repeat(32));
+    }
+    assert_eq!(Contacts::open(&dir.0).unwrap().list().unwrap(), entries);
+    assert_eq!(fs::read(&path).unwrap(), stored);
+}
+
+#[test]
+fn malformed_legacy_identity_aborts_migration_without_overwriting_the_file() {
+    let dir = TempDir::new();
+    let peer = Identity::load_or_create(&dir.0).unwrap();
+    let contacts = Contacts::open(&dir.0).unwrap();
+    contacts
+        .stage_pairing(
+            peer.device_id(),
+            peer.public_key(),
+            "phone",
+            "old",
+            [0x44; 32],
+        )
+        .unwrap();
+    let path = dir.0.join("device-state/contacts.json");
+    let mut legacy: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    legacy["version"] = serde_json::json!(1);
+    legacy["entries"][0]["device_id"] = serde_json::json!("a".repeat(32));
+    let bytes = serde_json::to_vec(&legacy).unwrap();
+    fs::write(&path, &bytes).unwrap();
+    assert!(Contacts::open(&dir.0).is_err());
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+}
+
+#[test]
 fn pending_confirmation_conflicts_and_secret_redaction() {
     let dir = TempDir::new();
     let identity = Identity::load_or_create(&dir.0).unwrap();
@@ -127,7 +281,7 @@ fn pending_confirmation_conflicts_and_secret_redaction() {
     assert!(contacts.find(id).unwrap().is_none());
     fs::write(
         dir.0.join("device-state/contacts.json"),
-        br#"{"version":2,"entries":[]}"#,
+        br#"{"version":99,"entries":[]}"#,
     )
     .unwrap();
     assert!(contacts.list().is_err());
@@ -143,13 +297,7 @@ fn contact_id_key_and_duplicate_names_are_strict() {
     let contacts = Contacts::open(&dir.0).unwrap();
     assert!(
         contacts
-            .stage_pairing(
-                first.device_id(),
-                second.public_key(),
-                "peer",
-                "pair",
-                [1; 32]
-            )
+            .stage_pairing(first.device_id(), [0; 33], "peer", "pair", [1; 32])
             .is_err()
     );
     contacts

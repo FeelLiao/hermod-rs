@@ -46,25 +46,33 @@ pub struct Config {
         skip_serializing_if = "String::is_empty"
     )]
     pub server_key_pem: String,
+    /// Optional per-server trust anchor. Never inherited when switching servers.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ca_pem: String,
+    /// Additional SHA-256 SPKI pin of the WSS service signing key, independent of TLS.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_fingerprint: Option<String>,
     #[serde(rename = "trusted_servers", default = "default_trusted_servers")]
     pub trusted_servers: BTreeMap<String, String>,
 }
 
 /// 默认认证（信令）服务器。
-pub const DEFAULT_SERVER_URL: &str = "wss://oracle.feelt.dpdns.org:4376";
+pub const DEFAULT_SERVER_URL: &str = "wss://oracle.feelt.dpdns.org:443";
+/// Public trust roots, independent of the TLS leaf key used by a reverse proxy.
+pub const HTTPS_TRUST: &str = "https";
+const LEGACY_DEFAULT_SERVER_URL: &str = "wss://oracle.feelt.dpdns.org:4376";
 const PREVIOUS_DEFAULT_SERVER_URL: &str = "wss://oracle.stariverfeel.eu.org:4376";
 
-/// 默认服务器的 SPKI 指纹（SHA-256，hex）——内置信任，免去首次 `trust`。
-///
-/// 服务器轮换密钥时必须同步更新；否则全新安装会在 TLS 校验阶段失败，
-/// 错误只出现在信令握手，用户看不出下一步该做什么。
+/// SHA-256 of the official *service* signing SPKI (the v1 origin key).
+/// Kept outside the Cloudflare TLS certificate renewal lifecycle.
 pub const DEFAULT_SERVER_FINGERPRINT: &str =
     "83af7f871a84195df2c37df14824df1ec5ce4cb1a9fa1cb3c5d6b1ccff98bff1";
 
 /// Only the previous built-in endpoint with its original pin may follow the rename.
 pub fn is_previous_default(server: &str, fingerprint: &str) -> bool {
     fingerprint.eq_ignore_ascii_case(DEFAULT_SERVER_FINGERPRINT)
-        && normalize_server_url(server).is_ok_and(|url| url == PREVIOUS_DEFAULT_SERVER_URL)
+        && normalize_server_url(server)
+            .is_ok_and(|url| url == PREVIOUS_DEFAULT_SERVER_URL || url == LEGACY_DEFAULT_SERVER_URL)
 }
 
 impl Default for Config {
@@ -76,6 +84,8 @@ impl Default for Config {
             tls: default_tls_config(),
             server_cert_pem: String::new(),
             server_key_pem: String::new(),
+            ca_pem: String::new(),
+            service_fingerprint: None,
             trusted_servers: default_trusted_servers(),
         }
     }
@@ -85,8 +95,17 @@ impl Config {
     /// 指纹验证完成后一次性替换服务器和信任，保留旧 YAML 字段以便升级。
     pub fn replace_trust(&mut self, server: &str, fingerprint: &str) -> Result<(), ConfigError> {
         let url = normalize_server_url(server)?;
-        if fingerprint.len() != 64 || !fingerprint.bytes().all(|b| b.is_ascii_hexdigit()) {
+        if !url.starts_with("wss://") {
+            return Err(ConfigError::InvalidServerUrl);
+        }
+        if fingerprint != HTTPS_TRUST
+            && (fingerprint.len() != 64 || !fingerprint.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
             return Err(ConfigError::InvalidFingerprint);
+        }
+        if self.server_url != url {
+            self.ca_pem.clear();
+            self.service_fingerprint = None;
         }
         self.server_url = url.clone();
         self.trusted_servers = BTreeMap::from([(url, fingerprint.to_ascii_lowercase())]);
@@ -124,10 +143,7 @@ fn default_server_url() -> String {
 
 fn default_trusted_servers() -> BTreeMap<String, String> {
     let mut m = BTreeMap::new();
-    m.insert(
-        DEFAULT_SERVER_URL.to_string(),
-        DEFAULT_SERVER_FINGERPRINT.to_string(),
-    );
+    m.insert(DEFAULT_SERVER_URL.to_string(), HTTPS_TRUST.to_string());
     m
 }
 
@@ -207,7 +223,7 @@ pub fn load_from(p: &Path) -> Result<Config, ConfigError> {
         .get(&config.server_url)
         .is_some_and(|pin| is_previous_default(&config.server_url, pin))
     {
-        config.replace_trust(DEFAULT_SERVER_URL, DEFAULT_SERVER_FINGERPRINT)?;
+        config.replace_trust(DEFAULT_SERVER_URL, HTTPS_TRUST)?;
     }
     Ok(config)
 }
@@ -249,9 +265,9 @@ pub fn save_to(cfg: &Config, p: &Path) -> Result<(), ConfigError> {
 /// - 无 scheme 时默认补 `wss://`；
 /// - 丢弃 path / query / fragment；
 /// - host 转小写；IPv6 加 `[]`；
-/// - 无端口时默认 `4376`。
+/// - 无端口时默认 `443`。
 ///
-/// 例：`wss://Relay:4376/ws → wss://relay:4376`、`relay → wss://relay:4376`。
+/// 例：`wss://Relay:4376/ws → wss://relay:4376`、`relay → wss://relay:443`。
 pub fn normalize_server_url(input: &str) -> Result<String, ConfigError> {
     if input.is_empty() {
         return Err(ConfigError::EmptyServerUrl);
@@ -262,24 +278,61 @@ pub fn normalize_server_url(input: &str) -> Result<String, ConfigError> {
     } else {
         format!("wss://{input}")
     };
+    if s.contains('@')
+        || s.contains('\\')
+        || s.chars().any(char::is_whitespace)
+        || s.matches("://").count() != 1
+    {
+        return Err(ConfigError::InvalidServerUrl);
+    }
     let (scheme, rest) = s.split_once("://").ok_or(ConfigError::InvalidServerUrl)?;
     // 丢弃 path / query / fragment，只留 authority（host[:port]）
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     if authority.is_empty() {
         return Err(ConfigError::NoHost(input.to_string()));
     }
-    let (host, port) = split_host_port(authority);
+    let (host, port) = if authority.parse::<std::net::Ipv6Addr>().is_ok() {
+        (authority, None)
+    } else {
+        split_host_port(authority)
+    };
+    if host.starts_with('[')
+        && (!host.ends_with(']')
+            || host[1..host.len() - 1]
+                .parse::<std::net::Ipv6Addr>()
+                .is_err()
+            || (port.is_none() && authority != host))
+    {
+        return Err(ConfigError::InvalidServerUrl);
+    }
+    if !host.starts_with('[') && host.contains(':') && host.parse::<std::net::Ipv6Addr>().is_err() {
+        return Err(ConfigError::InvalidServerUrl);
+    }
     if host.is_empty() {
         return Err(ConfigError::NoHost(input.to_string()));
     }
-    let host = host.to_ascii_lowercase();
-    // 无括号的 IPv6（如 "::1:4376"）需要补 []，对应 Go 的 net.JoinHostPort
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    // 无括号的 IPv6 按完整地址解释，指定端口时应使用 [::1]:4376。
     let host = if host.contains(':') && !host.starts_with('[') {
         format!("[{host}]")
     } else {
         host
     };
-    Ok(format!("{scheme}://{host}:{}", port.unwrap_or("4376")))
+    let port = port
+        .unwrap_or("443")
+        .parse::<u16>()
+        .map_err(|_| ConfigError::InvalidServerUrl)?;
+    if port == 0 || host.trim_matches(['[', ']']).is_empty() || authority.ends_with(':') {
+        return Err(ConfigError::InvalidServerUrl);
+    }
+    let normalized = format!("{scheme}://{host}:{port}");
+    let uri = normalized
+        .parse::<tokio_tungstenite::tungstenite::http::Uri>()
+        .map_err(|_| ConfigError::InvalidServerUrl)?;
+    if uri.host().is_none() || uri.port_u16() != Some(port) {
+        return Err(ConfigError::InvalidServerUrl);
+    }
+    Ok(normalized)
 }
 
 /// 拆 authority 为 (host, 可选 port)，支持 `[::1]:4376` 形式。
@@ -339,6 +392,7 @@ mod tests {
                 DEFAULT_SERVER_FINGERPRINT,
                 true,
             ),
+            (LEGACY_DEFAULT_SERVER_URL, DEFAULT_SERVER_FINGERPRINT, true),
             (PREVIOUS_DEFAULT_SERVER_URL, custom.as_str(), false),
             (
                 "wss://oracle.stariverfeel.eu.org:443",
@@ -353,8 +407,7 @@ mod tests {
             save_to(&old, &path).unwrap();
             let loaded = load_from(&path).unwrap();
             if migrate {
-                old.replace_trust(DEFAULT_SERVER_URL, DEFAULT_SERVER_FINGERPRINT)
-                    .unwrap();
+                old.replace_trust(DEFAULT_SERVER_URL, HTTPS_TRUST).unwrap();
             }
             assert_eq!(loaded, old);
             save_to(&loaded, &path).unwrap();
@@ -450,7 +503,7 @@ trusted_servers:
             cfg.trusted_servers
                 .get(DEFAULT_SERVER_URL)
                 .map(String::as_str),
-            Some(DEFAULT_SERVER_FINGERPRINT)
+            Some(HTTPS_TRUST)
         );
         // 空 YAML → 全部默认
         let cfg = serde_saphyr::from_str::<Option<Config>>("")
@@ -488,14 +541,22 @@ trusted_servers:
             normalize_server_url("wss://Relay:4376/ws").unwrap(),
             "wss://relay:4376"
         );
-        assert_eq!(normalize_server_url("relay").unwrap(), "wss://relay:4376");
+        assert_eq!(normalize_server_url("relay").unwrap(), "wss://relay:443");
         assert_eq!(
             normalize_server_url("ws://relay:9090").unwrap(),
             "ws://relay:9090"
         );
         assert!(normalize_server_url("").is_err());
         assert!(normalize_server_url("wss:///nohost").is_err());
-        assert_eq!(normalize_server_url("[::1]").unwrap(), "wss://[::1]:4376");
+        assert_eq!(normalize_server_url("[::1]").unwrap(), "wss://[::1]:443");
+        assert_eq!(normalize_server_url("::1").unwrap(), "wss://[::1]:443");
+        assert_eq!(
+            normalize_server_url("ORACLE.FEELT.DPDNS.ORG.").unwrap(),
+            DEFAULT_SERVER_URL
+        );
+        for invalid in ["[::1]extra:5678", "[abc]", "foo:abc", "foo:"] {
+            assert!(normalize_server_url(invalid).is_err(), "{invalid}");
+        }
         assert_eq!(
             normalize_server_url("wss://[::1]:8080/path?x=1").unwrap(),
             "wss://[::1]:8080"

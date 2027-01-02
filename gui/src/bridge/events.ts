@@ -7,6 +7,9 @@ import type {
 } from "./types";
 
 export const events = {
+  backgroundUnavailable: (handler: () => void): Promise<UnlistenFn> =>
+    listen("background-unavailable", handler),
+
   transferState: (handler: (payload: TransferState) => void): Promise<UnlistenFn> =>
     listen<TransferState>("transfer-state", (event) => handler(event.payload)),
 

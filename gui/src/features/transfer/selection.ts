@@ -2,10 +2,12 @@ import { computed, reactive, watch } from "vue";
 import { commands } from "@/bridge/commands";
 import type { SendFileInfo } from "@/bridge/types";
 import { i18n } from "@/i18n";
+import { activeDevices } from "@/stores/devices";
 import { appStore } from "@/stores/app";
 import { isTransferBusy, resetTransfer, transferStore } from "@/stores/transfer";
 import { toast } from "@/ui/shared/toast";
 import { checkLocalNetwork } from "./localNetwork";
+import { transferFailure } from "./failure";
 
 type SendItem = SendFileInfo & { path: string };
 export const compressionLevels = [-5, -1, 1, 3, 6, 9] as const;
@@ -13,6 +15,7 @@ export const selection = reactive({
   items: [] as SendItem[],
   zstdLevel: 1,
   pair: false,
+  recipient: "",
   retry: false,
   picking: false,
   submitting: false,
@@ -33,6 +36,7 @@ function resetDraft() {
   selection.items = [];
   selection.zstdLevel = 1;
   selection.pair = false;
+  selection.recipient = "";
   selection.retry = false;
 }
 
@@ -40,7 +44,8 @@ function resetDraft() {
 // and let native completion/cancellation release the original picker grants.
 watch(() => transferStore.phase, phase => {
   if (transferStore.direction !== "send") return;
-  if (phase === "completed" || phase === "cancelled") resetDraft();
+  if (phase === "completed" || phase === "cancelled"
+    || (phase === "failed" && ["ANDROID_BACKGROUND_LIMIT","WAIT_BACKGROUND_LIMIT","WAIT_INTERRUPTED"].includes(transferStore.errorCode ?? ""))) resetDraft();
   if (phase === "failed" && selection.items.length) selection.retry = true;
 }, { flush: "sync" });
 
@@ -112,8 +117,9 @@ export async function addItems(source: "files" | "folder" | string[]): Promise<b
 
 export async function startSend(pair: boolean): Promise<void> {
   if (editingDisabled.value || !selection.items.length) return;
+  const recipient = selection.recipient;
   selection.submitting = true;
-  selection.pair = pair;
+  selection.pair = !recipient && pair;
   try {
     if (selection.retry) {
       // Never silently drop failed entries or substitute a directory for a file.
@@ -131,10 +137,15 @@ export async function startSend(pair: boolean): Promise<void> {
       }
     }
     await checkLocalNetwork();
-    await commands.startSend(selection.items.map(item => item.path), pair, archive.value ? selection.zstdLevel : 1);
+    if (recipient && !activeDevices.value.some(device => device.id === recipient)) {
+      toast.error(i18n.global.t("transfer.missingPeer"));
+      return;
+    }
+    await commands.startSend(selection.items.map(item => item.path), selection.pair,
+      archive.value ? selection.zstdLevel : 1, recipient || undefined);
   } catch (error) {
     selection.retry = true;
-    toast.error(i18n.global.t("transfer.error", { error: String(error) }));
+    toast.error(transferFailure(error));
   } finally {
     selection.submitting = false;
   }

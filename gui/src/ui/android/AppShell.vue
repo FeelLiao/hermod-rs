@@ -6,7 +6,7 @@ import { useRoute } from "vue-router";
 import Icon from "../shared/Icon.vue";
 import type { IconName } from "../shared/icons";
 import { navItems } from "../shared/nav";
-import { transferStore } from "@/stores/transfer";
+import { transferStatusTitle, transferStore } from "@/stores/transfer";
 import { activeTransferRoute } from "@/platform/transferNavigation";
 import { usePageScroll } from "./usePageScroll";
 
@@ -33,7 +33,7 @@ const onDestinationClick = usePageScroll(scroller, () => route.path, activeTrans
       </main>
       <router-link v-if="activeTransferRoute && activeTransferRoute !== route.path" :to="activeTransferRoute" class="hm-live-link tnum">
         <Icon name="transfer" /> {{ t(transferStore.direction === 'send' ? 'mobile.send' : 'nav.receive') }}
-        <span class="ml-auto">{{ transferStore.speed == null ? t('transfer.status.' + transferStore.phase) : throughput(transferStore.speed) }}</span>
+        <span class="ml-auto">{{ transferStore.speed == null ? transferStatusTitle : throughput(transferStore.speed) }}</span>
         <Icon name="chevron-right" />
       </router-link>
       </div>
@@ -47,7 +47,7 @@ const onDestinationClick = usePageScroll(scroller, () => route.path, activeTrans
             <span v-if="activeTransferRoute === item.route" aria-hidden="true" class="md-busy" />
           </span>
           <span class="text-center text-xs leading-4">{{ label(item.name) }}</span>
-          <span v-if="activeTransferRoute === item.route" class="sr-only">{{ t(`transfer.status.${transferStore.phase}`) }}</span>
+          <span v-if="activeTransferRoute === item.route" class="sr-only">{{ transferStatusTitle }}</span>
         </router-link>
       </nav>
     </div>

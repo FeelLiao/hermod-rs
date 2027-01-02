@@ -1,170 +1,61 @@
-//! 独立设备控制连接与传输码候选竞争；认证完成前不作废另一入口。
+//! Paired sends and receives meet via a private route on /device. No /ws
+//! channel, transport endpoint or file metadata is created while waiting.
 use super::*;
 use crate::{
     contacts::{Contacts, Pairing},
     identity::Identity,
-    signal::device::{DeviceControl, DeviceMessage},
+    signal::device::{self as control, DeviceControl, DeviceError},
 };
+use futures_util::FutureExt;
+use hkdf::Hkdf;
 use std::time::Duration;
 
-fn device_error(error: impl std::fmt::Display) -> SessionError {
-    // 设备直连失败必须进日志：只把错误放进返回值时，上层只能看到
-    // “接收失败”，无从判断是控制连接、呼叫还是认证出的问题。
-    crate::log_error!(error = %error, "Paired-device rendezvous failed");
-    SessionError::Authentication(format!("device rendezvous failed: {error}"))
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeviceWaitStatus {
+    Connecting,
+    Waiting,
+    Reconnecting { attempt: u32, retry_after_ms: u64 },
+    Authenticating,
 }
 
-/// 本机发送时保留传输码入口，并发布已配对设备的 ID 呼叫入口。
-/// 调用者应在整个载荷发送期间持有 Contacts 的发送租约。
+/// Code-only sends do not accept a competing paired receiver. Retain the
+/// previous API as a thin wrapper for callers which supply a transfer code.
 pub async fn sender_dual_session(
     config: &Config,
     code: &str,
     opts: &SessionOptions,
-    identity: &Identity,
-    contacts: &Contacts,
+    _identity: &Identity,
+    _contacts: &Contacts,
     on_ready: impl FnOnce() + Send,
 ) -> Result<TxSession, SessionError> {
-    opts.validate_for(opts.transport.unwrap_or(TransportKind::Quic))
-        .map_err(SessionError::Options)?;
-    let mut code_door = Box::pin(sender_session_with_ready(config, code, opts, on_ready));
-    let control = DeviceControl::connect(config, crate::options::IpFamily::Auto, identity, true);
-    tokio::pin!(control);
-    let mut code_error = None;
-    let control = tokio::select! {
-        result = &mut code_door => match result {
-            Ok(session) => return Ok(session),
-            Err(error) => {
-                code_error = Some(error);
-                control.await.map_err(device_error)?
-            }
-        },
-        result = &mut control => match result {
-            Ok(control) => control,
-            Err(_) => {
-                crate::log_warn!("Device ID entry unavailable; transfer code remains available");
-                return code_door.await;
-            }
-        }
-    };
-    let id_door = listen_devices(config, opts, identity, contacts, control);
-    tokio::pin!(id_door);
-    let mut candidate = if let Some(error) = code_error {
-        crate::log_warn!("Transfer code candidate failed; device ID entry remains available");
-        id_door.await.map_err(|_| error)?
-    } else {
-        tokio::select! {
-            result = &mut code_door => match result {
-                Ok(session) => return Ok(session),
-                Err(error) => {
-                    crate::log_warn!("Transfer code candidate failed; device ID entry remains available");
-                    id_door.await.map_err(|_| error)?
-                }
-            },
-            result = &mut id_door => match result {
-                Ok(candidate) => candidate,
-                Err(_) => {
-                    crate::log_warn!("Device control disconnected; transfer code remains available");
-                    return code_door.await;
-                }
-            }
-        }
-    };
-    // 先撤销落败码入口，再允许获胜设备提交；确认阶段也有独立上限。
-    drop(code_door);
-    let session = tokio::time::timeout(
-        Duration::from_secs(25),
-        candidate.auth.finish(
-            &mut candidate.ws,
-            candidate.channel,
-            &candidate.key,
-            contacts,
-        ),
+    sender_session_with_ready(config, code, opts, on_ready).await
+}
+
+/// Give exactly this paired receiver access to one transfer, in either order.
+pub async fn sender_targeted_session(
+    config: &Config,
+    peer: &Pairing,
+    opts: &SessionOptions,
+    identity: &Identity,
+    contacts: &Contacts,
+    on_status: impl FnMut(DeviceWaitStatus) + Send,
+) -> Result<TxSession, SessionError> {
+    let session = targeted_session(
+        config,
+        peer,
+        opts,
+        identity,
+        contacts,
+        Role::Sender,
+        on_status,
     )
-    .await
-    .map_err(|_| device_error("device confirmation timed out"))??;
+    .await?;
     Ok(TxSession {
         conn: session.conn,
         token: session.token,
     })
 }
 
-struct DeviceCandidate {
-    auth: super::device::AuthenticatedCandidate,
-    ws: WsStream,
-    key: [u8; 32],
-    channel: u16,
-    _control: DeviceControl,
-}
-
-async fn listen_devices(
-    config: &Config,
-    opts: &SessionOptions,
-    identity: &Identity,
-    contacts: &Contacts,
-    mut control: DeviceControl,
-) -> Result<DeviceCandidate, SessionError> {
-    loop {
-        let event = control.next_event().await.map_err(device_error)?;
-        let DeviceMessage::Incoming {
-            caller_id,
-            call_id,
-            channel_id,
-        } = event
-        else {
-            continue;
-        };
-        let store = contacts.clone();
-        let Some(peer) = tokio::task::spawn_blocking(move || store.find(caller_id))
-            .await
-            .map_err(device_error)?
-            .map_err(device_error)?
-        else {
-            control.decline(&call_id).await.map_err(device_error)?;
-            continue;
-        };
-        control.accept(&call_id).await.map_err(device_error)?;
-        let attempt = async {
-            let mut ws = open(config).await?;
-            let observed = client::join(&mut ws, channel_id).await?;
-            let password = super::device::pairing_password(&peer);
-            let key =
-                receiver_first_handshake(&mut ws, channel_id, &password, Role::Sender).await?;
-            let candidate = super::device::authenticate_device_candidate(
-                &mut ws,
-                channel_id,
-                &key,
-                observed,
-                Role::Sender,
-                opts,
-                identity,
-                contacts,
-                Some(&peer),
-            )
-            .await?;
-            Ok::<_, SessionError>((candidate, ws, key))
-        };
-        match tokio::time::timeout(Duration::from_secs(20), attempt).await {
-            Ok(Ok((candidate, ws, key))) => {
-                // 该 future 仅在完整认证成功后退出；调度器选定此分支后再提交。
-                return Ok(DeviceCandidate {
-                    auth: candidate,
-                    ws,
-                    key,
-                    channel: channel_id,
-                    _control: control,
-                });
-            }
-            _ => {
-                control.decline(&call_id).await.map_err(device_error)?;
-                crate::log_warn!(
-                    "Device candidate authentication failed; transfer code remains available"
-                );
-            }
-        }
-    }
-}
-
-/// 从已保存配对主动接收；不降级为传输码或首次配对。
 pub async fn receiver_device_session(
     config: &Config,
     peer: &Pairing,
@@ -172,127 +63,277 @@ pub async fn receiver_device_session(
     identity: &Identity,
     contacts: &Contacts,
 ) -> Result<RxSession, SessionError> {
+    receiver_device_session_with_status(config, peer, opts, identity, contacts, |_| {}).await
+}
+
+/// Drop this future to cancel the reservation, including during reconnect.
+pub async fn receiver_device_session_with_status(
+    config: &Config,
+    peer: &Pairing,
+    opts: &SessionOptions,
+    identity: &Identity,
+    contacts: &Contacts,
+    on_status: impl FnMut(DeviceWaitStatus) + Send,
+) -> Result<RxSession, SessionError> {
+    targeted_session(
+        config,
+        peer,
+        opts,
+        identity,
+        contacts,
+        Role::Receiver,
+        on_status,
+    )
+    .await
+}
+
+/// Pairing secrets are random and shared only by the two devices. A routing
+/// capability has a separate purpose from the end-to-end PAKE password.
+/// Binding the ordered public keys yields disjoint routes for A→B and B→A.
+fn route(peer: &Pairing, identity: &Identity, role: Role) -> [u8; 32] {
+    let local = identity.public_key();
+    let other = peer.contact().public_key;
+    let (sender, receiver) = match role {
+        Role::Sender => (local, other),
+        Role::Receiver => (other, local),
+    };
+    let mut route = [0u8; 32];
+    Hkdf::<Sha256>::new(None, peer.secret())
+        .expand_multi_info(&[b"hermod/paired-route/v2", &sender, &receiver], &mut route)
+        .expect("32-byte HKDF output");
+    route
+}
+
+fn retry_delay(attempt: u32) -> Duration {
+    if attempt <= 1 {
+        return Duration::ZERO;
+    }
+    let mut jitter = [0u8; 2];
+    let _ = getrandom::fill(&mut jitter);
+    let jitter = u64::from(u16::from_be_bytes(jitter)) % 401;
+    let base = 1_u64 << (attempt - 2).min(5);
+    Duration::from_millis(base.min(30) * (800 + jitter)).min(Duration::from_secs(30))
+}
+
+async fn pairing_current(contacts: &Contacts, peer: &Pairing) -> bool {
+    let store = contacts.clone();
+    let expected = peer.contact().device_id;
+    let active = tokio::task::spawn_blocking(move || store.lookup(expected)).await;
+    matches!(active, Ok(Ok(ref current))
+        if current.contact().pairing_id == peer.contact().pairing_id
+            && current.contact().public_key == peer.contact().public_key
+            && current.secret() == peer.secret())
+}
+
+/// The CLI and GUI cancel setup by dropping its future. Only that path should
+/// send Cancel: a network error must remain eligible for automatic reconnect.
+struct CancelOnDrop(Option<DeviceControl>);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        let (Some(mut conn), Ok(runtime)) = (self.0.take(), tokio::runtime::Handle::try_current())
+        else {
+            return;
+        };
+        // Try to flush before returning, even when the CLI runtime is exiting.
+        // Under backpressure the only deferred work is this bounded write.
+        let mut cancel = Box::pin(async move {
+            let _ = tokio::time::timeout(Duration::from_millis(500), conn.cancel()).await;
+        });
+        if cancel.as_mut().now_or_never().is_none() {
+            runtime.spawn(cancel);
+        }
+    }
+}
+
+async fn targeted_session(
+    config: &Config,
+    peer: &Pairing,
+    opts: &SessionOptions,
+    identity: &Identity,
+    contacts: &Contacts,
+    role: Role,
+    mut on_status: impl FnMut(DeviceWaitStatus) + Send,
+) -> Result<RxSession, SessionError> {
     opts.validate_for(opts.transport.unwrap_or(TransportKind::Quic))
         .map_err(SessionError::Options)?;
-    crate::log_debug!(
-        stage = "device_control_connect",
-        "Starting paired-device receive"
-    );
-    let mut control =
-        DeviceControl::connect(config, crate::options::IpFamily::Auto, identity, false)
-            .await
-            .map_err(device_error)?;
-    crate::log_debug!(
-        stage = "device_control_ready",
-        "Device control authenticated"
-    );
-    let mut selected = None;
-    // 频道号是共享的 u16 空间；分配冲突采用有界随机重试。
+    let mut task = [0; 16];
+    getrandom::fill(&mut task).map_err(|_| DeviceError::Protocol)?;
+    let route = route(peer, identity, role);
+    let mut attempt = 0u32;
+    let mut generation = 0u64;
+    on_status(DeviceWaitStatus::Connecting);
+    loop {
+        generation += 1;
+        let result = async {
+            if !pairing_current(contacts, peer).await {
+                return Err(DeviceError::PairingChanged.into());
+            }
+            let conn = DeviceControl::connect(
+                config,
+                crate::options::IpFamily::Auto,
+                identity,
+                role == Role::Sender,
+            )
+            .await?;
+            let mut guard = CancelOnDrop(Some(conn));
+            let conn = guard.0.as_mut().expect("armed control");
+            let result = async {
+                conn.register_intent(&route, &task, generation).await?;
+                on_status(DeviceWaitStatus::Waiting);
+                let matched = loop {
+                    let event = conn.wait_or_renew().await?;
+                    // A separate process may revoke or replace pairing while we wait.
+                    if !pairing_current(contacts, peer).await {
+                        let _ = conn.decline().await;
+                        return Err(DeviceError::PairingChanged.into());
+                    }
+                    if let Some(matched) = event {
+                        break matched;
+                    }
+                };
+                on_status(DeviceWaitStatus::Authenticating);
+                let establish = async {
+                    let (channel, sender) = if role == Role::Sender {
+                        let (ws, channel, observed, token) = tokio::select! {
+                            biased;
+                            error = conn.terminal() => return Err(error.into()),
+                            allocation = allocate(config) => allocation?,
+                        };
+                        conn.publish(&matched, channel, token).await?;
+                        (channel, Some((ws, observed)))
+                    } else {
+                        (conn.channel(&matched).await?, None)
+                    };
+                    monitor_cancel(conn, async {
+                        let (mut ws, observed, key) =
+                            handshake(config, peer, channel, sender, &matched).await?;
+                        let candidate = super::device::authenticate_device_candidate(
+                            &mut ws,
+                            channel,
+                            &key,
+                            observed,
+                            role,
+                            opts,
+                            identity,
+                            contacts,
+                            Some(peer),
+                        )
+                        .await?;
+                        candidate.finish(&mut ws, channel, &key, contacts).await
+                    })
+                    .await
+                };
+                tokio::time::timeout(Duration::from_secs(25), establish)
+                    .await
+                    .map_err(|_| DeviceError::AuthTimeout)?
+            }
+            .await;
+            guard.0.take();
+            result
+        }
+        .await;
+        match &result {
+            Err(SessionError::Device(error)) if error.is_retryable() => {}
+            Err(SessionError::Signal(error)) if error.is_retryable() => {}
+            _ => return result,
+        }
+        attempt = attempt.saturating_add(1);
+        let delay = retry_delay(attempt);
+        on_status(DeviceWaitStatus::Reconnecting {
+            attempt,
+            retry_after_ms: delay.as_millis() as u64,
+        });
+        tokio::time::sleep(delay).await;
+    }
+}
+
+/// After publication the /ws connection is sufficient to finish setup even
+/// if /device goes away. An explicit peer cancellation still takes priority.
+async fn monitor_cancel(
+    conn: &mut DeviceControl,
+    setup: impl Future<Output = Result<RxSession, SessionError>>,
+) -> Result<RxSession, SessionError> {
+    tokio::pin!(setup);
+    let result = tokio::select! {
+        biased;
+        error = conn.terminal() => return match error {
+            DeviceError::Cancelled | DeviceError::Declined => Err(error.into()),
+            _ => setup.await,
+        },
+        result = &mut setup => result,
+    };
+    // Dropping setup closes /ws too. Its failure may arrive a little earlier
+    // than the peer's cancellation on the independent control socket.
+    if result.is_err()
+        && let Ok(error @ (DeviceError::Cancelled | DeviceError::Declined)) =
+            tokio::time::timeout(Duration::from_millis(500), conn.terminal()).await
+    {
+        return Err(error.into());
+    }
+    result
+}
+
+async fn handshake(
+    config: &Config,
+    peer: &Pairing,
+    channel: u16,
+    sender: Option<(WsStream, ObservedAddrs)>,
+    matched: &[u8; 16],
+) -> Result<(WsStream, ObservedAddrs, [u8; 32]), SessionError> {
+    // Bind the channel handshake to this particular match. The route alone
+    // never authorizes a transfer or supplies enough material to join it.
+    let mut session_secret = [0; 32];
+    Hkdf::<Sha256>::new(Some(matched), peer.secret())
+        .expand(b"hermod/paired-channel/v2", &mut session_secret)
+        .expect("32-byte HKDF output");
+    let password = control::hex(&session_secret);
+    let Some((mut ws, observed)) = sender else {
+        let mut ws = open(config).await?;
+        let (key, observed) = client::receiver_handshake(&mut ws, channel, &password).await?;
+        return Ok((ws, observed, key));
+    };
+    client::wait_ready(&mut ws).await?;
+    let (session, public) = crate::crypto::cpace::init(&password, channel, Role::Sender)
+        .map_err(client::ClientError::from)?;
+    client::send_blob(&mut ws, channel, &public).await?;
+    let remote = client::recv_blob(&mut ws).await?;
+    let point: [u8; 65] = remote
+        .as_slice()
+        .try_into()
+        .map_err(|_| client::ClientError::InvalidBlob(remote.len()))?;
+    let key = session.finish(&point).map_err(client::ClientError::from)?;
+    Ok((ws, observed, key))
+}
+
+async fn allocate(config: &Config) -> Result<(WsStream, u16, ObservedAddrs, String), SessionError> {
+    // Allocate only after matching. The server consumes the channel capability
+    // before delivering it to the reserved receiver.
     for _ in 0..8 {
         let mut random = [0; 2];
-        getrandom::fill(&mut random).map_err(device_error)?;
+        getrandom::fill(&mut random).map_err(|_| DeviceError::Protocol)?;
         let channel = u16::from_be_bytes(random).max(1);
         let mut ws = open(config).await?;
-        if let Ok((observed, token)) =
-            crate::signal::device::allocate_channel(&mut ws, channel).await
-        {
-            selected = Some((channel, ws, observed, token));
-            break;
-        }
+        let (observed, token) = match control::allocate_channel(&mut ws, channel).await {
+            Ok(value) => value,
+            Err(DeviceError::Busy) => continue,
+            Err(error) => return Err(error.into()),
+        };
+        return Ok((ws, channel, observed, token));
     }
-    let (channel, mut ws, observed, token) =
-        selected.ok_or_else(|| device_error("cannot allocate candidate channel"))?;
-    crate::log_debug!(
-        stage = "device_call",
-        "Candidate channel allocated; calling paired sender"
-    );
-    let call = control
-        .call(peer.contact().device_id, channel, token)
-        .await
-        .map_err(device_error)?;
-    let waiting = async {
-        loop {
-            match control.next_event().await.map_err(device_error)? {
-                DeviceMessage::Accepted { call_id } if call_id == call => break,
-                DeviceMessage::Declined { call_id } | DeviceMessage::Cancelled { call_id }
-                    if call_id == call =>
-                {
-                    return Err(device_error("peer declined or cancelled the call"));
-                }
-                _ => {}
-            }
-        }
-        crate::log_debug!(
-            stage = "device_call_accepted",
-            "Paired sender accepted the call"
-        );
-        client::wait_ready(&mut ws).await?;
-        crate::log_debug!(
-            stage = "device_authenticate",
-            "Authenticating paired transfer candidate"
-        );
-        let password = super::device::pairing_password(peer);
-        let key = sender_first_handshake(&mut ws, channel, &password, Role::Receiver).await?;
-        let candidate = super::device::authenticate_device_candidate(
-            &mut ws,
-            channel,
-            &key,
-            observed,
-            Role::Receiver,
-            opts,
-            identity,
-            contacts,
-            Some(peer),
-        )
-        .await?;
-        crate::log_debug!(
-            stage = "device_confirm",
-            "Device candidate authenticated; confirming transport"
-        );
-        let session = candidate.finish(&mut ws, channel, &key, contacts).await?;
-        crate::log_debug!(
-            stage = "device_transport_ready",
-            "Paired-device transport ready"
-        );
-        Ok(session)
-    };
-    match tokio::time::timeout(Duration::from_secs(25), waiting).await {
-        Ok(result) => result,
-        Err(_) => {
-            let _ = control.cancel(&call).await;
-            Err(device_error("device call timed out"))
-        }
-    }
+    Err(DeviceError::Busy.into())
 }
 
-async fn sender_first_handshake(
-    ws: &mut WsStream,
-    channel: u16,
-    password: &str,
-    role: Role,
-) -> Result<[u8; 32], SessionError> {
-    let (session, public) =
-        crate::crypto::cpace::init(password, channel, role).map_err(client::ClientError::from)?;
-    client::send_blob(ws, channel, &public).await?;
-    let peer: [u8; 65] = client::recv_blob(ws)
-        .await?
-        .try_into()
-        .map_err(|_| device_error("invalid CPace point"))?;
-    Ok(session.finish(&peer).map_err(client::ClientError::from)?)
-}
-
-async fn receiver_first_handshake(
-    ws: &mut WsStream,
-    channel: u16,
-    password: &str,
-    role: Role,
-) -> Result<[u8; 32], SessionError> {
-    let (session, public) =
-        crate::crypto::cpace::init(password, channel, role).map_err(client::ClientError::from)?;
-    let peer: [u8; 65] = client::recv_blob(ws)
-        .await?
-        .try_into()
-        .map_err(|_| device_error("invalid CPace point"))?;
-    client::send_blob(ws, channel, &public).await?;
-    Ok(session.finish(&peer).map_err(client::ClientError::from)?)
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn reconnect_is_immediate_then_backed_off_and_capped() {
+        assert!(retry_delay(1).is_zero());
+        for attempt in 2..=12 {
+            let delay = retry_delay(attempt);
+            assert!(delay >= Duration::from_millis(800));
+            assert!(delay <= Duration::from_secs(30));
+        }
+    }
 }

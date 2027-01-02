@@ -9,6 +9,7 @@ import type {Settings} from "@/bridge/types";
 import { appStore } from "@/stores/app";
 import { applyTransferState, resetTransfer, transferStore } from "@/stores/transfer";
 import { inboxStore } from "@/stores/inbox";
+import { deviceOptions, devicesStore } from "@/stores/devices";
 import { clearToasts, toastState } from "@/ui/shared/toast";
 import { addItems, archive, clearSelection, compressionLevels, removeItem, selection, startSend } from "@/features/transfer/selection";
 import SendPanel from "@/features/transfer/SendPanel.vue";
@@ -16,6 +17,7 @@ import TransferStatusCard from "@/features/transfer/TransferStatusCard.vue";
 import ExportActions from "@/features/receive/ExportActions.vue";
 import ReceiveView from "@/features/receive/ReceiveView.vue";
 import { submitReceiveCode } from "@/features/receive/transferCode";
+import { diagnosticReport } from "@/features/transfer/failure";
 
 vi.mock("@tauri-apps/api/core", async importOriginal => ({
   ...await importOriginal<typeof import("@tauri-apps/api/core")>(),
@@ -51,10 +53,116 @@ beforeEach(() => {
 afterEach(() => {
   resetTransfer();
   inboxStore.items = [];
+  devicesStore.devices = [];
   clearSelection();
   appStore.requiresPicker = android;
   clearToasts();
   ipc.mockReset();
+});
+
+describe("paired device routes", () => {
+  const device = { id: "abcdef0123456789abcdef0123456789", name: "Study laptop", createdAt: 1, updatedAt: 1, state: "active" };
+  const status = () => renderToString(createSSRApp(TransferStatusCard).use(i18n));
+
+  it("sends only to the chosen active device and never downgrades a retry to a code", async () => {
+    devicesStore.devices = [device, { ...device, state: "legacy", id: "legacy" }, { ...device, state: "pending", id: "pending" }];
+    expect(deviceOptions.value.map(item => item.value)).toEqual(["", device.id]);
+    await addItems("files");
+    selection.recipient = device.id;
+    await startSend(true);
+    expect(ipc).toHaveBeenCalledWith("start_send", { paths: ["a.txt", "b.txt"], pair: false, zstdLevel: 1, deviceId: device.id });
+    sendEvent("waiting");
+    sendEvent("failed");
+    expect(selection.recipient).toBe(device.id);
+    devicesStore.devices = [];
+    const html = await renderToString(createSSRApp(SendPanel).use(i18n));
+    expect(html).toContain("no longer paired");
+    await startSend(false);
+    expect(ipc.mock.calls.filter(([cmd]) => cmd === "start_send")).toHaveLength(1);
+    clearSelection();
+    expect(selection.recipient).toBe("");
+  });
+
+  it("shows a named waiting task, its elapsed time and reconnection without leaking a code", async () => {
+    devicesStore.devices = [device];
+    const waiting = { direction: "receive", phase: "waiting", peerDeviceId: device.id, waitingSinceMs: Date.now() - 63000,
+      stage: "waiting", code: "unexpected-code", file: null, speed: null, error: null, receipt: null, bytes: 0, total: null } as const;
+    applyTransferState(waiting);
+    const html = await status();
+    expect(html).toContain("Waiting for sender");
+    expect(html).toContain("Stop waiting and go to Send");
+    expect(html).toContain("Study laptop");
+    expect(html).toContain("01:03");
+    expect(html).not.toContain("unexpected-code");
+    applyTransferState({ ...waiting, stage: "reconnecting", attempt: 3 });
+    expect(await status()).toContain("Reconnect attempt 3");
+    sendEvent("preparing");
+    expect(transferStore.peerDeviceId).toBeNull();
+    expect(transferStore.waitingSinceMs).toBeNull();
+    expect(transferStore.attempt).toBe(0);
+  });
+
+  it("copies only approved status fields and drops unexpected values", () => {
+    Object.assign(transferStore, { stage: "direct", attempt: 2, ipFamily: "IPv6", errorCode: "DIRECT_TIMEOUT",
+      code: "private-code", peerDeviceId: device.id, fileName: "/private/file", error: "private message" });
+    expect(JSON.parse(diagnosticReport("0.6.0", transferStore))).toEqual({
+      version: "0.6.0", stage: "direct", retries: 2, family: "IPv6", code: "DIRECT_TIMEOUT",
+    });
+    Object.assign(transferStore, { stage: "secret", ipFamily: "::1", attempt: "private", errorCode: "constructor" });
+    expect(JSON.parse(diagnosticReport("private", transferStore))).toEqual({ code: "UNKNOWN" });
+  });
+
+  it("keeps code transfers available when the platform cannot provide an ID", async () => {
+    const previous = { bootstrapped: appStore.bootstrapped, deviceId: appStore.deviceId };
+    try {
+      Object.assign(appStore, { bootstrapped: true, deviceId: null });
+      devicesStore.devices = [device];
+      await addItems("files");
+      const html = await renderToString(createSSRApp(SendPanel).use(i18n));
+      expect(html).toContain("Read ID again");
+      expect(html).not.toContain("Pair with this device");
+      expect(deviceOptions.value.map(item => item.value)).toEqual([""]);
+      await startSend(false);
+      expect(ipc).toHaveBeenCalledWith("start_send", { paths: ["a.txt", "b.txt"], pair: false, zstdLevel: 1 });
+    } finally {
+      Object.assign(appStore, previous);
+    }
+  });
+
+  it("distinguishes a paused wait from changed pairing and never retries in the background", async () => {
+    const failed = { direction: "receive", phase: "failed", stage: "waiting", errorCode: "WAIT_INTERRUPTED",
+      error: null, code: null, file: null, speed: null, receipt: null, bytes: 0, total: null } as const;
+    applyTransferState(failed);
+    expect(await status()).toContain("Waiting paused");
+    applyTransferState({ ...failed, errorCode: "WAIT_BACKGROUND_LIMIT" });
+    expect(await status()).toContain("background time limit");
+    applyTransferState({ ...failed, errorCode: "PAIRING_CHANGED" });
+    expect(await status()).toContain("Manage paired devices");
+    expect(await status()).toContain("both ends");
+    expect(ipc).not.toHaveBeenCalled();
+  });
+
+  it("explains structured errors without showing a raw transport exception or unrecognized code", async () => {
+    const failed = { direction: "receive", phase: "failed", stage: "direct", errorCode: "DIRECT_TIMEOUT",
+      error: "failed at 198.51.100.4", code: null, file: null, speed: null, receipt: null, bytes: 0, total: null } as const;
+    applyTransferState(failed);
+    expect(await status()).toContain("direct connection timed out");
+    expect(await status()).not.toContain("198.51.100.4");
+    applyTransferState({ ...failed, errorCode: "/private/file" });
+    const html = await status();
+    expect(html).not.toContain("/private/file");
+    expect(html).toContain("UNKNOWN");
+  });
+
+  it("uses HTTPS trust without a stored fingerprint and can still send an explicit pin", async () => {
+    const server = "wss://test.example";
+    ipc.mockResolvedValueOnce(undefined);
+    await commands.saveTrust(server, null);
+    expect(ipc).toHaveBeenLastCalledWith("save_trust", { server, fingerprint: null });
+    ipc.mockResolvedValueOnce(undefined);
+    await commands.saveTrust(server, "a".repeat(64));
+    expect(ipc).toHaveBeenLastCalledWith("save_trust", { server, fingerprint: "a".repeat(64) });
+  });
 });
 
 describe("send selection", () => {

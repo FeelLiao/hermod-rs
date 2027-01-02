@@ -39,7 +39,6 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 use subtle::ConstantTimeEq;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::sync::oneshot;
 
 /// 数据面连接建立超时（并行尝试全部候选地址的总预算）。
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -136,6 +135,8 @@ pub enum QuicError {
 /// QUIC 传输：prepare 后持有 UDP socket / 临时身份，establish 后交给驱动任务。
 pub struct QuicTransport {
     socket: Option<std::net::UdpSocket>,
+    backup_enabled: bool,
+    reserved: Option<std::net::UdpSocket>,
     identity: Option<Identity>,
     credential_fingerprint: [u8; 32],
     bind: Option<SocketAddr>,
@@ -154,6 +155,8 @@ impl QuicTransport {
     pub fn new() -> Self {
         Self {
             socket: None,
+            backup_enabled: false,
+            reserved: None,
             identity: None,
             credential_fingerprint: [0u8; 32],
             bind: None,
@@ -176,10 +179,21 @@ impl QuicTransport {
         // 已准备的 socket 的地址族和缓冲预算不可事后改变；修改后须重新 prepare。
         if self.family != family || self.tuning != tuning {
             self.socket = None;
+            self.reserved = None;
             self.identity = None;
         }
         self.family = family;
         self.tuning = tuning;
+    }
+
+    /// 双方都显式启用才会使用一个额外的协商端口。
+    pub fn enable_backup_port(&mut self, enabled: bool) {
+        if self.backup_enabled != enabled {
+            self.reserved = None;
+            self.socket = None;
+            self.identity = None;
+        }
+        self.backup_enabled = enabled;
     }
 
     /// 设置 UDP 绑定地址（内部测试用；默认 `[::]:0`）。
@@ -236,17 +250,33 @@ impl Transport for QuicTransport {
         let bound = socket.local_addr()?;
         let udp_port = bound.port();
         let identity = Identity::generate()?;
-        let mut candidates = addr::enumerate_local_ipv6();
+        let (mut candidates, ipv4_candidates) = crate::transport::network::candidates_with_family(
+            bound,
+            addr::enumerate_local_ipv6(),
+            self.family,
+        );
+        // A proxy can report a different egress IP. Only prioritize an address we actually own.
         if let Some(hint) = self.server_hint
-            && addr::classify(&hint).is_some()
+            && let Some(index) = candidates.iter().position(|ip| *ip == hint)
         {
-            candidates.retain(|address| *address != hint);
-            candidates.insert(0, hint);
+            candidates.swap(0, index);
         }
-        let (candidates, ipv4_candidates) =
-            crate::transport::network::candidates_with_family(bound, candidates, self.family);
-
+        self.reserved = if self.backup_enabled {
+            crate::transport::network::bind_udp_with_options(
+                Some(SocketAddr::new(bound.ip(), 0)),
+                self.family,
+                self.tuning.udp_buffer,
+            )
+            .ok()
+        } else {
+            None
+        };
         let bundle = QuicEndpoint {
+            backup_port: self
+                .reserved
+                .as_ref()
+                .and_then(|s| s.local_addr().ok())
+                .map(|a| a.port()),
             version: QUIC_ENDPOINT_VERSION,
             udp_port,
             ipv6_candidates: candidates.clone(),
@@ -294,7 +324,7 @@ impl Transport for QuicTransport {
         let identity = self.identity.take().ok_or(QuicError::NotPrepared)?;
         let peer_fingerprint = peer.cert_fingerprint;
         let credential_fingerprint = self.credential_fingerprint;
-        let peer_addrs = crate::transport::network::peer_addresses_with_family(
+        let mut peer_addrs = crate::transport::network::peer_addresses_with_family(
             &peer.ipv6_candidates,
             &peer.ipv4_candidates,
             peer.udp_port,
@@ -302,6 +332,8 @@ impl Transport for QuicTransport {
             self.family,
         )?;
 
+        let mut seen = std::collections::HashSet::new();
+        peer_addrs.retain(|a| seen.insert(*a));
         let initial_rtt = match self.profile {
             crate::options::LinkProfile::Lan => LAN_INITIAL_RTT,
             crate::options::LinkProfile::Auto
@@ -335,73 +367,78 @@ impl Transport for QuicTransport {
             "establishing QUIC transport"
         );
 
-        // 角色映射：
-        // - tx（Sender）= QUIC client，主动向 rx 的所有候选发 Initial，与其它实现
-        //   一样由发送端先出站，避免发送端防火墙丢弃首个入站 UDP；
-        // - rx（Receiver）= QUIC server，只监听。
-        // 但 HTTP 流的发起方向仍与 trait 语义一致：tx listen = accept_bi（接受
-        // rx 打开的流），rx dial = open_bi（打开流）。QUIC 双向流允许 server 发起。
-        let endpoint = match role {
+        // The sender pins the receiver's ephemeral certificate. Only the winning
+        // connection sends a selection preamble, even if several finish TLS at once.
+        let (client, server) = match role {
             Role::Sender => {
-                // 并行向 rx 的所有候选发 Initial（同时开 tx 侧防火墙针孔）。
-                let tls = auth::client_config(peer_fingerprint)?;
-                let crypto = quinn::crypto::rustls::QuicClientConfig::try_from(tls)
-                    .map_err(|e| QuicError::Config(e.to_string()))?;
+                let crypto = quinn::crypto::rustls::QuicClientConfig::try_from(
+                    auth::client_config(peer_fingerprint)?,
+                )
+                .map_err(|e| QuicError::Config(e.to_string()))?;
                 let mut client = quinn::ClientConfig::new(Arc::new(crypto));
                 client.transport_config(transport);
-                let endpoint = quinn::Endpoint::new(endpoint_config, None, socket, runtime)?;
-                let (tx, rx) = oneshot::channel();
-                tokio::spawn(connect_task(endpoint.clone(), client, peer_addrs, tx));
-                QuicConnection::new(
-                    endpoint,
-                    rx,
-                    credential_fingerprint,
-                    self.tuning,
-                    self.congestion,
-                )
+                (Some(client), None)
             }
             Role::Receiver => {
-                // rx 是 server；先向 tx 的候选发几个 dummy UDP 包，打开 rx 侧
-                // 有状态防火墙的返回路径（与「双方同时发」 打洞同思路）。
-                for _ in 0..3 {
-                    for addr in &peer_addrs {
-                        let _ = socket.send_to(
-                            b"hermod-quic-pinhole",
-                            crate::transport::network::for_socket(
-                                *addr,
-                                socket.local_addr()?.is_ipv6(),
-                            ),
-                        );
-                    }
-                }
-                let tls = auth::server_config(&identity)?;
-                let crypto = quinn::crypto::rustls::QuicServerConfig::try_from(tls)
-                    .map_err(|e| QuicError::Config(e.to_string()))?;
+                let crypto = quinn::crypto::rustls::QuicServerConfig::try_from(
+                    auth::server_config(&identity)?,
+                )
+                .map_err(|e| QuicError::Config(e.to_string()))?;
                 let mut server = quinn::ServerConfig::with_crypto(Arc::new(crypto));
                 server.transport_config(transport);
-                let endpoint =
-                    quinn::Endpoint::new(endpoint_config, Some(server), socket, runtime)?;
-                let (tx, rx) = oneshot::channel();
-                tokio::spawn(accept_task(endpoint.clone(), tx));
-                QuicConnection::new(
-                    endpoint,
-                    rx,
-                    credential_fingerprint,
-                    self.tuning,
-                    self.congestion,
-                )
+                (None, Some(server))
             }
         };
-
-        Ok(endpoint)
+        let make_path = |socket: std::net::UdpSocket, peers| -> Result<PortPath, QuicError> {
+            // Quinn is the only reader. Probes share the exact advertised source port.
+            let probes = if server.is_some() {
+                Some(socket.try_clone()?)
+            } else {
+                None
+            };
+            let endpoint = quinn::Endpoint::new(
+                endpoint_config.clone(),
+                server.clone(),
+                socket,
+                runtime.clone(),
+            )?;
+            Ok(PortPath {
+                endpoint: Arc::new(endpoint),
+                peers,
+                probes,
+            })
+        };
+        let backup = self
+            .reserved
+            .take()
+            .zip(peer.backup_port)
+            .filter(|(_, port)| *port != 0 && *port != peer.udp_port);
+        let mut paths = Vec::with_capacity(2);
+        paths.push(make_path(socket, peer_addrs)?);
+        if let Some((socket, port)) = backup {
+            let peers = paths[0]
+                .peers
+                .iter()
+                .map(|a| SocketAddr::new(a.ip(), port))
+                .collect();
+            paths.push(make_path(socket, peers)?);
+        }
+        Ok(QuicConnection::new(
+            paths,
+            client,
+            credential_fingerprint,
+            self.tuning,
+            self.congestion,
+        ))
     }
 }
 
 /// 已建立的 QUIC 连接。握手在后台进行；`listen`/`dial` 等待它完成。
 pub struct QuicConnection {
-    endpoint: quinn::Endpoint,
-    handshake: Option<oneshot::Receiver<Result<quinn::Connection, QuicError>>>,
-    conn: Option<quinn::Connection>,
+    endpoint: Option<Arc<quinn::Endpoint>>,
+    handshake: tokio::task::JoinHandle<Result<SelectedPath, QuicError>>,
+    abort: AbortHandle,
+    conn: Arc<std::sync::OnceLock<quinn::Connection>>,
     /// 本会话的 SHA-256(token)；QUIC 流开头的 32 字节前导，用于在 server 侧
     /// 拒绝未通过 session 认证的连接（TLS 只认证 server）。
     credential_fingerprint: [u8; 32],
@@ -414,16 +451,44 @@ pub struct QuicConnection {
 
 impl QuicConnection {
     fn new(
-        endpoint: quinn::Endpoint,
-        handshake: oneshot::Receiver<Result<quinn::Connection, QuicError>>,
+        paths: Vec<PortPath>,
+        client: Option<quinn::ClientConfig>,
         credential_fingerprint: [u8; 32],
         tuning: crate::options::TransferTuning,
         congestion: CongestionControl,
     ) -> Self {
+        let endpoints: Vec<_> = paths.iter().map(|p| Arc::downgrade(&p.endpoint)).collect();
+        let handshake = tokio::spawn(async move {
+            tokio::time::timeout(
+                CONNECT_TIMEOUT,
+                race_paths(paths, client, credential_fingerprint),
+            )
+            .await
+            .unwrap_or(Err(QuicError::HandshakeTimeout(CONNECT_TIMEOUT)))
+        });
+        let driver = handshake.abort_handle();
+        // Weak handles allow losing sockets to be released before the file transfer.
+        let conn = Arc::new(std::sync::OnceLock::<quinn::Connection>::new());
+        let active = Arc::downgrade(&conn);
+        let abort = AbortHandle::new(move || {
+            // Close an established connection directly. Endpoint::close queues
+            // behind incoming datagrams, which can be a long queue on a busy LAN.
+            if let Some(slot) = active.upgrade()
+                && let Some(connection) = slot.get()
+            {
+                connection.close(VarInt::from_u32(CLOSE_CANCEL), b"cancelled");
+                return;
+            }
+            for endpoint in endpoints.iter().filter_map(std::sync::Weak::upgrade) {
+                endpoint.close(VarInt::from_u32(CLOSE_CANCEL), b"cancelled");
+            }
+            driver.abort();
+        });
         Self {
-            endpoint,
-            handshake: Some(handshake),
-            conn: None,
+            endpoint: None,
+            handshake,
+            abort,
+            conn,
             credential_fingerprint,
             stats: NetworkStatsHandle::new(),
             congestion,
@@ -433,16 +498,28 @@ impl QuicConnection {
     }
 
     async fn connection(&mut self) -> Result<quinn::Connection, QuicError> {
-        if let Some(conn) = &self.conn {
+        if self.closed {
+            return Err(QuicError::Closed);
+        }
+        if let Some(conn) = self.conn.get() {
             return Ok(conn.clone());
         }
-        let rx = self.handshake.take().ok_or(QuicError::Closed)?;
-        let conn = rx.await.map_err(|_| QuicError::Closed)??;
-        self.conn = Some(conn.clone());
+        let (endpoint, conn) = match (&mut self.handshake)
+            .await
+            .unwrap_or(Err(QuicError::Closed))
+        {
+            Ok(path) => path,
+            Err(error) => {
+                self.closed = true;
+                return Err(error);
+            }
+        };
+        self.endpoint = Some(endpoint);
+        let _ = self.conn.set(conn.clone());
         // Set this synchronously: small files can finish before the first stats tick.
         self.stats.update(path_stats(
             &conn,
-            self.endpoint.local_addr().ok(),
+            self.endpoint.as_ref().and_then(|e| e.local_addr().ok()),
             self.congestion,
         ));
         self.start_stats_task(conn.clone());
@@ -458,7 +535,7 @@ impl QuicConnection {
     /// 每 500ms 采样一次 quinn 的网络统计，供发送端进度条读取。
     fn start_stats_task(&self, conn: quinn::Connection) {
         let stats = self.stats.clone();
-        let bound = self.endpoint.local_addr().ok();
+        let bound = self.endpoint.as_ref().and_then(|e| e.local_addr().ok());
         let congestion = self.congestion;
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_millis(500));
@@ -540,7 +617,7 @@ impl TransportConnection for QuicConnection {
 
     fn peer_addr(&self) -> Option<SocketAddr> {
         self.conn
-            .as_ref()
+            .get()
             .map(|conn| crate::transport::network::canonical(conn.remote_address()))
     }
 
@@ -597,10 +674,7 @@ impl TransportConnection for QuicConnection {
     }
 
     fn abort_handle(&self) -> AbortHandle {
-        let endpoint = self.endpoint.clone();
-        AbortHandle::new(move || {
-            endpoint.close(VarInt::from_u32(CLOSE_CANCEL), b"cancelled");
-        })
+        self.abort.clone()
     }
 
     fn network_stats(&self) -> Option<NetworkStatsHandle> {
@@ -612,14 +686,15 @@ impl TransportConnection for QuicConnection {
             return Ok(());
         }
         self.closed = true;
-        if let Some(conn) = self.conn.take() {
+        if let Some(conn) = self.conn.get() {
             // 流级 FIN 已经在 QuicStream::poll_shutdown 里等到 ACK；这里只收尾连接。
             conn.close(VarInt::from_u32(CLOSE_DONE), b"done");
         } else {
-            // 握手尚未完成就关闭：直接让 endpoint 停下来。
-            self.endpoint.close(VarInt::from_u32(CLOSE_DONE), b"done");
+            self.abort.abort();
         }
-        let _ = tokio::time::timeout(Duration::from_secs(1), self.endpoint.wait_idle()).await;
+        if let Some(endpoint) = self.endpoint.take() {
+            let _ = tokio::time::timeout(Duration::from_secs(1), endpoint.wait_idle()).await;
+        }
         Ok(())
     }
 }
@@ -627,11 +702,7 @@ impl TransportConnection for QuicConnection {
 impl Drop for QuicConnection {
     fn drop(&mut self) {
         if !self.closed {
-            if let Some(conn) = &self.conn {
-                conn.close(VarInt::from_u32(CLOSE_CANCEL), b"cancelled");
-            }
-            self.endpoint
-                .close(VarInt::from_u32(CLOSE_CANCEL), b"cancelled");
+            self.abort.abort();
         }
     }
 }
@@ -667,7 +738,7 @@ fn is_cancel_code(code: VarInt) -> bool {
 fn connection_is_cancelled(error: &quinn::ConnectionError) -> bool {
     match error {
         quinn::ConnectionError::ApplicationClosed(close) => is_cancel_code(close.error_code),
-        quinn::ConnectionError::Reset => true,
+
         _ => false,
     }
 }
@@ -765,73 +836,148 @@ impl AsyncWrite for QuicStream {
     }
 }
 
-/// 并行向所有候选地址发起 QUIC 握手，第一个成功者胜出。
-async fn connect_task(
-    endpoint: quinn::Endpoint,
+const BACKUP_DELAY: Duration = Duration::from_secs(6);
+struct PortPath {
+    endpoint: Arc<quinn::Endpoint>,
+    peers: Vec<SocketAddr>,
+    probes: Option<std::net::UdpSocket>,
+}
+type SelectedPath = (Arc<quinn::Endpoint>, quinn::Connection);
+
+/// A single winner for all ports and all IPs. Only the winning client sends
+/// the proof, so a slower competing connection cannot claim the listener.
+async fn race_paths(
+    paths: Vec<PortPath>,
+    client: Option<quinn::ClientConfig>,
+    proof: [u8; 32],
+) -> Result<SelectedPath, QuicError> {
+    let mut attempts = FuturesUnordered::new();
+    for (index, path) in paths.into_iter().enumerate() {
+        let client = client.clone();
+        attempts.push(async move {
+            if index != 0 {
+                tokio::time::sleep(BACKUP_DELAY).await;
+            }
+            let PortPath {
+                endpoint,
+                peers,
+                probes,
+            } = path;
+            let connection = match (client, probes) {
+                (Some(config), None) => connect_candidates(&endpoint, config, peers).await,
+                (None, Some(probes)) => accept_selected(&endpoint, probes, peers, proof).await,
+                _ => unreachable!("inconsistent QUIC role"),
+            };
+            connection.map(|conn| (endpoint, conn))
+        });
+    }
+    while let Some(result) = attempts.next().await {
+        let (endpoint, conn) = match result {
+            Ok(path) => path,
+            Err(error) if attempts.is_empty() => return Err(error),
+            Err(_) => continue,
+        };
+        drop(attempts);
+        if client.is_some() {
+            let mut stream = conn
+                .open_uni()
+                .await
+                .map_err(|e| QuicError::Handshake(e.to_string()))?;
+            stream
+                .write_all(&proof)
+                .await
+                .map_err(|e| QuicError::Handshake(e.to_string()))?;
+            stream
+                .finish()
+                .map_err(|e| QuicError::Handshake(e.to_string()))?;
+        }
+        crate::log_info!(rtt_ms = conn.rtt().as_millis(), "QUIC path selected");
+        return Ok((endpoint, conn));
+    }
+    Err(QuicError::Closed)
+}
+
+async fn connect_candidates(
+    endpoint: &quinn::Endpoint,
     config: quinn::ClientConfig,
     addrs: Vec<SocketAddr>,
-    tx: oneshot::Sender<Result<quinn::Connection, QuicError>>,
-) {
+) -> Result<quinn::Connection, QuicError> {
     let mut attempts = FuturesUnordered::new();
     for addr in addrs {
         match endpoint.connect_with(config.clone(), addr, auth::SERVER_NAME) {
-            Ok(connecting) => attempts.push(async move { (addr, connecting.await) }),
-            Err(e) => crate::log_warn!(addr = %addr, error = %e, "QUIC connect setup failed"),
+            Ok(connecting) => attempts.push(connecting),
+            Err(e) => crate::log_warn!(error = %e, "QUIC connect setup failed"),
         }
     }
-    if attempts.is_empty() {
-        let _ = tx.send(Err(QuicError::Handshake(
-            "no usable IPv4/IPv6 candidates".into(),
-        )));
-        return;
-    }
-
-    let outcome = tokio::time::timeout(CONNECT_TIMEOUT, async {
-        while let Some((addr, result)) = attempts.next().await {
-            match result {
-                Ok(conn) => {
-                    crate::log_info!(peer = %addr, rtt_ms = conn.rtt().as_millis(), "QUIC handshake complete");
-                    return Ok(conn);
-                }
-                Err(e) => crate::log_warn!(peer = %addr, error = %e, "QUIC candidate failed"),
-            }
+    while let Some(result) = attempts.next().await {
+        match result {
+            Ok(conn) => return Ok(conn),
+            Err(e) => crate::log_warn!(error=%e,"QUIC candidate failed"),
         }
-        Err(QuicError::Handshake("all IPv4/IPv6 candidates failed".into()))
-    })
-    .await;
-
-    let out = match outcome {
-        Ok(result) => result,
-        Err(_) => Err(QuicError::HandshakeTimeout(CONNECT_TIMEOUT)),
-    };
-    let _ = tx.send(out);
+    }
+    Err(QuicError::Handshake(
+        "all IPv4/IPv6 candidates failed".into(),
+    ))
 }
 
-/// 接收第一个完成 QUIC/TLS 握手的连接。
-async fn accept_task(
-    endpoint: quinn::Endpoint,
-    tx: oneshot::Sender<Result<quinn::Connection, QuicError>>,
-) {
+const PROBE_DELAYS_MS: [u64; 7] = [0, 100, 250, 500, 1000, 2000, 4000];
+
+/// Send a bounded series from the exact port advertised in the encrypted offer.
+/// Time is relative to the first probe. Never catch up missed timers in a burst.
+async fn probe_peer(socket: std::net::UdpSocket, peers: Vec<SocketAddr>) {
+    let Ok(bound) = socket.local_addr() else {
+        return;
+    };
+    let mut previous = 0;
+    for ms in PROBE_DELAYS_MS {
+        if ms > previous {
+            tokio::time::sleep(Duration::from_millis(ms - previous)).await;
+        }
+        previous = ms;
+        for peer in &peers {
+            let _ = socket.send_to(
+                b"hermod-quic-pinhole",
+                crate::transport::network::for_socket(*peer, bound.is_ipv6()),
+            );
+        }
+    }
+}
+
+/// The server's TLS certificate authenticates it to the client. A TLS handshake
+/// alone does not authenticate the client, so keep accepting until a matching
+/// session proof arrives on the selected connection.
+async fn selected_connection(
+    connecting: quinn::Connecting,
+    proof: [u8; 32],
+) -> Option<quinn::Connection> {
+    let conn = connecting.await.ok()?;
+    let mut stream = conn.accept_uni().await.ok()?;
+    let marker = stream.read_to_end(PREAMBLE_LEN).await.ok()?;
+    bool::from(marker.ct_eq(&proof)).then_some(conn)
+}
+
+async fn accept_selected(
+    endpoint: &quinn::Endpoint,
+    socket: std::net::UdpSocket,
+    peers: Vec<SocketAddr>,
+    proof: [u8; 32],
+) -> Result<quinn::Connection, QuicError> {
+    let mut incoming = FuturesUnordered::new();
+    let probes = probe_peer(socket, peers);
+    tokio::pin!(probes);
+    let mut probing = true;
     loop {
-        let Some(incoming) = endpoint.accept().await else {
-            let _ = tx.send(Err(QuicError::Closed));
-            return;
-        };
-        let peer = incoming.remote_address();
-        let connecting = match incoming.accept() {
-            Ok(connecting) => connecting,
-            Err(e) => {
-                crate::log_warn!(peer = %peer, error = %e, "QUIC incoming accept failed");
-                continue;
+        tokio::select! {
+            conn = endpoint.accept(), if incoming.len()<16 => {
+                let Some(conn)=conn else {return Err(QuicError::Closed)};
+                if let Ok(connecting)=conn.accept(){
+                    incoming.push(tokio::time::timeout(PREAMBLE_TIMEOUT,selected_connection(connecting,proof)));
+                }
             }
-        };
-        match connecting.await {
-            Ok(conn) => {
-                crate::log_info!(peer = %peer, rtt_ms = conn.rtt().as_millis(), "QUIC handshake complete");
-                let _ = tx.send(Ok(conn));
-                return;
+            Some(result) = incoming.next(), if !incoming.is_empty() => {
+                if let Ok(Some(conn))=result {return Ok(conn);}
             }
-            Err(e) => crate::log_warn!(peer = %peer, error = %e, "QUIC incoming handshake failed"),
+            _=&mut probes, if probing=>probing=false,
         }
     }
 }
@@ -867,6 +1013,7 @@ fn transport_config(
     );
     config.initial_rtt(initial_rtt);
     // 八条数据流加一条控制流；不按发送端偏好降低对端的合法并发额度。
+    config.max_concurrent_uni_streams(VarInt::from_u32(1));
     config.max_concurrent_bidi_streams(VarInt::from_u32(MAX_CONCURRENT_BIDI));
     config.min_mtu(DEFAULT_MTU);
     config.initial_mtu(initial_mtu.clamp(DEFAULT_MTU, mtu_limit));
@@ -1004,6 +1151,14 @@ mod tests {
         }
         tx_conn.shutdown().await.unwrap();
         rx_conn.shutdown().await.unwrap();
+    }
+
+    #[test]
+    fn a_stateless_reset_does_not_prove_the_peer_cancelled() {
+        let err = map_read_error(quinn::ReadError::ConnectionLost(
+            quinn::ConnectionError::Reset,
+        ));
+        assert!(!crate::transport::iface::is_peer_cancelled(&err));
     }
 
     /// 对端主动取消时，流上的 io error 必须带 peer-cancelled marker。

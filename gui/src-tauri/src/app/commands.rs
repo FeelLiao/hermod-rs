@@ -51,7 +51,26 @@ fn contacts_snapshot(contacts: &Contacts) -> Vec<DeviceInfo> {
 }
 
 #[tauri::command]
-pub fn bootstrap(app: AppHandle, state: State<'_, AppState>) -> Result<Bootstrap, String> {
+pub async fn bootstrap(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    window: tauri::WebviewWindow,
+) -> Result<Bootstrap, String> {
+    #[cfg(target_os = "android")]
+    let local_id = hermod_android_plugin::platform_id(&window)
+        .await
+        .and_then(|id| hermod_core::identity::DeviceId::from_platform("android", &id));
+    #[cfg(not(target_os = "android"))]
+    let local_id = {
+        let _ = window;
+        hermod_core::identity::DeviceId::local()
+    };
+    if let Some(id) = local_id {
+        state
+            .identity
+            .bind_platform(id)
+            .map_err(|e| e.to_string())?;
+    }
     let version = app.package_info().version.to_string();
     Ok(Bootstrap {
         version,
@@ -66,10 +85,7 @@ pub fn bootstrap(app: AppHandle, state: State<'_, AppState>) -> Result<Bootstrap
             .lock()
             .map_err(|_| "settings lock poisoned".to_string())?
             .clone(),
-        #[cfg(windows)]
-        device_id: crate::platform::windows::device_id(),
-        #[cfg(not(windows))]
-        device_id: Some(state.identity.device_id().to_string()),
+        device_id: state.identity.platform_id().map(|id| id.to_string()),
         contacts: contacts_snapshot(&state.contacts),
         inbox: state.inbox.list(),
         logs: logs::snapshot(),
@@ -138,7 +154,7 @@ fn settings_path(state: &State<'_, AppState>) -> PathBuf {
 #[tauri::command]
 pub async fn check_signaling(
     state: State<'_, AppState>,
-) -> Result<u64, hermod_core::signal::client::ProbeError> {
+) -> Result<hermod_core::signal::client::ServiceReport, hermod_core::signal::client::ProbeError> {
     let settings =
         get_settings(state).map_err(|_| hermod_core::signal::client::ProbeError::Configuration)?;
     trust::check_signaling(&settings).await
@@ -153,15 +169,34 @@ pub async fn fetch_server_fingerprint(server: String) -> Result<String, String> 
 pub async fn save_trust(
     state: State<'_, AppState>,
     server: String,
-    fingerprint: String,
-) -> Result<(), String> {
+    fingerprint: Option<String>,
+) -> Result<(), hermod_core::signal::client::ProbeError> {
+    use hermod_core::signal::client::ProbeError;
+    let mut candidate = state
+        .settings
+        .lock()
+        .map_err(|_| ProbeError::Configuration)?
+        .clone();
+    let previous = candidate.trust.clone();
+    trust::save(
+        &mut candidate,
+        &server,
+        fingerprint.as_deref().unwrap_or_default(),
+    )
+    .map_err(|_| ProbeError::Configuration)?;
+    trust::check_signaling(&candidate).await?;
     let mut current = state
         .settings
         .lock()
-        .map_err(|_| "settings lock poisoned")?;
+        .map_err(|_| ProbeError::Configuration)?;
+    if current.trust != previous {
+        return Err(ProbeError::Configuration);
+    }
     let mut settings = current.clone();
-    trust::save(&mut settings, &server, &fingerprint)?;
-    settings.save(&state.data_dir.join("settings.json"))?;
+    settings.trust = candidate.trust;
+    settings
+        .save(&state.data_dir.join("settings.json"))
+        .map_err(|_| ProbeError::Configuration)?;
     *current = settings;
     Ok(())
 }
@@ -353,7 +388,19 @@ pub async fn start_send(
     paths: Vec<String>,
     pair: bool,
     zstd_level: i32,
+    device_id: Option<String>,
 ) -> Result<(), String> {
+    if device_id.is_some() && pair {
+        return Err("choose pairing or a specific device".into());
+    }
+    let peer = device_id
+        .map(|id| {
+            state
+                .contacts
+                .resolve(&id)
+                .map_err(|_| "PAIRING_CHANGED".to_string())
+        })
+        .transpose()?;
     if paths.is_empty() {
         return Err("choose files or a folder".into());
     }
@@ -377,6 +424,7 @@ pub async fn start_send(
         contacts: state.contacts.clone(),
         paths,
         zstd_level,
+        peer,
         pair,
     };
     // A file can disappear after selection but before the native task starts.

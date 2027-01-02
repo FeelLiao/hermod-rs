@@ -15,7 +15,8 @@ import {
 } from "@ui";
 import { commands } from "@/bridge/commands";
 import type { DeviceInfo } from "@/bridge/types";
-import { devicesStore } from "@/stores/devices";
+import { deviceIdUnavailable, devicesStore } from "@/stores/devices";
+import DeviceIdHint from "./DeviceIdHint.vue";
 
 const { t } = useI18n();
 
@@ -93,6 +94,7 @@ async function confirmRemove(): Promise<void> {
       </template>
 
     </AppPageHeader>
+    <AppCard v-if="deviceIdUnavailable"><DeviceIdHint /></AppCard>
     <AppCard v-if="devicesStore.devices.length > 0" :padded="false" class="overflow-hidden">
       <TransitionGroup name="list" tag="ul" class="flex list-none flex-col p-0">
         <li
@@ -110,13 +112,14 @@ async function confirmRemove(): Promise<void> {
           <div class="flex min-w-[140px] flex-1 flex-col gap-0.5">
             <div class="flex min-w-0 items-center gap-2">
               <span class="f-body-1-strong truncate" :title="device.name">
-                {{ device.name }}
+                {{ device.name || t('about.device') }}
               </span>
               <AppBadge :tone="device.state === 'active' ? 'success' : 'warning'">
-                {{ device.state === "active" ? t("devices.stateActive") : t("devices.statePending") }}
+                {{ t(device.state === "active" ? "devices.stateActive" : device.state === "legacy" ? "devices.stateLegacy" : "devices.statePending") }}
               </AppBadge>
             </div>
-            <span class="h-mono text-caption-1 truncate text-neutral-foreground-2" :title="device.id">
+            <span v-if="device.state === 'legacy'" class="text-caption-1 text-neutral-foreground-2">{{ t('devices.legacyHint') }}</span>
+            <span v-else class="h-mono text-caption-1 truncate text-neutral-foreground-2" :title="device.id">
               {{ t("devices.deviceId") }}: {{ device.id }}
             </span>
           </div>

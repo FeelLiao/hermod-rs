@@ -3,9 +3,9 @@
 //! 客户端钉扎不失效）。
 //!
 //! Go 版把 PEM 存进 config.yaml；Rust 版存到配置目录的 `server/` 子目录：
-//! `server-cert.pem`（`/cert` 下发）/ `server-key.der`（PKCS#8）/
+//! `server-cert.pem`/ `server-key.der`（PKCS#8）/
 //! `server-cert.json`（到期元数据）。存放位置属于本端部署细节，线上互通
-//! 只看 TLS 与 `/cert` 语义。
+//! 对外只支持 TLS/WSS。
 
 use std::path::Path;
 use std::time::Duration;
@@ -17,7 +17,7 @@ pub const CERT_AUTO_RENEW_THRESHOLD: Duration = Duration::from_secs(14 * 24 * 60
 
 /// 已就绪的服务器证书。
 pub struct ServerCert {
-    /// PEM 文本（`/cert` 端点的响应体）。
+    /// 本地保存的证书 PEM 文本。
     pub cert_pem: String,
     /// 证书 DER（TLS 配置与指纹计算用）。
     pub cert_der: Vec<u8>,
@@ -48,12 +48,16 @@ pub fn ensure(dir: &Path, renew_threshold: Duration) -> Result<ServerCert, CertE
     // 密钥：首启生成 PKCS#8；之后原样复用（续期不换密钥 → SPKI 不变）。
     let key_der = match std::fs::read(&key_path) {
         Ok(der) => der,
-        Err(_) => {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             let key = rcgen::KeyPair::generate()?;
             let der = key.serialize_der();
-            std::fs::write(&key_path, &der)?;
+            use std::io::Write;
+            let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+            temp.write_all(&der)?;
+            temp.persist_noclobber(&key_path).map_err(|e| e.error)?;
             der
         }
+        Err(e) => return Err(e.into()),
     };
     let key_pair = rcgen::KeyPair::from_pkcs8_der_and_sign_algo(
         &rustls::pki_types::PrivatePkcs8KeyDer::from(key_der),
@@ -133,7 +137,7 @@ fn pem_encode(der: &[u8], tag: &str) -> String {
     out
 }
 
-/// 解析第一个 PEM 块为 DER（`/cert` 自读 / 测试用）。
+/// 解析第一个 PEM 块为 DER（自读 / 测试用）。
 fn pem_decode(pem: &str) -> Option<Vec<u8>> {
     use base64ct::Encoding as _;
     let body: String = pem
@@ -191,7 +195,7 @@ mod tests {
 
     #[test]
     fn spki_fingerprint_roundtrips_through_pem() {
-        // /cert 下发的 PEM → 客户端算的 SPKI 指纹必须等于服务端自报的。
+        // 本地生成的 PEM → 客户端算的 SPKI 指纹必须等于服务端自报的。
         let dir = temp_dir("spki");
         let cert = ensure(&dir, CERT_AUTO_RENEW_THRESHOLD).unwrap();
         let der = pem_decode(&cert.cert_pem).unwrap();

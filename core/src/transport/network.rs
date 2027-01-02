@@ -183,6 +183,7 @@ pub fn peer_addresses_with_family(
             ipv6.iter()
                 .filter(|ip| {
                     !ip.is_unspecified()
+                        && (!ip.is_loopback() || bound.ip().is_loopback())
                         && !ip.is_multicast()
                         && ip.to_ipv4_mapped().is_none()
                         && !ip.is_unicast_link_local()
@@ -393,21 +394,106 @@ where
     let host = host.trim_start_matches('[').trim_end_matches(']');
     let key = cache_key(host, port, family);
     let addresses = resolve_with_retry(&key, host, port, family, lookup).await?;
-    let mut last_error = None;
-    for address in &addresses {
-        match tokio::net::TcpStream::connect(address).await {
-            Ok(stream) => return Ok(stream),
-            Err(error) => last_error = Some(error),
+    let result = race_candidates(addresses, tokio::net::TcpStream::connect).await;
+    if result.is_err() {
+        forget_cached(&key);
+    }
+    result
+}
+
+/// Resolve the requested family once, retaining the original URL for TLS SNI.
+pub(crate) async fn signal_candidates(
+    host: &str,
+    port: u16,
+    family: IpFamily,
+) -> io::Result<Vec<SocketAddr>> {
+    let host = host.trim_start_matches('[').trim_end_matches(']');
+    resolve_with_retry(
+        &cache_key(host, port, family),
+        host,
+        port,
+        family,
+        |host, port| async move {
+            tokio::net::lookup_host((host, port))
+                .await
+                .map(|list| list.collect())
+        },
+    )
+    .await
+}
+
+pub(crate) fn forget_signal_candidates(host: &str, port: u16, family: IpFamily) {
+    forget_cached(&cache_key(
+        host.trim_start_matches('[').trim_end_matches(']'),
+        port,
+        family,
+    ))
+}
+
+/// Race up to two attempts. On failure try the next address immediately.
+/// The caller defines success (for WSS this includes authenticated service info).
+pub(crate) async fn race_candidates<T, E, F, Fut>(
+    mut addresses: Vec<SocketAddr>,
+    connect: F,
+) -> Result<T, E>
+where
+    F: Fn(SocketAddr) -> Fut,
+    Fut: std::future::Future<Output = Result<T, E>>,
+{
+    use futures_util::{StreamExt, stream::FuturesUnordered};
+    let first = addresses[0]; // resolve_with_retry rejects an empty list
+    if let Some(pos) = addresses
+        .iter()
+        .position(|a| a.is_ipv4() != first.is_ipv4())
+    {
+        let other = addresses.remove(pos);
+        addresses.insert(1, other);
+    }
+    let mut rest = addresses.into_iter().skip(1).peekable();
+    let mut pending = FuturesUnordered::new();
+    pending.push(connect(first));
+    loop {
+        tokio::select! {
+            Some(result)=pending.next()=>{
+                match result{
+                    Ok(stream)=>return Ok(stream),
+                    Err(error)=>{
+                        if let Some(addr)=rest.next(){pending.push(connect(addr));}
+                        else if pending.is_empty(){return Err(error)}
+                    }
+                }
+            }
+            _=tokio::time::sleep(std::time::Duration::from_millis(250)),if pending.len()<2 && rest.peek().is_some()=>{
+                pending.push(connect(rest.next().expect("peeked address")));
+            }
         }
     }
-    // 缓存里的地址全连不上：丢弃缓存，下一次重新解析。
-    forget_cached(&key);
-    Err(last_error.expect("nonempty DNS candidates"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn race_starts_other_family_while_first_handshake_stalls() {
+        for (a, b) in [("127.0.0.1:1", "[::1]:2"), ("[::1]:1", "127.0.0.1:2")] {
+            let first = a.parse::<SocketAddr>().unwrap();
+            let winner = b.parse::<SocketAddr>().unwrap();
+            let result = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                race_candidates(vec![first, first, winner], |addr| async move {
+                    if addr == first {
+                        std::future::pending::<()>().await;
+                    }
+                    Ok::<_, ()>(addr)
+                }),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(result, winner);
+        }
+    }
 
     /// 瞬时解析失败后应重试并成功，而不是把 `EAI_AGAIN` 直接抛给用户。
     #[tokio::test]

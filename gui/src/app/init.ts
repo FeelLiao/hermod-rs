@@ -7,8 +7,9 @@ import { devicesStore } from "@/stores/devices";
 import { inboxStore } from "@/stores/inbox";
 import { logsStore } from "@/stores/logs";
 import { applySettingsToStores, settingsStore } from "@/stores/settings";
-import { applyTransferState, isTransferFinished } from "@/stores/transfer";
+import { applyTransferState, isTransferBusy, isTransferFinished, transferStore, waitingPaused } from "@/stores/transfer";
 import { addItems } from "@/features/transfer/selection";
+import { transferFailure } from "@/features/transfer/failure";
 import { applySystemColors } from "@/platform/colors";
 import { i18n } from "@/i18n";
 import { router } from "@/router";
@@ -31,9 +32,9 @@ export async function initBridge(): Promise<void> {
   }
 
   // 2) 事件订阅（Rust 是权威，前端只做镜像）
-  let receivedState = false;
+  let receivedState = 0;
   await events.transferState(state => {
-    receivedState = true;
+    receivedState++;
     applyTransferState(state);
     if (!isTransferFinished(state.phase)) return;
     // Pairing may have succeeded even if the subsequent file transfer failed.
@@ -43,7 +44,7 @@ export async function initBridge(): Promise<void> {
     if (state.phase === "completed") {
       toast.success(i18n.global.t(receiving ? "transfer.received" : "transfer.sent"));
     } else if (state.phase === "failed") {
-      toast.error(i18n.global.t("transfer.status.failed"));
+      toast.error(transferFailure(state.errorCode));
     }
   });
   void events.inboxChanged(refreshInbox);
@@ -72,6 +73,28 @@ export async function initBridge(): Promise<void> {
   logsStore.entries = snapshot.logs;
   if (!receivedState) applyTransferState(snapshot.transfer);
   appStore.bootstrapped = true;
+
+  if (__HERMOD_PLATFORM__ === "android") {
+    const showPaused = () => {
+      if (waitingPaused.value) void router.replace(transferStore.direction === "receive" ? "/receive" : "/transfer");
+    };
+    showPaused();
+    void events.backgroundUnavailable(() => toast.warning(i18n.global.t("mobile.foregroundOnly")));
+    // Android can freeze the webview while the native service is still active.
+    // Never start or resume a transfer in response to lifecycle events.
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) return;
+      if (waitingPaused.value) return showPaused();
+      if (!isTransferBusy(transferStore.phase)) return;
+      const generation = receivedState;
+      void commands.getTransferStatus().then(state => {
+        if (generation !== receivedState || !isTransferBusy(transferStore.phase)) return;
+        applyTransferState(state);
+        showPaused();
+        if (!isTransferBusy(state.phase)) void refreshInbox().catch(() => {});
+      }).catch(() => {});
+    });
+  }
 }
 
 async function refreshInbox(): Promise<void> {

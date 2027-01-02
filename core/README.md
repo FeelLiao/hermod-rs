@@ -17,10 +17,12 @@ CLI command or embedding application
 `crypto`, `identity`, `contacts`, `config` and `options` supply the primitives and
 validated state. `server` implements the optional Rust signaling service.
 
-- The server routes encrypted endpoint messages without learning code passwords,
-  session keys, pairing secrets or file contents. Device registration separately
-  proves private-key possession; it does not establish peer trust. The server can
-  observe device IDs, call relationships, source addresses and timing.
+- The WSS service routes encrypted endpoint messages without learning code
+  passwords, session keys, pairing secrets or file contents. During paired
+  transfers the service and any proxy terminating TLS can observe derived
+  device IDs, public keys, routing tags, transfer direction, timing and connection
+  addresses. Registration proves possession of a signing key. End-to-end peer
+  authentication separately verifies the saved pairing.
 - Per-session credentials derive from CPace's shared key. Long-term device private
   keys are generated and stored separately. They are not derived from a transfer
   code. Pairing recovery can transmit a saved secret inside an authenticated,
@@ -36,25 +38,27 @@ core/src/
 │   ├── kdf.rs        #   HKDF: K → channel-bound PSK + session token
 │   ├── aead.rs       #   AES-256-GCM for endpoint bundles (nonce‖ct‖tag)
 │   └── wordlist.rs   #   EFF short wordlist; transfer code gen/parse
-├── signal/           # rendezvous layer (WebSocket to the signaling server)
+├── signal/           # WSS rendezvous and service identity
 │   ├── protocol.rs   #   wire format (allocate/join/blob/ok/ready/error)
 │   ├── client.rs     #   connect + CPace handshake orchestration
-│   ├── device.rs     #   authenticated /device control protocol
-│   └── tls.rs        #   TLS client with SPKI pinning (fingerprint, not CA)
+│   ├── device.rs     #   authenticated /device control, intents and renewal
+│   ├── service.rs    #   signed service information over WSS
+│   └── tls.rs        #   TLS connections and optional public key pinning
 ├── transport/
 │   ├── iface.rs      # ★ the contract: Transport / TransportConnection traits
 │   ├── mod.rs        #   AnyTransport/AnyConnection runtime dispatch
 │   ├── network.rs    #   address enumeration / candidate filtering (shared)
 │   ├── quic/         #   implementation: quinn + rustls, self-signed pins
-├── server/           # TLS service, device routing and generation-owned channels
-├── identity.rs       # persistent P-256 identity and canonical device ID
+├── server/           # WSS service, in-memory device routes and channels
+├── identity.rs       # independent P-256 signing key and platform-derived device ID
 ├── identity/storage.rs # private files, permissions, transaction locks
-├── contacts.rs       # remarks, pending/active pairings, sending lease
+├── contacts.rs       # remarks and legacy, pending or active pairings
 ├── session.rs        # one hop: transfer code → established connection
-├── session/          # signed pairing and dual-door device rendezvous
+├── session/          # signed pairing and targeted device rendezvous
+├── failure.rs        # shared user-facing error categories for CLI and GUI
 ├── orchestrate.rs    # tx/rx framing + verdict on top of a connection
 ├── transfer.rs       # payload semantics: Kind, paths, hashing, offers
-├── config.rs         # Go-compatible YAML schema, trusted-server pins
+├── config.rs         # YAML configuration and signaling trust policy
 ├── options.rs        # connection settings and tuning validation → SessionOptions
 └── log.rs            # tracing macros; the HOST installs the subscriber
 ```
@@ -68,7 +72,7 @@ core/
 │   ├── orchestrate.rs #  orchestration integration entry point
 │   ├── orchestrate/  #   memory and QUIC integration cases
 │   ├── quic_transport.rs # endpoint lifecycle and authentication
-│   ├── device_*.rs   #   identity, storage, pairing, dual-door and ID transfer
+│   ├── device_*.rs   #   identity, storage, pairing, directed transfers and code isolation
 │   ├── server_e2e.rs #   real TLS signaling service
 │   └── e2e_full_chain.rs
 └── examples/         # manual probes; ipv6_load_probe exercises the current QUIC stream
@@ -76,10 +80,11 @@ core/
 
 Naming conventions to keep in mind:
 
-- **tx / Sender** = the side that serves the file (listens on the tunnel).
-- **rx / Receiver** = the side that opens the payload stream (dials).
-  `Transport::establish(Role, psk, peer_endpoint)` encodes this split, and the
-  payload framing respects it (`tx` listens, `rx` dials).
+- **tx / Sender** starts the QUIC connection as the client and accepts incoming bidirectional streams.
+- **rx / Receiver** accepts QUIC as the server and opens the payload streams.
+  The receiver sends bounded probes from the advertised UDP socket. Quinn
+  remains its sole reader. The [network guide](../docs/network.md) describes
+  the optional second port and the distinction between WSS and P2P addressing.
 - The crate *package* is `hermod-core`; the workspace *directory* is `core`.
 
 ## Layer contracts
@@ -116,7 +121,7 @@ an implementation; adding a transport is not guaranteed to require zero session 
 (e.g. `4660-acid-acorn-acre` = channel id + PAKE password words) and produce a
 connected `TxSession`/`RxSession`:
 
-1. connect to the signaling server (SPKI pinned, 15 s timeout);
+1. connect to `/ws` over WSS and verify the service reply within the 15 s connection budget.
 2. `allocate` / `join`; the `ok` payload carries the server-observed public
    address (adopted as an IPv6 hint only);
 3. CPace handshake → shared `K` (wrong code = different `g` = dead session);
@@ -129,10 +134,8 @@ connected `TxSession`/`RxSession`:
    to build — that is how an auto receiver follows the sender;
 6. `establish` and return. The signaling WebSocket is dropped here.
 
-The receiver-side `transfer_offer` (kind/name/size) piggybacks on the endpoint
-JSON field. The current receiver requires this offer to obtain the byte count
-before payload transfer; incompatible endpoint protocol versions are rejected.
-The offer contains kind and name. Files, text and stdin must include size, including zero.
+The encrypted endpoint JSON carries a required `transfer_offer` with kind and name.
+Incompatible endpoint protocol versions are rejected. Files, text and stdin must include size, including zero.
 Only `kind = "archive"` omits size. Both peers must support archives to use this mode.
 
 ### orchestrate.rs — payload protocol v3
@@ -186,17 +189,23 @@ carry a peer-cancellation marker, exposed as `OrchestrateError::PeerCancelled`.
 
 ## Configuration and trust
 
-`config.rs` keeps the Go-compatible YAML schema (`server_url`,
-`trusted_servers: {url: spki_fingerprint}` and the (unused) TLS preference
-fields, so old files still load). `normalize_server_url` pins the default port
-and `expected_spki` refuses to run against a server that is not pinned — a
-transfer never starts without verified signaling-server identity.
+`config.rs` normalizes WSS addresses to port 443 when omitted. The default
+`wss://oracle.feelt.dpdns.org:443` requires public HTTPS trust and a signed WSS
+reply checked against the embedded service key fingerprint. Rotating a proxy's
+TLS certificate does not change that service key. `/ws` and `/device` support the
+same signed service query. The service exposes no public `/cert` endpoint or UDP listener.
+
+The YAML `trusted_servers` field stores the selected address and either `https`
+or a verified TLS SPKI fingerprint. Self-hosted deployments can configure a
+private CA bundle with HTTPS hostname checks or pin the TLS key. The optional
+`service_fingerprint` pins a separate service signing key. The CLI checks both
+WSS routes before saving trust. Client-side signaling chooses its IP family
+independently of `SessionOptions::family`, which controls the direct transport.
 
 `options.rs` provides shared connection options and runtime tuning validation.
 The CLI builds `SessionOptions` and validates them before networking. Runtime
 tuning is not read from or saved to YAML.
-The current configuration retains only the selected signaling server pin. Device
-contacts are a separate trust domain and may contain multiple paired devices.
+Device contacts are a separate trust domain and may contain multiple paired devices.
 
 ## Testing model
 
@@ -249,43 +258,54 @@ for tests and for any future app that already shares a secret out-of-band.
 
 ## Device pairing and ID rendezvous
 
-The CLI now opts into long-term pairing on both sides with `--pair`. Ordinary
-code transfers keep their existing protocol and do not save contacts. New public
-session entry points are `sender_device_session`, `receiver_pairing_session`,
-`sender_dual_session` and `receiver_device_session`. See the [English CLI guide](../docs/cli.md#cli-device-pairing-and-remarks)
-or [Chinese CLI guide](../docs/cli.zh-CN.md#cli-设备配对与备注) for commands, file locations,
-platform permission requirements and recovery rules.
+### One visible ID, independent signing keys
 
-A sender owns its normal `/ws` code connection and an independent authenticated
-`/device` control connection. Each ID candidate uses a separate channel; CPace
-uses the saved secret, while signatures pin the expected device and bind the
-ordered endpoint transcript. File direction is distinct from channel creation
-and CPace send order. Only an authenticated winner proceeds to confirmation;
-the other entry is cancelled. Neither call notification nor registration proof
-establishes end-to-end peer trust.
+The host binds a platform-derived ID before starting a paired session. Windows
+uses the publisher-scoped WinRT system ID. Linux reads the system machine ID.
+Android provides `ANDROID_ID` through its native bridge. `DeviceId::from_platform`
+hashes the platform name and canonical value under a Hermod-specific domain
+and keeps 16 bytes, rendered as 32 lowercase hexadecimal characters. The raw
+platform value stays local. The derived ID can correlate activity across servers.
+If the platform ID is unavailable, the clients allow ordinary code transfers only.
 
-Identity and contacts live under `config_dir/device-state/`. Storage fails closed
-on invalid schema or permissions; writes use cross-process locks and atomic
-replacement. Pairing confirmation supports matching pending/active recovery,
-but is not a distributed atomic transaction. Existing active secrets are not
-silently replaced, and file-transfer success remains a separate outcome.
+Each installation keeps a separate signing key and contact store under
+`config_dir/device-state/`. A stable ID cannot prove possession of a saved
+pairing. The v1 contact migration retains old remarks as `Legacy`, invalidates
+the old secrets and requires explicit re-pairing. Changing a peer's signing key
+requires verifying the device and re-establishing trust using a fresh code.
+Storage checks schema and permissions, uses cross-process locks and replaces
+files atomically. Pairing confirmation supports matching pending/active
+recovery. A confirmed pairing survives a subsequent payload failure.
 
-The server's registry and pending calls are in memory, bounded and associated
-with connection IDs. Registration proves possession of the claimed identity;
-channel-owner tokens restrict calls to an allocated candidate channel. No
-account database, contact list or pairing secret is stored on the server.
-QUIC payload v3 remains unchanged. New acceptance suites are
-`device_storage`, `device_control`, `device_pairing`, `device_dual` and
-`device_sessions`; they cover private storage, registration proof, interrupted
-confirmation, forged candidates and real-server file transfer. Windows tests
-must run under a token allowed to set and verify the test files' private ACLs;
-restricted execution is expected to fail closed, not skip the check. Linux
-storage permission tests are platform-specific and require a working native C
-linker in addition to Rust.
+### Code transfers and targeted transfers
 
-The implemented contract uses explicit bilateral pairing, a 33-byte canonical
-P-256 compressed public key and the Rust server control endpoint. It does not
-require a Go server extension or introduce a separate device-management interface.
+- Ordinary code transfers use `/ws`. They never accept a competing paired
+  receiver. The compatibility wrapper `sender_dual_session` now delegates
+  to the code-only path. Explicit pairing uses `sender_device_session` and
+  `receiver_pairing_session` with consent from both peers.
+- For one paired transfer, use `sender_targeted_session` and
+  `receiver_device_session_with_status` (or `receiver_device_session`).
+  Each endpoint chooses its peer locally, signs a registration challenge on
+  `/device` and submits a send or receive intent. A directional route tag
+  derives from the pair's shared secret and
+  the sender's and receiver's public keys in that order. The reverse direction
+  uses a different tag. A tag alone never authorizes delivery.
+- Either side may wait first. Before matching, no transfer channel, file offer
+  or UDP endpoint is needed. The server holds bounded, leased registrations in
+  memory. Clients renew their leases and re-register the same task with a
+  newer generation after transient disconnects. Dropping the waiting future
+  cancels the local intent and retry loop.
+- After matching, the peers open a channel on `/ws` and derive a one-time
+  CPace password from their pairing secret and the match identifier. They
+  verify the signed endpoint transcript against the stored public keys.
+  File data uses the existing QUIC payload protocol v3.
+
+See the [English CLI guide](../docs/cli.md#cli-device-pairing-and-remarks)
+or [Chinese CLI guide](../docs/cli.zh-CN.md#cli-设备配对与备注) for examples,
+storage permissions and recovery. The `device_storage`, `device_control`,
+`device_pairing`, `device_dual` and `device_sessions` integration targets exercise
+the storage and session contracts. Windows tests need permission to set
+and verify private ACLs. Linux permission tests need a native C linker.
 
 ## See also
 

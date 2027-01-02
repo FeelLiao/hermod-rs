@@ -17,12 +17,13 @@ der = "0.8"
 futures-util = "0.3"
 getrandom = { version = "0.4", features = ["sys_rng"] }
 hkdf = "0.13"
-# 信令 server 的限流/反射 cookie（hkdf 同源传递依赖，无需新下载）。
+# 信令 server 的限流（hkdf 同源传递依赖，无需新下载）。
 hmac = "0.13"
 if-addrs = "0.15.0"
 p256 = { version = "0.14", features = ["ecdh", "hash2curve"] }
 rand_core = "0.10"
 rustls = "0.23"
+webpki-roots = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # 纯 Rust YAML；不启用 include/include_fs，配置不得读取外部文件。
@@ -50,6 +51,9 @@ rcgen = { version = "0.14", default-features = false, features = ["ring"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["process", "fs"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["System_Profile","Security_Cryptography","Storage_Streams"] }
 
 [lints]
 workspace = true

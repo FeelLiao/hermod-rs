@@ -1,85 +1,17 @@
-//! 真实 Rust 信令服务上的显式配对与设备 ID 双门传输。
+//! Pair once, then send via a private route in either order.
 use hermod_core::{
-    config::Config,
     contacts::Contacts,
     identity::Identity,
-    options::IpFamily,
     orchestrate::{self, ReceiveOptions},
-    server::{MemoryStore, Server, ServerLimits, cert},
-    session::{self, SessionOptions},
+    session::{self, DeviceWaitStatus, SessionError, SessionOptions},
+    signal::device::DeviceError,
     transfer::{Kind, TransferOffer, hash_bytes},
-    transport::{TransportConnection, network},
+    transport::TransportConnection,
 };
-use std::{
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::{path::Path, time::Duration};
+#[path = "support/device_relay.rs"]
+mod relay;
 
-#[path = "support/storage_permissions.rs"]
-mod storage_permissions;
-
-struct Fixture {
-    dir: PathBuf,
-    config: Config,
-    task: tokio::task::JoinHandle<()>,
-}
-impl Fixture {
-    async fn new() -> Self {
-        storage_permissions::install();
-        let mut random = [0; 16];
-        getrandom::fill(&mut random).unwrap();
-        let dir = std::env::temp_dir().join(format!(
-            "hermod-device-session-{}",
-            hermod_core::transfer::hex(&random)
-        ));
-        let certificate =
-            cert::ensure(&dir.join("server"), cert::CERT_AUTO_RENEW_THRESHOLD).unwrap();
-        let listener = network::bind_tcp(0, IpFamily::V4).unwrap();
-        let address = listener.local_addr().unwrap();
-        let url = format!("wss://127.0.0.1:{}", address.port());
-        let mut config = Config::default();
-        config
-            .replace_trust(
-                &url,
-                &hermod_core::transfer::hex(&certificate.spki_fingerprint),
-            )
-            .unwrap();
-        let server = Server::new(
-            ServerLimits {
-                ttl: Duration::from_secs(60),
-                max_blobs_per_channel: hermod_core::server::DEFAULT_MAX_BLOBS_PER_CHANNEL,
-                max_cpace_failures: 3,
-            },
-            std::sync::Arc::new(MemoryStore::new(100)),
-            1000.0,
-            3000.0,
-            certificate.cert_pem.clone(),
-        );
-        let acceptor = hermod_core::server::tls_acceptor(&certificate).unwrap();
-        let task = tokio::spawn(async move {
-            server.run(listener, acceptor, None).await.unwrap();
-        });
-        Self { dir, config, task }
-    }
-}
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        self.task.abort();
-        let _ = std::fs::remove_dir_all(&self.dir);
-    }
-}
-fn options(data: &[u8]) -> SessionOptions {
-    SessionOptions {
-        family: IpFamily::V4,
-        udp_bind: Some("127.0.0.1:0".parse().unwrap()),
-        offer: Some(TransferOffer {
-            kind: Kind::Text,
-            name: "message.txt".into(),
-            size: Some(data.len() as u64),
-        }),
-        ..SessionOptions::sender_default()
-    }
-}
 async fn transfer(mut tx: session::TxSession, mut rx: session::RxSession, data: &[u8], out: &Path) {
     let (sent, receipt) = tokio::time::timeout(Duration::from_secs(10), async {
         tokio::join!(
@@ -104,40 +36,65 @@ async fn transfer(mut tx: session::TxSession, mut rx: session::RxSession, data: 
     rx.conn.shutdown().await.unwrap();
 }
 
-#[tokio::test]
-async fn pair_then_receive_by_device_and_preserve_pairing_secret() {
-    let fixture = Fixture::new().await;
-    let a = Identity::load_or_create(&fixture.dir.join("a")).unwrap();
-    let b = Identity::load_or_create(&fixture.dir.join("b")).unwrap();
-    let ac = Contacts::open(&fixture.dir.join("a")).unwrap();
-    let bc = Contacts::open(&fixture.dir.join("b")).unwrap();
-    let data = b"device pairing and ID receive";
-    let opts = options(data);
-    let rxopts = SessionOptions {
-        family: IpFamily::V4,
-        udp_bind: Some("127.0.0.1:0".parse().unwrap()),
-        ..Default::default()
-    };
-    let code = "1234-acid-acorn-acre";
+async fn pair(
+    fixture: &relay::Fixture,
+    code: &str,
+    opts: &SessionOptions,
+    (a, ac): (&Identity, &Contacts),
+    (b, bc): (&Identity, &Contacts),
+) -> (
+    Result<session::TxSession, SessionError>,
+    Result<session::RxSession, SessionError>,
+) {
+    let rxopts = relay::options();
     let (ready, wait) = tokio::sync::oneshot::channel();
-    let (tx, rx) = tokio::time::timeout(Duration::from_secs(60), async {
+    tokio::time::timeout(Duration::from_secs(15), async {
         tokio::join!(
-            session::sender_device_session(&fixture.config, code, &opts, &a, &ac, true, || {
+            session::sender_device_session(&fixture.config, code, opts, a, ac, true, || {
                 let _ = ready.send(());
             }),
             async {
                 wait.await.unwrap();
-                session::receiver_pairing_session(&fixture.config, code, &rxopts, &b, &bc).await
+                session::receiver_pairing_session(&fixture.config, code, &rxopts, b, bc).await
             }
         )
     })
     .await
-    .unwrap();
+    .unwrap()
+}
+
+#[tokio::test]
+async fn pair_then_transfer_in_both_orders_preserves_pairing_secret() {
+    let fixture = relay::Fixture::new().await;
+    let (a, ac) = fixture.device("a");
+    let (b, bc) = fixture.device("b");
+    a.bind_platform("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".parse().unwrap())
+        .unwrap();
+    b.bind_platform("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".parse().unwrap())
+        .unwrap();
+    let data = b"device pairing and ID receive";
+    let opts = SessionOptions {
+        offer: Some(TransferOffer {
+            kind: Kind::Text,
+            name: "message.txt".into(),
+            size: Some(data.len() as u64),
+        }),
+        ..relay::options()
+    };
+    let rxopts = relay::options();
+    let (tx, rx) = pair(
+        &fixture,
+        "1234-acid-acorn-acre",
+        &opts,
+        (&a, &ac),
+        (&b, &bc),
+    )
+    .await;
     transfer(
         tx.unwrap(),
         rx.unwrap(),
         data,
-        &fixture.dir.join("paired-out"),
+        &fixture.dir.path().join("paired-out"),
     )
     .await;
     let peer_a = bc.lookup(a.device_id()).unwrap();
@@ -148,53 +105,123 @@ async fn pair_then_receive_by_device_and_preserve_pairing_secret() {
         bc.resolve("My laptop").unwrap().contact().device_id,
         a.device_id()
     );
-    let (ready, wait) = tokio::sync::oneshot::channel();
-    let (tx, rx) = tokio::time::timeout(Duration::from_secs(60), async {
-        tokio::join!(
-            session::sender_dual_session(
-                &fixture.config,
-                "1235-acid-acorn-acre",
-                &opts,
-                &a,
-                &ac,
-                || {
-                    let _ = ready.send(());
+    let peer_b = ac.lookup(b.device_id()).unwrap();
+    for (sender_first, reverse, output_dir) in [
+        (true, false, "tx-first"),
+        (false, false, "rx-first"),
+        (true, true, "reverse"),
+    ] {
+        let (sender, receiver, to, from, sender_contacts, receiver_contacts) = if reverse {
+            (&b, &a, &peer_a, &peer_b, &bc, &ac)
+        } else {
+            (&a, &b, &peer_b, &peer_a, &ac, &bc)
+        };
+        let (tx_status, mut tx_events) = tokio::sync::mpsc::unbounded_channel();
+        let (rx_status, mut rx_events) = tokio::sync::mpsc::unbounded_channel();
+        let mut tx = Box::pin(session::sender_targeted_session(
+            &fixture.config,
+            to,
+            &opts,
+            sender,
+            sender_contacts,
+            move |s| tx_status.send(s).unwrap(),
+        ));
+        let mut rx = Box::pin(session::receiver_device_session_with_status(
+            &fixture.config,
+            from,
+            &rxopts,
+            receiver,
+            receiver_contacts,
+            move |s| rx_status.send(s).unwrap(),
+        ));
+        let (tx, rx) = tokio::time::timeout(Duration::from_secs(15), async {
+            if sender_first {
+                tokio::select! {
+                    _=&mut tx=>panic!("sender returned without selected receiver"),
+                    _=await_wait(&mut tx_events)=>{},
                 }
-            ),
-            async {
-                wait.await.unwrap();
-                // 控制连接认证与码分配并行；offline 只在注册尚未完成时重试，次数有界。
-                let mut result = None;
-                for _ in 0..10 {
-                    let attempt = session::receiver_device_session(
-                        &fixture.config,
-                        &peer_a,
-                        &rxopts,
-                        &b,
-                        &bc,
-                    )
-                    .await;
-                    match attempt {
-                        Ok(session) => {
-                            result = Some(Ok(session));
-                            break;
-                        }
-                        Err(error) => {
-                            result = Some(Err(error));
-                            tokio::task::yield_now().await;
-                        }
-                    }
+            } else {
+                tokio::select! {
+                    _=&mut rx=>panic!("receiver returned without a sender"),
+                    _=await_wait(&mut rx_events)=>{},
                 }
-                result.unwrap()
             }
+            tokio::join!(tx, rx)
+        })
+        .await
+        .unwrap();
+        transfer(
+            tx.unwrap(),
+            rx.unwrap(),
+            data,
+            &fixture.dir.path().join(output_dir),
         )
-    })
-    .await
-    .unwrap();
-    transfer(tx.unwrap(), rx.unwrap(), data, &fixture.dir.join("id-out")).await;
-    assert_eq!(bc.lookup(a.device_id()).unwrap().secret(), &first_secret);
-    assert_eq!(
-        bc.lookup(a.device_id()).unwrap().contact().name,
-        "My laptop"
-    );
+        .await;
+        assert_eq!(bc.lookup(a.device_id()).unwrap().secret(), &first_secret);
+        assert_eq!(
+            bc.lookup(a.device_id()).unwrap().contact().name,
+            "My laptop"
+        );
+    }
+}
+
+#[tokio::test]
+async fn same_id_after_reinstall_cannot_replace_a_contact_without_removal() {
+    let fx = relay::Fixture::new().await;
+    let (a, ac) = fx.device("a");
+    let (b, bc) = fx.device("b");
+    let (fresh, fresh_contacts) = fx.device("reinstalled-b");
+    fresh.bind_platform(b.device_id()).unwrap();
+    assert_eq!(fresh.device_id(), b.device_id());
+    assert_ne!(fresh.public_key(), b.public_key());
+    let opts = relay::options();
+    let (tx, rx) = pair(&fx, "1234-acid-acorn-acre", &opts, (&a, &ac), (&b, &bc)).await;
+    drop((tx.unwrap(), rx.unwrap()));
+    let old = ac.lookup(b.device_id()).unwrap();
+    let fresh_device = (&fresh, &fresh_contacts);
+    let (tx, rx) = pair(&fx, "1235-acid-acorn-acre", &opts, (&a, &ac), fresh_device).await;
+    assert!(matches!(
+        tx,
+        Err(SessionError::Device(DeviceError::PairingChanged))
+    ));
+    assert!(rx.is_err());
+    assert!(fresh_contacts.find_any(a.device_id()).unwrap().is_none());
+    let unchanged = ac.lookup(b.device_id()).unwrap();
+    assert_eq!(unchanged.contact().public_key, b.public_key());
+    assert_eq!(unchanged.secret(), old.secret());
+
+    ac.remove(b.device_id()).unwrap();
+    let (tx, rx) = pair(&fx, "1236-acid-acorn-acre", &opts, (&a, &ac), fresh_device).await;
+    drop((tx.unwrap(), rx.unwrap()));
+    let replacement = ac.lookup(b.device_id()).unwrap();
+    assert_eq!(replacement.contact().public_key, fresh.public_key());
+    assert_ne!(replacement.secret(), old.secret());
+    assert!(matches!(
+        session::sender_targeted_session(&fx.config, &old, &opts, &a, &ac, |_| {}).await,
+        Err(SessionError::Device(DeviceError::PairingChanged))
+    ));
+}
+
+async fn await_wait(events: &mut tokio::sync::mpsc::UnboundedReceiver<DeviceWaitStatus>) {
+    assert_eq!(events.recv().await, Some(DeviceWaitStatus::Connecting));
+    assert_eq!(events.recv().await, Some(DeviceWaitStatus::Waiting));
+}
+
+#[tokio::test]
+async fn same_platform_id_rejects_pairing_without_saving_a_contact() {
+    let fixture = relay::Fixture::new().await;
+    let (a, ac) = fixture.device("same-id-a");
+    let (b, bc) = fixture.device("same-id-b");
+    b.bind_platform(a.device_id()).unwrap();
+    let (tx, rx) = pair(
+        &fixture,
+        "1234-acid-acorn-acre",
+        &relay::options(),
+        (&a, &ac),
+        (&b, &bc),
+    )
+    .await;
+    assert!(matches!(tx, Err(SessionError::DeviceIdConflict)));
+    assert!(matches!(rx, Err(SessionError::DeviceIdConflict)));
+    assert!(ac.list().unwrap().is_empty() && bc.list().unwrap().is_empty());
 }

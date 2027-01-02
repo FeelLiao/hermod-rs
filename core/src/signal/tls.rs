@@ -326,12 +326,33 @@ mod tests {
             let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
             let listener = crate::transport::network::bind_tcp(0, family).unwrap();
             let port = listener.local_addr().unwrap().port();
+            use p256::pkcs8::DecodePrivateKey;
+            let key =
+                p256::ecdsa::SigningKey::from_pkcs8_der(&generated.signing_key.serialize_der())
+                    .unwrap();
             let server = tokio::spawn(async move {
                 for _ in 0..3 {
                     let (tcp, _) = listener.accept().await.unwrap();
                     if let Ok(tls) = acceptor.accept(tcp).await {
                         assert_eq!(tls.get_ref().1.server_name(), Some("localhost"));
-                        let _ = tokio_tungstenite::accept_async(tls).await;
+                        if let Ok(mut stream) = tokio_tungstenite::accept_async(tls).await {
+                            use futures_util::{SinkExt, StreamExt};
+                            if let Some(Ok(tokio_tungstenite::tungstenite::Message::Text(raw))) =
+                                stream.next().await
+                            {
+                                let query: crate::signal::service::Query =
+                                    serde_json::from_str(&raw).unwrap();
+                                let reply =
+                                    crate::signal::service::Reply::signed(&query, &key, "Local")
+                                        .unwrap();
+                                stream
+                                    .send(tokio_tungstenite::tungstenite::Message::text(
+                                        serde_json::to_string(&reply).unwrap(),
+                                    ))
+                                    .await
+                                    .unwrap();
+                            }
+                        }
                     }
                 }
             });
@@ -369,7 +390,10 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert!(error.to_string().contains("No DNS candidates"));
+        assert!(matches!(
+            error,
+            crate::signal::client::ClientError::Service(crate::signal::client::ProbeError::Dns)
+        ));
     }
 
     /// TOFU 抓取：CaptureVerifier 会把 end-entity 证书 DER 记录下来。

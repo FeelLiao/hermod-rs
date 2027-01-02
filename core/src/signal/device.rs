@@ -1,5 +1,5 @@
-//! 设备控制协议：独立的 `/device` 认证、短期呼叫路由与单所有者客户端。
-
+//! WSS /device v2. A single connection carries one authenticated, cancellable
+//! intent, and never carries file contents or plaintext endpoint addresses.
 use super::client::{self, ObservedAddrs, WsStream};
 use crate::{
     config::Config,
@@ -8,89 +8,110 @@ use crate::{
 };
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 use tokio_tungstenite::tungstenite::Message as Frame;
 
-/// 控制协议版本。
-pub const VERSION: u8 = 1;
-/// JSON 消息最大字节数。
+pub const VERSION: u8 = 2;
 pub const MAX_MESSAGE_SIZE: usize = 64 * 1024;
-/// 注册签名域；不与传输认证签名混用。
-pub const REGISTER_DOMAIN: &[u8] = b"hermod/device/register/v1";
+pub const REGISTER_DOMAIN: &[u8] = b"hermod/device/register/v2";
+const IO_TIMEOUT: Duration = Duration::from_secs(10);
+const HEARTBEAT: Duration = Duration::from_secs(25);
 
-/// 控制协议消息；拒绝未知字段，避免解释分歧。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+/// No Debug implementation: these messages can carry pairing-specific routing
+/// tags and one-time channel capabilities.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DeviceMessage {
     Challenge {
         version: u8,
         challenge: String,
-        capabilities: Vec<String>,
     },
     Register {
         version: u8,
         id: DeviceId,
         pubkey: String,
         sig: String,
-        register: bool,
+        sending: bool,
     },
     Registered {
         version: u8,
     },
-    Call {
-        call_id: String,
-        target_id: DeviceId,
+    Wait {
+        route: String,
+        task: String,
+        generation: u64,
+    },
+    Offer {
+        route: String,
+        task: String,
+        generation: u64,
+    },
+    Waiting {},
+    Renew {},
+    Renewed {},
+    Matched {
+        match_id: String,
+    },
+    Channel {
+        match_id: String,
         channel_id: u16,
         channel_token: String,
     },
-    CallPending {
-        call_id: String,
-    },
-    Incoming {
-        caller_id: DeviceId,
-        call_id: String,
+    Join {
+        match_id: String,
         channel_id: u16,
     },
-    Accept {
-        call_id: String,
-    },
-    Decline {
-        call_id: String,
-    },
-    Cancel {
-        call_id: String,
-    },
-    Accepted {
-        call_id: String,
-    },
-    Declined {
-        call_id: String,
-    },
-    Cancelled {
-        call_id: String,
-    },
+    Published {},
+    Cancel {},
+    Cancelled {},
+    Decline {},
+    Declined {},
+    Disconnected {},
     Error {
         code: String,
     },
 }
 
-/// 控制客户端错误；不包含密钥或频道能力。
 #[derive(Debug, thiserror::Error)]
 pub enum DeviceError {
     #[error(transparent)]
     Client(#[from] client::ClientError),
-    #[error("device protocol error")]
+    #[error("incompatible device control protocol")]
     Protocol,
     #[error("device operation rejected: {0}")]
     Rejected(String),
-    #[error("device operation timed out")]
+    #[error("device control timed out")]
     Timeout,
+    #[error("device control disconnected")]
+    Disconnected,
+    #[error("the peer declined this transfer")]
+    Declined,
+    #[error("the peer cancelled this transfer")]
+    Cancelled,
+    #[error("device or signaling service busy")]
+    Busy,
+    #[error("device pairing is no longer valid")]
+    PairingChanged,
+    #[error("device authentication timed out")]
+    AuthTimeout,
 }
 
-/// 注册签名正文：固定端点、版本、完整设备 ID 与随机挑战。
-pub fn registration_message(challenge: &[u8; 32], id: DeviceId, register: bool) -> Vec<u8> {
+impl DeviceError {
+    pub fn is_retryable(&self) -> bool {
+        match self {
+            Self::Client(e) => e.is_retryable(),
+            Self::Timeout | Self::Disconnected | Self::Busy => true,
+            _ => false,
+        }
+    }
+}
+
+/// Key possession for this challenge and role. A public device ID alone grants
+/// no registration ownership or access to any other device.
+pub fn registration_message(challenge: &[u8; 32], id: DeviceId, sending: bool) -> Vec<u8> {
     let mut message = b"/device\0".to_vec();
     message.push(VERSION);
-    message.push(u8::from(register));
+    message.push(u8::from(sending));
     message.extend_from_slice(id.to_string().as_bytes());
     message.push(0);
     message.extend_from_slice(challenge);
@@ -112,22 +133,22 @@ pub(crate) fn unhex<const N: usize>(value: &str) -> Option<[u8; N]> {
     Some(result)
 }
 
-/// 控制连接唯一拥有读写流；监听与发起呼叫使用不同连接。
+/// No background reader survives dropping the parent transfer future.
 pub struct DeviceControl {
     stream: WsStream,
+    sending: bool,
 }
 
 impl DeviceControl {
-    /// 认证控制连接；`register=true` 占用设备监听 ID，false 仅证明 caller 身份。
     pub async fn connect(
         config: &Config,
         family: IpFamily,
         identity: &Identity,
-        register: bool,
+        sending: bool,
     ) -> Result<Self, DeviceError> {
         tokio::time::timeout(
-            std::time::Duration::from_secs(15),
-            Self::connect_inner(config, family, identity, register),
+            Duration::from_secs(15),
+            Self::connect_inner(config, family, identity, sending),
         )
         .await
         .map_err(|_| DeviceError::Timeout)?
@@ -137,39 +158,22 @@ impl DeviceControl {
         config: &Config,
         family: IpFamily,
         identity: &Identity,
-        register: bool,
+        sending: bool,
     ) -> Result<Self, DeviceError> {
-        let url = crate::config::normalize_server_url(&config.server_url)
-            .map_err(|_| DeviceError::Protocol)?;
-        if !url.starts_with("wss://") {
-            return Err(DeviceError::Protocol);
-        }
-        let pin = config
-            .trusted_servers
-            .get(&url)
-            .and_then(|v| unhex::<32>(v))
-            .ok_or(DeviceError::Protocol)?;
-        let endpoint = format!(
-            "{}/device",
-            url.trim_end_matches('/').trim_end_matches("/ws")
-        );
-        let stream = client::connect_endpoint_pinned_with_family(&endpoint, pin, family).await?;
-        let mut control = Self { stream };
+        let stream = client::connect_service(config, "/device", family).await?;
+        let mut control = Self { stream, sending };
         let challenge = match control.next_event().await? {
             DeviceMessage::Challenge {
                 version: VERSION,
                 challenge,
-                capabilities,
-            } if capabilities.iter().any(|c| c == "channel_owner_token") => {
-                unhex::<32>(&challenge).ok_or(DeviceError::Protocol)?
-            }
+            } => unhex::<32>(&challenge).ok_or(DeviceError::Protocol)?,
             _ => return Err(DeviceError::Protocol),
         };
         let id = identity.device_id();
         let sig = identity
             .sign(
                 REGISTER_DOMAIN,
-                &registration_message(&challenge, id, register),
+                &registration_message(&challenge, id, sending),
             )
             .map_err(|_| DeviceError::Protocol)?;
         control
@@ -178,7 +182,7 @@ impl DeviceControl {
                 id,
                 pubkey: hex(&identity.public_key()),
                 sig: hex(&sig),
-                register,
+                sending,
             })
             .await?;
         match control.next_event().await? {
@@ -192,61 +196,141 @@ impl DeviceControl {
         if json.len() > MAX_MESSAGE_SIZE {
             return Err(DeviceError::Protocol);
         }
-        self.stream
-            .send(Frame::text(json))
+        tokio::time::timeout(IO_TIMEOUT, self.stream.send(Frame::text(json)))
             .await
+            .map_err(|_| DeviceError::Timeout)?
             .map_err(client::ClientError::from)?;
         Ok(())
     }
 
-    /// 产生随机 128 位呼叫 ID；调用后由 `next_event` 读取终态。
-    pub async fn call(
+    pub async fn register_intent(
         &mut self,
-        target_id: DeviceId,
+        route: &[u8; 32],
+        task: &[u8; 16],
+        generation: u64,
+    ) -> Result<(), DeviceError> {
+        let route = hex(route);
+        let task = hex(task);
+        self.send(if self.sending {
+            DeviceMessage::Offer {
+                route,
+                task,
+                generation,
+            }
+        } else {
+            DeviceMessage::Wait {
+                route,
+                task,
+                generation,
+            }
+        })
+        .await?;
+        match tokio::time::timeout(IO_TIMEOUT, self.next_event())
+            .await
+            .map_err(|_| DeviceError::Timeout)??
+        {
+            DeviceMessage::Waiting {} => Ok(()),
+            _ => Err(DeviceError::Protocol),
+        }
+    }
+
+    /// Waiting has no user deadline here. Only an outstanding heartbeat does.
+    pub async fn wait_for_match(&mut self) -> Result<[u8; 16], DeviceError> {
+        loop {
+            if let Some(matched) = self.wait_or_renew().await? {
+                return Ok(matched);
+            }
+        }
+    }
+
+    /// None indicates a successful renewal, when we can recheck authorization.
+    pub(crate) async fn wait_or_renew(&mut self) -> Result<Option<[u8; 16]>, DeviceError> {
+        let (message, renewed) = match tokio::time::timeout(HEARTBEAT, self.next_event()).await {
+            Ok(event) => (event?, false),
+            Err(_) => {
+                self.send(DeviceMessage::Renew {}).await?;
+                let message = tokio::time::timeout(IO_TIMEOUT, self.next_event())
+                    .await
+                    .map_err(|_| DeviceError::Timeout)??;
+                (message, true)
+            }
+        };
+        match message {
+            DeviceMessage::Matched { match_id } => {
+                unhex(&match_id).map(Some).ok_or(DeviceError::Protocol)
+            }
+            DeviceMessage::Renewed {} if renewed => Ok(None),
+            _ => Err(DeviceError::Protocol),
+        }
+    }
+
+    pub async fn publish(
+        &mut self,
+        matched: &[u8; 16],
         channel_id: u16,
         channel_token: String,
-    ) -> Result<String, DeviceError> {
-        let mut random = [0; 16];
-        getrandom::fill(&mut random).map_err(|_| DeviceError::Protocol)?;
-        let call_id = hex(&random);
-        self.send(DeviceMessage::Call {
-            call_id: call_id.clone(),
-            target_id,
+    ) -> Result<(), DeviceError> {
+        self.send(DeviceMessage::Channel {
+            match_id: hex(matched),
             channel_id,
             channel_token,
         })
         .await?;
-        Ok(call_id)
+        loop {
+            match self.next_event().await? {
+                DeviceMessage::Renewed {} => continue,
+                DeviceMessage::Published {} => return Ok(()),
+                _ => return Err(DeviceError::Protocol),
+            }
+        }
     }
-    /// 仅目标连接可接受呼叫。
-    pub async fn accept(&mut self, call_id: &str) -> Result<(), DeviceError> {
-        self.send(DeviceMessage::Accept {
-            call_id: call_id.into(),
-        })
-        .await
+
+    pub async fn channel(&mut self, matched: &[u8; 16]) -> Result<u16, DeviceError> {
+        loop {
+            match self.next_event().await? {
+                DeviceMessage::Renewed {} => continue,
+                DeviceMessage::Join {
+                    match_id,
+                    channel_id,
+                } if match_id == hex(matched) && channel_id != 0 => return Ok(channel_id),
+                _ => return Err(DeviceError::Protocol),
+            }
+        }
     }
-    /// 仅目标连接可拒绝呼叫；连接仍可继续监听。
-    pub async fn decline(&mut self, call_id: &str) -> Result<(), DeviceError> {
-        self.send(DeviceMessage::Decline {
-            call_id: call_id.into(),
-        })
-        .await
+
+    pub async fn cancel(&mut self) -> Result<(), DeviceError> {
+        self.send(DeviceMessage::Cancel {}).await
     }
-    /// 仅发起连接可取消呼叫。
-    pub async fn cancel(&mut self, call_id: &str) -> Result<(), DeviceError> {
-        self.send(DeviceMessage::Cancel {
-            call_id: call_id.into(),
-        })
-        .await
+    pub async fn decline(&mut self) -> Result<(), DeviceError> {
+        self.send(DeviceMessage::Decline {}).await
     }
-    /// 接收下一事件；一次只能有一个读者。
-    pub async fn next_event(&mut self) -> Result<DeviceMessage, DeviceError> {
+
+    /// Monitor the control plane during the short /ws authentication window.
+    /// A heartbeat reply may already be in flight when the match arrives.
+    pub(crate) async fn terminal(&mut self) -> DeviceError {
+        loop {
+            match self.next_event().await {
+                Ok(DeviceMessage::Renewed {}) => continue,
+                Ok(_) => return DeviceError::Protocol,
+                Err(error) => return error,
+            }
+        }
+    }
+
+    async fn next_event(&mut self) -> Result<DeviceMessage, DeviceError> {
         loop {
             match self.stream.next().await {
                 Some(Ok(Frame::Text(text))) if text.len() <= MAX_MESSAGE_SIZE => {
                     let message = serde_json::from_str(&text).map_err(|_| DeviceError::Protocol)?;
                     return match message {
-                        DeviceMessage::Error { code } => Err(DeviceError::Rejected(code)),
+                        DeviceMessage::Error { code } => Err(match code.as_str() {
+                            "busy" => DeviceError::Busy,
+                            "channel_not_owned" => DeviceError::Rejected(code),
+                            _ => DeviceError::Protocol,
+                        }),
+                        DeviceMessage::Cancelled {} => Err(DeviceError::Cancelled),
+                        DeviceMessage::Declined {} => Err(DeviceError::Declined),
+                        DeviceMessage::Disconnected {} => Err(DeviceError::Disconnected),
                         other => Ok(other),
                     };
                 }
@@ -256,19 +340,24 @@ impl DeviceControl {
                         .await
                         .map_err(client::ClientError::from)?;
                 }
+                Some(Err(e)) => return Err(client::ClientError::from(e).into()),
+                Some(Ok(Frame::Close(_))) | None => return Err(DeviceError::Disconnected),
                 _ => return Err(DeviceError::Protocol),
             }
         }
     }
 }
 
-/// 在旧频道分配完成后提取仅该发送连接持有的一次性呼叫能力。
+/// Only the owner of the corresponding /ws allocation receives the token.
 pub async fn allocate_channel(
     stream: &mut WsStream,
     channel_id: u16,
 ) -> Result<(ObservedAddrs, String), DeviceError> {
     client::send_message(stream, &super::protocol::Message::allocate(channel_id)).await?;
     let response = client::recv_message(stream).await?;
+    if response.msg_type == super::protocol::MsgType::Error {
+        return Err(DeviceError::Busy);
+    }
     if response.msg_type != super::protocol::MsgType::Ok {
         return Err(DeviceError::Protocol);
     }
@@ -290,11 +379,8 @@ mod tests {
     #[test]
     fn strict_hex_and_unknown_fields() {
         assert_eq!(unhex::<2>("01ff"), Some([1, 255]));
-        assert!(unhex::<2>("01fg").is_none());
-        assert!(unhex::<2>("01").is_none());
-        assert!(
-            serde_json::from_str::<DeviceMessage>(r#"{"type":"accept","call_id":"x","extra":1}"#)
-                .is_err()
-        );
+        assert_eq!(unhex::<2>("01fg"), None);
+        assert_eq!(unhex::<2>("01"), None);
+        assert!(serde_json::from_str::<DeviceMessage>(r#"{"type":"renew","extra":1}"#).is_err());
     }
 }

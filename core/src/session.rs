@@ -3,11 +3,11 @@
 //! 完整链路（DEVELOPMENT.md §3.2 步骤 1–7）：
 //!
 //! ```text
-//! 传输码 → 连 server（SPKI pinning）→ allocate/join → wait_ready
+//! 传输码 → 通过 WSS 校验服务器→ allocate/join → wait_ready
 //!   → CPace 得 K → derive_wg_psk(K, channel_id)
 //!   → tx 选传输（当前统一 QUIC）→ prepare → 加端点头 → AEAD 交换 blob3
 //!   → rx 解密 blob3 → 从端点头识别传输 → prepare → AEAD 回 blob4
-//!   → 双方 establish 得到 AnyConnection
+//!   → 双方验证对方已就绪 → establish 得到 AnyConnection
 //! ```
 //!
 //! tx 与 rx 只在「谁先发端点」上不同：
@@ -18,7 +18,7 @@
 //!
 //! ```text
 //! [0..2)  "HE"
-//! [2]     header version (1)
+//! [2]     header version (3)
 //! [3]     transport wire code（2=quic；1 是已移除的 WireGuard 旧码，对端需升级）
 //! [4..]   transport-specific opaque endpoint bytes
 //! ```
@@ -39,7 +39,10 @@ use sha2::{Digest, Sha256};
 pub mod device;
 mod dual;
 pub use device::{receiver_pairing_session, sender_device_session};
-pub use dual::{receiver_device_session, sender_dual_session};
+pub use dual::{
+    DeviceWaitStatus, receiver_device_session, receiver_device_session_with_status,
+    sender_dual_session, sender_targeted_session,
+};
 
 /// 端点头 magic。
 const ENDPOINT_MAGIC: [u8; 2] = *b"HE";
@@ -52,6 +55,10 @@ const ENDPOINT_HEADER_LEN: usize = 4;
 /// 会话建立错误。
 #[derive(Debug, thiserror::Error)]
 pub enum SessionError {
+    #[error("device control: {0}")]
+    Device(#[from] crate::signal::device::DeviceError),
+    #[error("both peers reported the same platform device ID")]
+    DeviceIdConflict,
     #[error("device authentication: {0}")]
     Authentication(String),
     #[error("options: {0}")]
@@ -100,6 +107,8 @@ pub struct SessionOptions {
     pub mtu: Option<usize>,
     /// UDP 绑定地址（默认 `[::]:0`）。
     pub udp_bind: Option<std::net::SocketAddr>,
+    /// Experimental second port, negotiated only if both peers opt in.
+    pub experimental_backup_port: bool,
     /// 传输协议：
     /// - tx：`Some(kind)` 指定；`None` 等同于当前默认（QUIC）。
     /// - rx：`None` = 自动跟随对端；`Some(kind)` = 强制并校验。
@@ -123,6 +132,7 @@ impl Default for SessionOptions {
             offer: None,
             mtu: None,
             udp_bind: None,
+            experimental_backup_port: false,
             // 默认 auto：接收端跟随发送端；发送端用 sender_default()。
             transport: None,
             congestion: crate::options::Congestion::Auto,
@@ -195,21 +205,8 @@ fn parse_hex32(s: &str) -> Option<[u8; 32]> {
 }
 
 async fn open(config: &Config) -> Result<WsStream, SessionError> {
-    let (url, spki) = expected_spki(config)?;
-    crate::log_info!(server = %url, "connecting to signaling server");
-    let ws = tokio::time::timeout(
-        std::time::Duration::from_secs(15),
-        client::connect_pinned(&url, spki),
-    )
-    .await
-    .map_err(|_| {
-        client::ClientError::Ws(tokio_tungstenite::tungstenite::Error::Io(
-            std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
-                "signaling connection timed out after 15s; check network connectivity and the server",
-            ),
-        ))
-    })??;
+    crate::log_info!("connecting to signaling server");
+    let ws = client::connect_service(config, "/ws", crate::options::IpFamily::Auto).await?;
     crate::log_info!("websocket connection established");
     Ok(ws)
 }
@@ -317,6 +314,8 @@ fn build_transport(
     opts.validate_for(kind).map_err(SessionError::Options)?;
     let mut transport = AnyTransport::new(kind);
     transport.set_udp_bind(opts.udp_bind);
+    let AnyTransport::Quic(quic) = &mut transport;
+    quic.enable_backup_port(opts.experimental_backup_port);
     transport.configure(opts.mtu, opts.congestion, opts.profile);
     transport.set_transfer_options(opts.family, opts.tuning);
     // server 观测地址作为 server-reflexive 提示（仅 IPv6 生效）
@@ -393,6 +392,36 @@ fn read_offer(endpoint: &[u8]) -> Result<Option<crate::transfer::TransferOffer>,
     Ok(Some(offer))
 }
 
+/// Both UDP sockets are already bound. Each side proves it received the other
+/// side's exact encrypted offer before starting its probe/handshake timer.
+/// Device sessions use their signed endpoint transcript and final ack instead.
+async fn confirm_ready(
+    ws: &mut WsStream,
+    channel: u16,
+    key: &[u8; 32],
+    role: Role,
+    mine: &[u8],
+    peer: &[u8],
+) -> Result<(), SessionError> {
+    let [hi, lo] = channel.to_be_bytes();
+    let side = u8::from(role == Role::Receiver);
+    let aad = |sender| [b'R', b'D', b'Y', 2, hi, lo, sender];
+    let proof = aead::seal(key, &aad(side), &sha256_32(peer))?;
+    let confirmation = async {
+        client::send_blob(ws, channel, &proof).await?;
+        let reply = client::recv_blob(ws).await?;
+        if aead::open(key, &aad(1 - side), &reply)? != sha256_32(mine) {
+            return Err(SessionError::Authentication(
+                "peer readiness mismatch".into(),
+            ));
+        }
+        Ok(())
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(15), confirmation)
+        .await
+        .map_err(|_| client::ClientError::Service(client::ProbeError::Timeout))?
+}
+
 /// 交换加密端点字节，并 establish 传输。
 ///
 /// tx 先 prepare+send，因为接收端需要先看到 tx 的端点头才能选传输实现。
@@ -442,6 +471,7 @@ async fn exchange_and_establish(
                 });
             }
 
+            confirm_ready(ws, channel_id, k, role, &my_blob, &peer_blob).await?;
             crate::log_info!(transport = %kind, "endpoint exchanged, establishing transport");
             Ok((
                 transport.establish(role, &psk, peer_endpoint).await?,
@@ -475,6 +505,7 @@ async fn exchange_and_establish(
             let my_endpoint = transport.prepare().await?;
             let my_blob = aead::seal(k, &aad, &wrap_endpoint(peer_kind, &my_endpoint))?;
             client::send_blob(ws, channel_id, &my_blob).await?;
+            confirm_ready(ws, channel_id, k, role, &my_blob, &peer_blob).await?;
 
             crate::log_info!(
                 transport = %peer_kind,
@@ -652,7 +683,7 @@ mod tests {
             ..Config::default()
         };
         let (url, _) = expected_spki(&cfg).unwrap();
-        assert_eq!(url, "wss://relay.example.com:4376");
+        assert_eq!(url, "wss://relay.example.com:443");
     }
 
     /// 传输协议选择：CLI 字符串 → 枚举（当前仅 QUIC）。

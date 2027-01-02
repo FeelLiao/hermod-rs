@@ -1,8 +1,14 @@
-import { reactive } from "vue";
+import { computed, reactive } from "vue";
 
+import { i18n } from "@/i18n";
 import type { ReceiptPayload, TransferPhase, TransferState } from "@/bridge/types";
 
 export interface TransferStore {
+  peerDeviceId: string | null;
+  waitingSinceMs: number | null;
+  errorCode: string | null;
+  stage: TransferState["stage"];
+  attempt: number;
   metrics: TransferState["metrics"];
   samples: { ms: number; rate: number; raw: number }[];
   ipFamily: "IPv4" | "IPv6" | null;
@@ -19,6 +25,11 @@ export interface TransferStore {
 }
 
 export const transferStore = reactive<TransferStore>({
+  peerDeviceId: null,
+  waitingSinceMs: null,
+  errorCode: null,
+  stage: null,
+  attempt: 0,
   samples: [],
   metrics: null,
   ipFamily: null,
@@ -48,6 +59,11 @@ export function isTransferFinished(phase: TransferPhase): boolean {
 
 /** Snapshot and live events share the same fields. Rust omits empty optional fields. */
 export function applyTransferState(state: TransferState): void {
+  transferStore.peerDeviceId = state.peerDeviceId ?? null;
+  transferStore.waitingSinceMs = state.waitingSinceMs ?? null;
+  transferStore.errorCode = state.errorCode ?? null;
+  transferStore.stage = state.stage ?? null;
+  transferStore.attempt = state.attempt ?? 0;
   const m = state.metrics;
   if (!m || m.elapsedMs < (transferStore.metrics?.elapsedMs ?? 0)) transferStore.samples = [];
   if (m && state.phase === "transferring") {
@@ -76,6 +92,11 @@ export function showTransferStatus(direction: NonNullable<TransferState["directi
 }
 
 export function resetTransfer(): void {
+  transferStore.peerDeviceId = null;
+  transferStore.waitingSinceMs = null;
+  transferStore.errorCode = null;
+  transferStore.stage = null;
+  transferStore.attempt = 0;
   transferStore.metrics = null;
   transferStore.samples = [];
   transferStore.ipFamily = null;
@@ -89,3 +110,22 @@ export function resetTransfer(): void {
   transferStore.error = null;
   transferStore.receipt = null;
 }
+
+export const waitingPaused = computed(() => transferStore.phase === "failed"
+  && (transferStore.errorCode === "WAIT_INTERRUPTED" || transferStore.errorCode === "WAIT_BACKGROUND_LIMIT"));
+
+// Both shells and the in-page card must describe the same active task.
+export const transferStatusTitle = computed(() => {
+  const { t } = i18n.global;
+  const { phase, stage, direction, peerDeviceId } = transferStore;
+  if (waitingPaused.value) return t("transfer.waitPaused");
+  if (isTransferBusy(phase)) {
+    if (stage && stage !== "transferring" && stage !== "waiting") return t(`transfer.stages.${stage}`);
+    if (peerDeviceId && (stage === "waiting" || phase === "waiting")) {
+      return t(direction === "receive" ? "transfer.waitingSender" : "transfer.waitingReceiver");
+    }
+    if (phase === "transferring") return t(direction === "receive" ? "transfer.receiving" : "transfer.sending");
+  }
+  if (phase === "completed") return t(direction === "receive" ? "transfer.received" : "transfer.sent");
+  return t(`transfer.status.${phase}`);
+});

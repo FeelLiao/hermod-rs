@@ -1,333 +1,351 @@
-//! 易失设备注册与呼叫路由。身份认证不等于联系人授权；联系人由终端判断。
-
+//! Single-use, paired rendezvous. Identity claims do not own a global ID.
+//! The rendezvous key is opaque, scoped to one direction of one pairing.
 use super::{Server, WsStream};
 use crate::{
-    identity::{self, DeviceId},
+    identity,
     signal::device::{self, DeviceMessage as Msg, REGISTER_DOMAIN, VERSION},
 };
 use futures_util::{SinkExt, StreamExt};
-use std::{
-    collections::HashMap,
-    time::{Duration, Instant},
-};
-use tokio::sync::{Mutex, mpsc};
+use std::{collections::HashMap, time::Duration};
+use tokio::sync::{Mutex, Semaphore, mpsc};
+use tokio::time::{Instant, timeout};
 use tokio_tungstenite::tungstenite::Message as Frame;
 
 const MAX_CONNECTIONS: usize = 4096;
-const MAX_CALLS: usize = 1024;
-const MAX_CALLS_PER_CONNECTION: usize = 8;
-const CALL_TTL: Duration = Duration::from_secs(30);
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
+const LEASE: Duration = Duration::from_secs(90);
+const MATCH_TTL: Duration = Duration::from_secs(30);
+type Route = [u8; 32];
 
-type Outbox = mpsc::Sender<Msg>;
-struct Connection {
-    id: DeviceId,
-    outbox: Outbox,
-    stop: tokio_util::sync::CancellationToken,
+struct Intent {
+    conn: u64,
+    device: identity::DeviceId,
+    public: [u8; 33],
+    sending: bool,
+    task: [u8; 16],
+    generation: u64,
+    out: mpsc::Sender<Msg>,
 }
-struct Call {
-    caller: u64,
-    target: u64,
-    expires: Instant,
+enum Slot {
+    Waiting(Intent),
+    Matched {
+        sender: Intent,
+        receiver: Intent,
+        id: String,
+        until: Instant,
+        published: bool,
+    },
 }
-#[derive(Default)]
-struct State {
-    connections: HashMap<u64, Connection>,
-    listeners: HashMap<DeviceId, u64>,
-    calls: HashMap<String, Call>,
-}
-
-/// 设备服务状态；不写磁盘、不读取联系人、不处理传输秘密。
-#[derive(Default)]
+type Slots = HashMap<Route, Slot>;
 pub(super) struct Devices {
-    state: Mutex<State>,
+    slots: Mutex<Slots>,
+    connections: Semaphore,
 }
-
-impl State {
-    fn notify(&self, conn: u64, message: Msg) {
-        if let Some(connection) = self.connections.get(&conn) {
-            // 满队列立即关闭接收端，使慢消费者不能积压无界内存。
-            if connection.outbox.try_send(message).is_err() {
-                connection.stop.cancel();
-            }
-        }
-    }
-
-    fn remove_connection(&mut self, conn: u64) {
-        if let Some(connection) = self.connections.remove(&conn)
-            && self.listeners.get(&connection.id) == Some(&conn)
-        {
-            self.listeners.remove(&connection.id);
-        }
-        let ids: Vec<_> = self
-            .calls
-            .iter()
-            .filter(|(_, call)| call.caller == conn || call.target == conn)
-            .map(|(id, _)| id.clone())
-            .collect();
-        for id in ids {
-            if let Some(call) = self.calls.remove(&id) {
-                let peer = if call.caller == conn {
-                    call.target
-                } else {
-                    call.caller
-                };
-                self.notify(peer, Msg::Cancelled { call_id: id });
-            }
-        }
-    }
-
-    fn expire(&mut self) {
-        let ids: Vec<_> = self
-            .calls
-            .iter()
-            .filter(|(_, call)| call.expires <= Instant::now())
-            .map(|(id, _)| id.clone())
-            .collect();
-        for id in ids {
-            if let Some(call) = self.calls.remove(&id) {
-                self.notify(
-                    call.caller,
-                    Msg::Cancelled {
-                        call_id: id.clone(),
-                    },
-                );
-                self.notify(call.target, Msg::Cancelled { call_id: id });
-            }
+impl Default for Devices {
+    fn default() -> Self {
+        Self {
+            slots: Mutex::new(HashMap::new()),
+            connections: Semaphore::new(MAX_CONNECTIONS),
         }
     }
 }
 
 impl Devices {
-    pub(super) async fn serve(&self, server: &Server, mut ws: WsStream, conn_id: u64) {
-        let mut challenge = [0; 32];
-        if getrandom::fill(&mut challenge).is_err() {
-            return;
+    async fn insert(&self, route: Route, new: Intent) -> Result<(), ()> {
+        use std::collections::hash_map::Entry;
+        let mut slots = self.slots.lock().await;
+        let mut entry = match slots.entry(route) {
+            Entry::Vacant(entry) => {
+                entry.insert(Slot::Waiting(new));
+                return Ok(());
+            }
+            Entry::Occupied(entry) => entry,
+        };
+        let Slot::Waiting(old) = entry.get() else {
+            return Err(());
+        };
+        if old.sending == new.sending {
+            // A delayed close from an obsolete socket must not remove a newer
+            // registration. Replacements require the same signing key and task.
+            if old.device == new.device
+                && old.public == new.public
+                && old.task == new.task
+                && old.generation < new.generation
+            {
+                entry.insert(Slot::Waiting(new));
+                return Ok(());
+            }
+            return Err(());
         }
-        if send(
-            &mut ws,
-            Msg::Challenge {
-                version: VERSION,
-                challenge: device::hex(&challenge),
-                capabilities: vec!["channel_owner_token".into()],
-            },
-        )
-        .await
-        .is_err()
-        {
-            return;
+        if old.device == new.device || old.public == new.public {
+            return Err(());
         }
-        let registration = tokio::time::timeout(IO_TIMEOUT, receive(&mut ws)).await;
-        let (id, register) = match registration {
-            Ok(Ok(Msg::Register {
-                version: VERSION,
+        let mut id = [0; 16];
+        getrandom::fill(&mut id).map_err(|_| ())?;
+        let id = device::hex(&id);
+        let Slot::Waiting(old) = entry.remove() else {
+            unreachable!()
+        };
+        let msg = Msg::Matched {
+            match_id: id.clone(),
+        };
+        // At most three events per connection: matched, join, terminal.
+        // Disconnecting either half drops its outbox and wakes the other half.
+        if old.out.try_send(msg.clone()).is_err() {
+            slots.insert(route, Slot::Waiting(new));
+            return Ok(());
+        }
+        new.out.try_send(msg).map_err(|_| ())?;
+        let (sender, receiver) = if new.sending { (new, old) } else { (old, new) };
+        slots.insert(
+            route,
+            Slot::Matched {
+                sender,
+                receiver,
                 id,
-                pubkey,
-                sig,
-                register,
-            })) => {
-                let Some(public) = device::unhex::<33>(&pubkey) else {
-                    return;
-                };
-                let Some(sig) = device::unhex::<64>(&sig) else {
-                    return;
-                };
-                if DeviceId::from_public_key(&public).ok() != Some(id)
-                    || identity::verify(
-                        &public,
-                        REGISTER_DOMAIN,
-                        &device::registration_message(&challenge, id, register),
-                        &sig,
-                    )
-                    .is_err()
-                {
-                    return;
-                }
-                (id, register)
+                until: Instant::now() + MATCH_TTL,
+                published: false,
+            },
+        );
+        Ok(())
+    }
+
+    async fn release(&self, route: Route, conn: u64, reason: Msg) {
+        let mut slots = self.slots.lock().await;
+        match slots.get(&route) {
+            Some(Slot::Waiting(a)) if a.conn == conn => {}
+            Some(Slot::Matched {
+                sender, receiver, ..
+            }) if sender.conn == conn => {
+                let _ = receiver.out.try_send(reason);
+            }
+            Some(Slot::Matched {
+                sender, receiver, ..
+            }) if receiver.conn == conn => {
+                let _ = sender.out.try_send(reason);
             }
             _ => return,
-        };
-        let (outbox, mut inbox) = mpsc::channel(16);
-        let stop = tokio_util::sync::CancellationToken::new();
-        {
-            let mut state = self.state.lock().await;
-            if state.connections.len() >= MAX_CONNECTIONS
-                || (register && state.listeners.contains_key(&id))
-            {
-                drop(state);
-                let _ = send(
-                    &mut ws,
-                    Msg::Error {
-                        code: "unavailable".into(),
-                    },
-                )
-                .await;
-                return;
-            }
-            state.connections.insert(
-                conn_id,
-                Connection {
-                    id,
-                    outbox: outbox.clone(),
-                    stop: stop.clone(),
-                },
-            );
-            if register {
-                state.listeners.insert(id, conn_id);
-            }
         }
-        if send(&mut ws, Msg::Registered { version: VERSION })
-            .await
-            .is_ok()
-        {
-            let mut tick = tokio::time::interval(Duration::from_secs(1));
-            loop {
-                if outbox.capacity() == 0 {
-                    break;
-                }
-                tokio::select! {
-                    _ = stop.cancelled() => break,
-                    message = inbox.recv() => {
-                        let Some(message) = message else { break; };
-                        if send(&mut ws, message).await.is_err() { break; }
-                    }
-                    message = receive(&mut ws) => {
-                        let Ok(message) = message else { break; };
-                        if !self.handle(server, conn_id, message).await { break; }
-                    }
-                    _ = tick.tick() => { self.state.lock().await.expire(); }
-                }
-            }
-        }
-        self.state.lock().await.remove_connection(conn_id);
-        let _ = tokio::time::timeout(IO_TIMEOUT, ws.close(None)).await;
+        slots.remove(&route);
     }
 
-    async fn handle(&self, server: &Server, conn: u64, message: Msg) -> bool {
-        match message {
-            Msg::Call {
-                call_id,
-                target_id,
-                channel_id,
-                channel_token,
-            } => {
-                if device::unhex::<16>(&call_id).is_none()
-                    || device::unhex::<32>(&channel_token).is_none()
-                {
-                    return false;
-                }
-                // 锁序固定 devices → waiters；旧中继路径不取得 devices 锁。
-                let mut state = self.state.lock().await;
-                state.expire();
-                let Some(caller_id) = state.connections.get(&conn).map(|c| c.id) else {
-                    return false;
-                };
-                let target = state.listeners.get(&target_id).copied();
-                let Some(target) = target.filter(|target| *target != conn) else {
-                    state.notify(conn, Msg::Declined { call_id });
-                    return true;
-                };
-                if state.calls.contains_key(&call_id)
-                    || state.calls.len() >= MAX_CALLS
-                    || state
-                        .calls
-                        .values()
-                        .filter(|call| call.caller == conn || call.target == conn)
-                        .count()
-                        >= MAX_CALLS_PER_CONNECTION
-                    || state
-                        .calls
-                        .values()
-                        .filter(|call| call.caller == target || call.target == target)
-                        .count()
-                        >= MAX_CALLS_PER_CONNECTION
-                {
-                    state.notify(
-                        conn,
-                        Msg::Error {
-                            code: "busy".into(),
-                        },
-                    );
-                    return true;
-                }
-                // 能力只存在于当前 legacy sender lease，成功路由即消费，不能重复呼叫。
-                let mut waiters = server.waiters.lock().await;
-                let owner = waiters
-                    .get_mut(&channel_id)
-                    .and_then(|v| v.iter_mut().find(|w| w.is_sender));
-                let valid = server.store.channel_exists(channel_id)
-                    && server.store.channel_owner(channel_id) == owner.as_ref().map(|w| w.conn_id)
-                    && owner.as_ref().is_some_and(|w| {
-                        w.device_call_token.as_deref() == Some(channel_token.as_str())
-                    });
-                if !valid {
-                    state.notify(
-                        conn,
-                        Msg::Error {
-                            code: "channel_not_owned".into(),
-                        },
-                    );
-                    return true;
-                }
-                if let Some(owner) = owner {
-                    owner.device_call_token = None;
-                }
-                drop(waiters);
-                state.calls.insert(
-                    call_id.clone(),
-                    Call {
-                        caller: conn,
-                        target,
-                        expires: Instant::now() + CALL_TTL,
-                    },
-                );
-                state.notify(
-                    conn,
-                    Msg::CallPending {
-                        call_id: call_id.clone(),
-                    },
-                );
-                state.notify(
-                    target,
-                    Msg::Incoming {
-                        caller_id,
-                        call_id,
-                        channel_id,
-                    },
-                );
-                true
-            }
-            Msg::Accept { call_id } => self.finish(conn, call_id, 0).await,
-            Msg::Decline { call_id } => self.finish(conn, call_id, 1).await,
-            Msg::Cancel { call_id } => self.finish(conn, call_id, 2).await,
-            _ => false,
-        }
-    }
-
-    async fn finish(&self, conn: u64, id: String, action: u8) -> bool {
-        let mut state = self.state.lock().await;
-        state.expire();
-        let Some(call) = state.calls.get(&id) else {
-            return true;
+    /// Only the matched sender with a live /ws allocation may publish it.
+    /// Consume the capability once. Keep both controls until authentication
+    /// finishes so either peer can still cancel after channel publication.
+    async fn publish(
+        &self,
+        server: &Server,
+        route: Route,
+        conn: u64,
+        match_id: &str,
+        channel_id: u16,
+        token: &str,
+    ) -> bool {
+        let mut waiters = server.waiters.lock().await;
+        let Some(owner) = waiters
+            .get_mut(&channel_id)
+            .and_then(|w| w.iter_mut().find(|x| x.is_sender))
+        else {
+            return false;
         };
-        if (action == 2 && call.caller != conn) || (action != 2 && call.target != conn) {
+        if channel_id == 0
+            || owner.device_call_token.as_deref() != Some(token)
+            || !server.store.channel_exists(channel_id)
+            || server.store.channel_owner(channel_id) != Some(owner.conn_id)
+        {
             return false;
         }
-        let call = state.calls.remove(&id).expect("call checked under lock");
-        let message = match action {
-            0 => Msg::Accepted { call_id: id },
-            1 => Msg::Declined { call_id: id },
-            _ => Msg::Cancelled { call_id: id },
+        let mut slots = self.slots.lock().await;
+        let Some(Slot::Matched {
+            sender,
+            receiver,
+            id,
+            until,
+            published,
+        }) = slots.get_mut(&route)
+        else {
+            return false;
         };
-        state.notify(call.caller, message.clone());
-        state.notify(call.target, message);
+        if *published || sender.conn != conn || id != match_id || *until <= Instant::now() {
+            return false;
+        }
+        if receiver
+            .out
+            .try_send(Msg::Join {
+                match_id: id.clone(),
+                channel_id,
+            })
+            .is_err()
+        {
+            return false;
+        }
+        owner.device_call_token.take();
+        *published = true;
         true
     }
+
+    pub(super) async fn serve(&self, server: &Server, mut ws: WsStream, conn: u64) {
+        let Ok(_permit) = self.connections.try_acquire() else {
+            let _ = send(
+                &mut ws,
+                Msg::Error {
+                    code: "busy".into(),
+                },
+            )
+            .await;
+            return;
+        };
+        let Ok(Ok((device, public, sending))) = timeout(IO_TIMEOUT, authenticate(&mut ws)).await
+        else {
+            return;
+        };
+        let (route, task, generation) = match timeout(IO_TIMEOUT, receive(&mut ws)).await {
+            Ok(Ok(Msg::Wait {
+                route,
+                task,
+                generation,
+            })) if !sending => (route, task, generation),
+            Ok(Ok(Msg::Offer {
+                route,
+                task,
+                generation,
+            })) if sending => (route, task, generation),
+            _ => return,
+        };
+        let (Some(route), Some(task)) = (device::unhex::<32>(&route), device::unhex::<16>(&task))
+        else {
+            return;
+        };
+        let (out, mut inbox) = mpsc::channel(3);
+        if self
+            .insert(
+                route,
+                Intent {
+                    conn,
+                    device,
+                    public,
+                    sending,
+                    task,
+                    generation,
+                    out,
+                },
+            )
+            .await
+            .is_err()
+        {
+            let _ = send(
+                &mut ws,
+                Msg::Error {
+                    code: "busy".into(),
+                },
+            )
+            .await;
+            return;
+        }
+        let mut reason = Msg::Disconnected {};
+        if send(&mut ws, Msg::Waiting {}).await.is_ok() {
+            let mut deadline = Instant::now() + LEASE;
+            let mut matched = false;
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = tokio::time::sleep_until(deadline) => break,
+                    event = inbox.recv() => {
+                        let Some(msg) = event else { break };
+                        let terminal = !matches!(msg, Msg::Matched { .. } | Msg::Join { .. });
+                        if matches!(msg, Msg::Matched { .. }) {
+                            matched = true;
+                            deadline = Instant::now() + MATCH_TTL;
+                        }
+                        if send(&mut ws, msg).await.is_err() || terminal {
+                            break;
+                        }
+                    }
+                    incoming = receive(&mut ws) => {
+                        match incoming {
+                            Ok(Msg::Renew {}) => {
+                                if !matched {
+                                    deadline = Instant::now() + LEASE;
+                                }
+                                if send(&mut ws, Msg::Renewed {}).await.is_err() {
+                                    break;
+                                }
+                            }
+                            Ok(Msg::Channel { match_id, channel_id, channel_token })
+                                if matched && sending => {
+                                if self
+                                    .publish(server, route, conn, &match_id, channel_id, &channel_token)
+                                    .await
+                                {
+                                    if send(&mut ws, Msg::Published {}).await.is_ok() {
+                                        continue;
+                                    }
+                                    break;
+                                }
+                                // A cancellation can win the slot lock while
+                                // publish is checking the channel capability.
+                                let reply = inbox.try_recv().unwrap_or_else(|_| {
+                                    Msg::Error { code: "channel_not_owned".into() }
+                                });
+                                let _ = send(&mut ws, reply).await;
+                                break;
+                            }
+                            Ok(Msg::Cancel {}) => {
+                                reason = Msg::Cancelled {};
+                                break;
+                            }
+                            Ok(Msg::Decline {}) => {
+                                reason = Msg::Declined {};
+                                break;
+                            }
+                            _ => break,
+                        }
+                    }
+                }
+            }
+        }
+        self.release(route, conn, reason).await;
+        let _ = timeout(IO_TIMEOUT, ws.close(None)).await;
+    }
+}
+
+async fn authenticate(ws: &mut WsStream) -> Result<(identity::DeviceId, [u8; 33], bool), ()> {
+    let mut nonce = [0; 32];
+    getrandom::fill(&mut nonce).map_err(|_| ())?;
+    send(
+        ws,
+        Msg::Challenge {
+            version: VERSION,
+            challenge: device::hex(&nonce),
+        },
+    )
+    .await?;
+    let Msg::Register {
+        version: VERSION,
+        id,
+        pubkey,
+        sig,
+        sending,
+    } = receive(ws).await?
+    else {
+        return Err(());
+    };
+    let public = device::unhex::<33>(&pubkey).ok_or(())?;
+    let signature = device::unhex::<64>(&sig).ok_or(())?;
+    identity::verify(
+        &public,
+        REGISTER_DOMAIN,
+        &device::registration_message(&nonce, id, sending),
+        &signature,
+    )
+    .map_err(|_| ())?;
+    send(ws, Msg::Registered { version: VERSION }).await?;
+    Ok((id, public, sending))
 }
 
 async fn send(ws: &mut WsStream, message: Msg) -> Result<(), ()> {
     let json = serde_json::to_string(&message).map_err(|_| ())?;
-    tokio::time::timeout(IO_TIMEOUT, ws.send(Frame::text(json)))
+    timeout(IO_TIMEOUT, ws.send(Frame::text(json)))
         .await
         .map_err(|_| ())?
         .map_err(|_| ())
@@ -340,99 +358,12 @@ async fn receive(ws: &mut WsStream) -> Result<Msg, ()> {
                 return serde_json::from_str(&text).map_err(|_| ());
             }
             Some(Ok(Frame::Ping(_) | Frame::Pong(_))) => {
-                tokio::time::timeout(IO_TIMEOUT, ws.flush())
+                timeout(IO_TIMEOUT, ws.flush())
                     .await
                     .map_err(|_| ())?
                     .map_err(|_| ())?;
             }
             _ => return Err(()),
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    fn id(_n: u8) -> DeviceId {
-        "0123456789abcdef0123456789abcdef".parse().unwrap()
-    }
-    #[test]
-    fn expired_calls_notify_both_and_slow_consumers_are_cancelled() {
-        let mut state = State::default();
-        let (tx1, mut rx1) = mpsc::channel(1);
-        let (tx2, mut rx2) = mpsc::channel(1);
-        let stop1 = tokio_util::sync::CancellationToken::new();
-        state.connections.insert(
-            1,
-            Connection {
-                id: id(1),
-                outbox: tx1,
-                stop: stop1.clone(),
-            },
-        );
-        state.connections.insert(
-            2,
-            Connection {
-                id: id(2),
-                outbox: tx2,
-                stop: tokio_util::sync::CancellationToken::new(),
-            },
-        );
-        state.calls.insert(
-            "expired".into(),
-            Call {
-                caller: 1,
-                target: 2,
-                expires: Instant::now(),
-            },
-        );
-        state.expire();
-        assert!(state.calls.is_empty());
-        assert!(matches!(rx1.try_recv(), Ok(Msg::Cancelled { .. })));
-        assert!(matches!(rx2.try_recv(), Ok(Msg::Cancelled { .. })));
-        state.notify(1, Msg::Registered { version: VERSION });
-        state.notify(1, Msg::Registered { version: VERSION });
-        assert!(stop1.is_cancelled());
-    }
-
-    #[test]
-    fn stale_cleanup_cannot_remove_new_lease_and_disconnect_notifies_peer() {
-        let mut state = State::default();
-        let device = id(1);
-        let (tx, mut rx) = mpsc::channel(4);
-        state.connections.insert(
-            1,
-            Connection {
-                id: device,
-                outbox: tx.clone(),
-                stop: tokio_util::sync::CancellationToken::new(),
-            },
-        );
-        state.connections.insert(
-            2,
-            Connection {
-                id: device,
-                outbox: tx,
-                stop: tokio_util::sync::CancellationToken::new(),
-            },
-        );
-        state.listeners.insert(device, 2);
-        state.calls.insert(
-            "call".into(),
-            Call {
-                caller: 1,
-                target: 2,
-                expires: Instant::now() + CALL_TTL,
-            },
-        );
-        state.remove_connection(1);
-        assert_eq!(state.listeners.get(&device), Some(&2));
-        assert!(state.calls.is_empty());
-        assert_eq!(
-            rx.try_recv().unwrap(),
-            Msg::Cancelled {
-                call_id: "call".into()
-            }
-        );
     }
 }

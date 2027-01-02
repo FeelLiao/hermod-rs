@@ -33,6 +33,12 @@ describe("formatBytes", () => {
 });
 
 describe("i18n completeness", () => {
+  it("keeps all failure codes, connection stages and server checks localized", () => {
+    expect(Object.keys(en.failures)).toEqual(Object.keys(zhCN.failures));
+    expect(Object.keys(en.transfer.stages)).toEqual(Object.keys(zhCN.transfer.stages));
+    expect(Object.keys(en.settings.probe)).toEqual(Object.keys(zhCN.settings.probe));
+  });
+
   it("covers every nav item in both locales", () => {
     for (const item of navItems) {
       expect(zhCN.nav[item.name as keyof typeof zhCN.nav]).toBeTruthy();

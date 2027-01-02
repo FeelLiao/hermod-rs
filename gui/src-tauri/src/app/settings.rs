@@ -9,7 +9,9 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use hermod_core::TransportKind;
-use hermod_core::config::{DEFAULT_SERVER_FINGERPRINT, DEFAULT_SERVER_URL, is_previous_default};
+#[cfg(test)]
+use hermod_core::config::DEFAULT_SERVER_FINGERPRINT;
+use hermod_core::config::{DEFAULT_SERVER_URL, is_previous_default};
 use hermod_core::options::{IpFamily, Mtu, TransferTuning};
 use hermod_core::session::SessionOptions;
 
@@ -116,7 +118,7 @@ impl Default for Settings {
             export_directory: None,
             trust: TrustSettings {
                 server: Some(DEFAULT_SERVER_URL.to_string()),
-                fingerprint: Some(DEFAULT_SERVER_FINGERPRINT.to_string()),
+                fingerprint: None,
             },
             locale: None,
             network: NetworkSettings::default(),
@@ -145,7 +147,7 @@ impl Settings {
                     settings.trust.fingerprint.as_deref(),
                 ) && is_previous_default(server, pin)
                 {
-                    settings.trust.server = Some(DEFAULT_SERVER_URL.into());
+                    settings.trust = Settings::default().trust;
                 }
                 Ok(settings)
             }
@@ -269,11 +271,12 @@ mod tests {
             ..Settings::default()
         };
         settings.trust.server = Some(previous.into());
+        settings.trust.fingerprint = Some(DEFAULT_SERVER_FINGERPRINT.into());
         settings.save(&path).unwrap();
         let renamed = Settings::load_or_default(&path).unwrap();
         assert_eq!(renamed.trust.server.as_deref(), Some(DEFAULT_SERVER_URL));
         assert!(renamed.hide_network);
-        assert_eq!(renamed.trust.fingerprint, settings.trust.fingerprint);
+        assert_eq!(renamed.trust.fingerprint, None);
         for (server, pin) in [
             (previous, Some("ab".repeat(32))),
             (previous, None),
@@ -369,7 +372,7 @@ mod tests {
         let parsed: Settings = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed, settings);
         assert!(parsed.trust.server.is_some());
-        assert!(parsed.trust.fingerprint.is_some());
+        assert!(parsed.trust.fingerprint.is_none());
     }
 
     #[test]

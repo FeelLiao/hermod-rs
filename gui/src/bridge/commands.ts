@@ -7,6 +7,7 @@ import type {
   InboxEntry,
   SendFileInfo,
   Settings,
+  SignalProbe,
   TransferState,
 } from "./types";
 
@@ -18,10 +19,10 @@ export const commands = {
     invoke("save_settings", { settings }),
   resetSettings: (): Promise<Settings> => invoke("reset_settings"),
 
-  checkSignaling: (): Promise<number> => invoke("check_signaling"),
+  checkSignaling: (): Promise<SignalProbe> => invoke("check_signaling"),
   fetchServerFingerprint: (server: string): Promise<string> =>
     invoke("fetch_server_fingerprint", { server }),
-  saveTrust: (server: string, fingerprint: string): Promise<void> =>
+  saveTrust: (server: string, fingerprint: string | null): Promise<void> =>
     invoke("save_trust", { server, fingerprint }),
 
   listDevices: (): Promise<DeviceInfo[]> => invoke("list_devices"),
@@ -37,8 +38,8 @@ export const commands = {
   validateSendFile: (path: string, retry = false): Promise<SendFileInfo> =>
     invoke("validate_send_file", { path, retry }),
 
-  startSend: (paths: string[], pair: boolean, zstdLevel: number): Promise<void> =>
-    invoke("start_send", { paths, pair, zstdLevel }),
+  startSend: (paths: string[], pair: boolean, zstdLevel: number, deviceId?: string): Promise<void> =>
+    invoke("start_send", { paths, pair, zstdLevel, ...(deviceId && { deviceId }) }),
   startReceiveCode: (code: string, pair: boolean): Promise<void> =>
     invoke("start_receive_code", { code, pair }),
   startReceiveDevice: (id: string): Promise<void> =>

@@ -23,6 +23,7 @@ impl From<&Contact> for DeviceInfo {
             created_at: contact.created_at,
             updated_at: contact.updated_at,
             state: match contact.state {
+                hermod_core::contacts::PairingState::Legacy => "legacy".into(),
                 hermod_core::contacts::PairingState::Pending => "pending".into(),
                 hermod_core::contacts::PairingState::Active => "active".into(),
             },
